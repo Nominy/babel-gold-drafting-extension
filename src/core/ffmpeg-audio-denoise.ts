@@ -48,6 +48,19 @@ function limitGain(a: number, b: number): number {
   return 1;
 }
 
+/** afftdn hop for a sample rate (window = 3 hops). */
+function afftdnHop(sampleRate: number): number {
+  return Math.trunc(sampleRate / 80);
+}
+
+/**
+ * Output delay of {@link denoiseForActivity} in input samples: afftdn's two hops (25 ms at 16, 44.1 and 48 kHz).
+ * Callers that place timestamps on the denoised signal must advance it by this much.
+ */
+export function denoiseLatencySamples(sampleRate: number): number {
+  return 2 * afftdnHop(sampleRate);
+}
+
 /**
  * Process already-highpassed, mono normalized FLTP samples with FFmpeg n9.0.1
  * afftdn=nr=10:nf=-50:tn=1. The output retains FFmpeg's two-hop latency and
@@ -57,7 +70,7 @@ export function denoiseForActivity(samples: Float32Array, sampleRate: number): F
   if (!Number.isInteger(sampleRate) || sampleRate < 80) throw new RangeError('Invalid sample rate');
   if (!samples.length) return new Float32Array(0);
 
-  const hop = Math.trunc(sampleRate / 80);
+  const hop = afftdnHop(sampleRate);
   const windowLength = 3 * hop;
   let fftLength = 1;
   while (fftLength <= windowLength) fftLength *= 2;

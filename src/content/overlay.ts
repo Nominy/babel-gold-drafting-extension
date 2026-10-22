@@ -31,8 +31,7 @@ const BUTTON_ID = 'babel-gold-drafting-magic-button';
 const OVERLAY_ID = 'babel-gold-drafting-overlay';
 const TOOLBAR_BUTTON_SELECTOR = 'button[aria-label="Play all tracks"], button[aria-label="Pause all tracks"]';
 export function shouldRunGoldLlmAfterL0(settings: ExtensionSettings): boolean {
-  return settings.mode !== 'simple' && !settings.l0DontRunLlm &&
-    (settings.mode === 'advanced' || Boolean(settings.openRouterApiKey.trim()));
+  return settings.mode === 'advanced' && !settings.l0DontRunLlm;
 }
 
 export type L0DraftGenerators = {
@@ -148,7 +147,7 @@ export class DraftingOverlayController {
   private streamedSummary: DraftSummary | null = null;
   private streamedCompletedRows = 0;
   private streamedTotalRows = 0;
-  private activeDraftLabel = 'Gold / OpenRouter';
+  private activeDraftLabel = 'Draft';
   private busy = false;
   private draftAbort: AbortController | null = null;
   private mutationBusy = false;
@@ -318,6 +317,12 @@ export class DraftingOverlayController {
     if (!this.timingPanel) return;
     const availability = this.timingAvailability;
     const status = availability?.status ?? 'unavailable';
+    const progress = availability?.status === 'running' ? availability.progress : undefined;
+    const progressLabel = progress
+      ? [progress.phase, progress.model, progress.lane,
+        `${progress.completed} / ${progress.total > 0 ? progress.total : 'unknown'}${progress.unit ? ` ${progress.unit}` : ''}`]
+        .filter(Boolean).join(' · ')
+      : '';
     const copyByStatus: Record<L0TimingAvailability['status'], string> = {
       available: 'Timestamp data available',
       unavailable: availability?.status === 'unavailable' && availability.error
@@ -328,17 +333,37 @@ export class DraftingOverlayController {
         availability?.status === 'queued'
           ? `Timestamp generation queued · #${availability.position}`
           : 'Timestamp generation queued',
-      running: 'Generating timestamp data…',
+      running: progressLabel || 'Generating timestamp data…',
       retrying: 'Retrying timestamp generation…'
     };
     this.timingPanel.dataset.status = status;
     this.timingPanel.dataset.taskId = availability?.taskId ?? '';
     const copy = this.timingPanel.querySelector<HTMLElement>('.bgd-timing-copy');
     const loading = ['preparing', 'queued', 'running', 'retrying'].includes(status);
-    if (copy) { copy.textContent = copyByStatus[status]; copy.hidden = loading; }
+    if (copy) { copy.textContent = copyByStatus[status]; copy.hidden = false; }
     this.timingPanel.setAttribute('aria-label', copyByStatus[status]);
     const activity = this.timingPanel.querySelector<HTMLElement>('.bgd-timing-activity');
-    if (activity) activity.hidden = !loading;
+    if (activity) {
+      activity.hidden = !loading;
+      const determinate = progress !== undefined && progress.total > 0;
+      activity.dataset.indeterminate = String(!determinate);
+      activity.setAttribute('role', 'progressbar');
+      activity.setAttribute('aria-label', copyByStatus[status]);
+      activity.removeAttribute('aria-hidden');
+      const fill = activity.querySelector<HTMLElement>('.bui-progress-fill');
+      if (determinate) {
+        const completed = Math.max(0, Math.min(progress.completed, progress.total));
+        activity.setAttribute('aria-valuemin', '0');
+        activity.setAttribute('aria-valuemax', String(progress.total));
+        activity.setAttribute('aria-valuenow', String(completed));
+        if (fill) fill.style.width = `${100 * completed / progress.total}%`;
+      } else {
+        activity.removeAttribute('aria-valuemin');
+        activity.removeAttribute('aria-valuemax');
+        activity.removeAttribute('aria-valuenow');
+        if (fill) fill.style.removeProperty('width');
+      }
+    }
     const retry = this.timingPanel.querySelector<HTMLButtonElement>('.bgd-timing-retry');
     if (retry) retry.hidden = status !== 'unavailable';
   }
@@ -728,7 +753,7 @@ export class DraftingOverlayController {
     this.draftAbort = controller;
     this.dialogTask = { pathname: window.location.pathname, reviewActionId: readPublishedPageTaskId() };
     this.openDialog();
-    this.activeDraftLabel = 'Gold / OpenRouter';
+    this.activeDraftLabel = 'Draft';
     this.clearAudioGuard();
     this.state = {
       capturedJob: null,
@@ -759,17 +784,17 @@ export class DraftingOverlayController {
 
       if (settings.mode !== 'advanced' || settings.l0ReplacementPreviewEnabled) {
         if (settings.mode === 'simple' && !settings.openRouterApiKey.trim()) {
-          throw new Error('Simple mode requires an OpenRouter API key. Add your key in the Babel Gold Drafting extension options, then try again.');
+          throw new Error('Cloud (Simple) mode requires an OpenRouter API key. Add your key in the Babel Gold Drafting extension options, then try again.');
         }
         this.activeDraftLabel = settings.mode === 'local'
-          ? 'Local / GigaAM + C-denoise (WebGPU)'
+          ? 'Local / offline ensemble (WebGPU)'
           : settings.mode === 'simple'
             ? 'Cloud / MAI native transcription'
             : settings.l0DontRunLlm ? 'L0 replacement / no LLM' : 'L0 replacement -> Gold / OpenRouter';
         capturedJob = await this.runL0Replacement(capturedJob, settings);
         this.state.capturedJob = capturedJob;
         if (!shouldRunGoldLlmAfterL0(settings)) {
-          this.setButtonState('done', settings.mode === 'local' ? 'Local C-denoise Draft Ready' : settings.mode === 'simple' ? 'Cloud Draft Ready' : 'L0 Replacement Ready');
+          this.setButtonState('done', settings.mode === 'local' ? 'Local Ensemble Draft Ready' : settings.mode === 'simple' ? 'Cloud Draft Ready' : 'L0 Replacement Ready');
           window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 1600);
           return;
         }
@@ -870,7 +895,7 @@ export class DraftingOverlayController {
     capturedJob = await this.prepareSelectedAudio(capturedJob);
     await this.requireCurrentDraft(capturedJob, settings);
     this.setStatus(settings.mode === 'local'
-      ? 'Preparing local GigaAM + C-denoise on WebGPU; no audio cloud fallback...'
+      ? 'Preparing local ASR + C-denoise and the approved offline ensemble on WebGPU; the verified, tested bundle is required. No cloud inference or LLM fallback...'
       : settings.mode === 'simple'
         ? 'Transcribing with MAI native punctuation and word timing (cached results are reused)...'
         : 'Preparing L0 transcription for the selected audio source...');
@@ -880,7 +905,7 @@ export class DraftingOverlayController {
     this.setStatus(settings.mode === 'simple'
       ? 'Loading the cached native MAI draft; no Gold rewriting...'
       : isBrowserLocalMode(settings)
-        ? 'Punctuating cached full-lane words with C-denoise on WebGPU...'
+        ? 'Applying the approved local punctuation, number, case, ё, quote and laughter ensemble to cached lane words and original audio on WebGPU...'
         : 'Punctuating cached segments with the self-hosted L0 endpoint...');
     let response;
     try {
@@ -926,14 +951,14 @@ export class DraftingOverlayController {
         anomalyCounts: {}
       },
       generationMeta: {
-        model: isBrowserLocalMode(settings) ? 'GigaAM + C-denoise / WebGPU' : settings.mode === 'simple' ? 'microsoft/mai-transcribe-2' : Object.keys(response.models).join(' + ') || 'L0 two-model engine',
+        model: isBrowserLocalMode(settings) ? 'GigaAM + C-denoise + approved ensemble / WebGPU' : settings.mode === 'simple' ? 'microsoft/mai-transcribe-2' : Object.keys(response.models).join(' + ') || 'L0 two-model engine',
         rulePackVersion: 'l0-replacement',
         generatedAt: new Date().toISOString()
       }
     };
     this.setStatus(
       settings.mode === 'local'
-        ? `Local C-denoise complete: ${created.length} segment(s), computed on WebGPU. ${shouldRunGoldLlmAfterL0(settings) ? 'Continuing with Gold LLM drafting.' : 'Gold LLM drafting was skipped.'}`
+        ? `Local ensemble complete: ${created.length} segment(s), computed in this browser. No LLM or cloud drafting was run.`
         : settings.mode === 'simple'
           ? `Cloud transcription complete: ${created.length} native MAI segment(s). No Gold rewriting was run.`
           : settings.l0DontRunLlm

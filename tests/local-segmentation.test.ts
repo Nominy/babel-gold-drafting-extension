@@ -54,6 +54,22 @@ test('ASR runs inside speech regions and keeps a long silence outside both rows'
   assert.equal(result.tokens[1].startSeconds, 8.1);
 });
 
+test('activity boundaries follow the audio clock through the afftdn denoiser', () => {
+  for (const sourceRate of [44_100, 48_000]) {
+    let seed = 1;
+    const samples = new Float32Array(4 * sourceRate);
+    for (let index = 0; index < samples.length; index += 1) {
+      seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31;
+      const speech = index >= sourceRate && index < 2 * sourceRate;
+      samples[index] = (speech ? 0.4 : 0.002) * (seed / 2 ** 31 - 0.5);
+    }
+    const [segment] = segmentSamplesByActivity(runtime.activityPcm(samples, sourceRate, 4 * rate));
+    // One 10 ms activity frame of tolerance; the uncompensated denoiser put both edges 25 ms late.
+    assert.ok(Math.abs(segment.startSample - rate) <= rate / 100, `${sourceRate} Hz start ${segment.startSample / rate} s`);
+    assert.ok(Math.abs(segment.endSample - 2 * rate) <= rate / 100, `${sourceRate} Hz end ${segment.endSample / rate} s`);
+  }
+});
+
 test('punctuation owns a complete fitting segment in a single joint pass', () => {
   const windows = buildSegmentWindows([{ wordStart: 0, wordEnd: 80 }], Array(80).fill(3));
   assert.deepEqual(windows, [{ left: 0, coreLeft: 0, coreRight: 80, right: 80 }]);
@@ -75,9 +91,16 @@ test('long segments have overlapping punctuation context with complete unique wo
   assert.throws(() => buildSegmentWindows([{ wordStart: 1, wordEnd: 2 }], [3, 3]), /exactly once/);
 });
 
-test('Local honors the LLM preference and configured key; Simple stays native', () => {
-  assert.equal(shouldRunGoldLlmAfterL0(DEFAULT_SETTINGS), false);
-  assert.equal(shouldRunGoldLlmAfterL0({ ...DEFAULT_SETTINGS, openRouterApiKey: 'key' }), true);
-  assert.equal(shouldRunGoldLlmAfterL0({ ...DEFAULT_SETTINGS, openRouterApiKey: 'key', l0DontRunLlm: true }), false);
-  assert.equal(shouldRunGoldLlmAfterL0({ ...DEFAULT_SETTINGS, mode: 'simple', openRouterApiKey: 'key' }), false);
+test('only intentional Advanced drafting can run Gold LLM rewriting', () => {
+  for (const mode of ['local', 'simple'] as const) {
+    for (const openRouterApiKey of ['', 'key']) {
+      for (const l0DontRunLlm of [false, true]) {
+        assert.equal(shouldRunGoldLlmAfterL0({ ...DEFAULT_SETTINGS, mode, openRouterApiKey, l0DontRunLlm }), false);
+      }
+    }
+  }
+  for (const localModelsEnabled of [false, true]) {
+    assert.equal(shouldRunGoldLlmAfterL0({ ...DEFAULT_SETTINGS, mode: 'advanced', localModelsEnabled, l0DontRunLlm: false }), true);
+    assert.equal(shouldRunGoldLlmAfterL0({ ...DEFAULT_SETTINGS, mode: 'advanced', localModelsEnabled, l0DontRunLlm: true }), false);
+  }
 });

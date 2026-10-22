@@ -1,12 +1,44 @@
 {
-  "id": "c-denoise-v3-2026-10-03-r2",
-  "protocolVersion": 3,
-  "bundleSchema": "babel-browser-model-bundle-v3",
-  "minimumExtensionVersion": "0.2.42",
-  "modelBaseUrl": "https://reviewgen.ovh/browser-model/c-denoise-v3-2026-10-03-r2",
+  "id": "local-ensemble-v1-2026-10-22-r1",
+  "remoteReleaseId": "c-denoise-v3-2026-10-03-r2",
+  "protocolVersion": 4,
+  "bundleSchema": "babel-browser-model-bundle-v4",
+  "minimumExtensionVersion": "0.2.55",
+  "distribution": "offline-folder",
+  "bundleTargetBytes": 6000000000,
+  "modelBaseUrl": "https://reviewgen.ovh/browser-model/local-ensemble-v1-2026-10-22-r1",
+  "ensemble": {
+    "baseCheckpointSha256": "261856fbc679f4b1cef633ff9cf281432d1531f03d924bbc5032ed61528dd1ea",
+    "surfaceCheckpointSha256": "ccb50a32ca8c77473ded40f06e9b82f89bb193f0f3138f8e8d69e0501e8f028c",
+    "eventCheckpointSha256": "f7c8406ae3c33ab04a5c9286f371c095c58532dfa9138482950a7ec66275b673"
+  },
+  "resources": {
+    "asr/v3_ctc.yaml": "b69958b88c26a6cc3d09cb6ef3718aff9a0df2e4811c8cad694e1b5c36f89584",
+    "punctuation/c-denoise.json": "b1abe3c7b0efd548bcdcca3ec22ce2fc168f2f8bc0f3ca0b7e7421c469510984",
+    "punctuation/config.json": "648bf0ec3d8958142ec2a18add593fc74a0402370dcbbffcec473bea72aabe1f",
+    "punctuation/gpu-placement.json": "ec7b1d65976598e66796333a311f5480eb2e23a3eca05e6459a6cb7e198f53b4",
+    "punctuation/special_tokens_map.json": "8c06bd3f930e97c86e84744a23e528a88ca60e04a731539625a38e0538210515",
+    "punctuation/tokenizer.json": "3f4935f69ec3015a91a948e8e54e59aa61842dd2391be0714a6dfa673c7fb2fc",
+    "punctuation/tokenizer_config.json": "dea75b078465beba54799eefd84c72350c9c218b8674b0b87a446b752054ea0e",
+    "punctuation/vocab.txt": "bbe5063cc3d7a314effd90e9c5099cf493b81f2b9552c155264e16eeab074237",
+    "ensemble/backbone-config.json": "558fa8afa50c7e400d52d78fd7197daead41a0ddf2d4e08c093c2bf91d978a67",
+    "ensemble/event-frontend.json": "40aea3c6e207c131c6eb1384d36942ef802e7b18e30bdd800ce9a5bc759aee60",
+    "ensemble/resources.json": "d3df49b3a6f12feb4d182f58d292900584d52d80d0ba7b811a97e74a5c084db6",
+    "ensemble/special_tokens_map.json": "b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3",
+    "ensemble/tokenizer.json": "3f4935f69ec3015a91a948e8e54e59aa61842dd2391be0714a6dfa673c7fb2fc",
+    "ensemble/tokenizer_config.json": "685f276a9c356fbef168ad33a8ebb5d62ceecd7766b55d58af23ead464dda14a",
+    "ensemble/vocab.txt": "bbe5063cc3d7a314effd90e9c5099cf493b81f2b9552c155264e16eeab074237",
+    "ensemble/gpu-placement.json": "4d48ee94f531d95916ce9175149f242f077290ccbac824bcfc91c3e73313d395",
+    "ensemble/morphology.zip": "9bde18b04aa877ee69adf612e774a8d705beef25dbf4596088b0ed62bf877757",
+    "ensemble/lexical.json": "6a1445030384d8877411159948a009c8aaac27170c61214e1d0e191458d290c3",
+    "ensemble/config.json": "268e7ed8716229e233178eb8972350962ef0733afa1a623902f6cde9f377e1de"
+  },
   "graphs": {
     "asr/v3_ctc.onnx": "9b961f294a2018453e5c60b4550c70a3ca7ba02a800d2ada195865e05b82a82a",
     "punctuation/context.fp16.onnx": "f0c3f98265535c0e1c45e66f862202925c6ceb6a17e69a53ac527898bcc6b0ec",
-    "punctuation/denoise.fp16.onnx": "fd69e97fecf7ac9e96b1007981a32be8d01fa3b0d2e1aa74a7a19297630093d1"
+    "punctuation/denoise.fp16.onnx": "fd69e97fecf7ac9e96b1007981a32be8d01fa3b0d2e1aa74a7a19297630093d1",
+    "ensemble/base.onnx": "1e5e0fc54fe8ad302587d5d6d13d49045d70a29d57b3ca9cdf5f1ce7c250802c",
+    "ensemble/surface.onnx": "951b397960578f927a508650af7c169271b7d90a143fab752665a26340bf5f5e",
+    "ensemble/events.onnx": "783d41d8b690d991af4f21f75372a7c44b17e656c345169addc28cc3962d2d63"
   }
 }

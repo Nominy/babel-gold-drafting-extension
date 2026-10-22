@@ -27,7 +27,7 @@ type Credentials = { workerId: string; token: string };
 type LeaseBase = { jobId: string; leaseToken: string };
 type TranscribeLease = LeaseBase & {
   operation: 'transcribe';
-  payload: { taskId: string; tracks: Array<{ lane: string; fieldName: string }> };
+  payload: { taskId: string; tracks: Array<{ lane: string; fieldName: string; originalFieldName: string }> };
   audio: Array<{ fieldName: string; url: string }>;
 };
 type DraftLease = LeaseBase & {
@@ -132,17 +132,17 @@ export function parseLease(value: unknown): Lease {
     return value as DraftLease;
   }
   if (!Array.isArray(value.payload.tracks) || value.payload.tracks.length !== 2 ||
-      value.audio.length !== 2 || value.payload.options !== undefined) throw new Error('Invalid transcription lease.');
+      value.audio.length !== 4 || value.payload.options !== undefined) throw new Error('Invalid transcription lease.');
   const tracks = value.payload.tracks;
   const audio = value.audio;
   if (!tracks.every((track) => record(track) && typeof track.lane === 'string' && !!track.lane &&
-      (track.fieldName === 'audio:1' || track.fieldName === 'audio:2')) ||
+      (track.fieldName === 'audio:1' || track.fieldName === 'audio:2') && track.originalFieldName === `original:${track.fieldName}`) ||
       new Set(tracks.map((track) => track.lane)).size !== 2 ||
       new Set(tracks.map((track) => track.fieldName)).size !== 2 ||
       !audio.every((entry) => record(entry) && typeof entry.fieldName === 'string' &&
         typeof entry.url === 'string' && entry.url === `/v1/jobs/${encodeURIComponent(value.jobId as string)}/audio/${encodeURIComponent(entry.fieldName as string)}`) ||
-      new Set(audio.map((entry) => entry.fieldName)).size !== 2 ||
-      !tracks.every((track) => audio.some((entry) => entry.fieldName === track.fieldName))) {
+      new Set(audio.map((entry) => entry.fieldName)).size !== 4 ||
+      !tracks.every((track) => audio.some((entry) => entry.fieldName === track.fieldName) && audio.some(entry => entry.fieldName === track.originalFieldName))) {
     throw new Error('Invalid transcription lease tracks or audio URLs.');
   }
   return value as TranscribeLease;
@@ -228,14 +228,19 @@ async function executeLease(lease: Lease, settings: ExtensionSettings, readiness
     const response = await request(dependencies, baseUrl, entry.url, { headers: { Authorization: `Bearer ${lease.leaseToken}` } }, signal);
     if (!response.ok) throw new Error(`Leased audio fetch failed: HTTP ${response.status}`);
     const blob = await readBoundedSwarmBlob(response, ENHANCEMENT_MAX_TRACK_BYTES, signal);
+    const originalEntry = lease.audio.find(audio => audio.fieldName === track.originalFieldName)!;
+    const originalResponse = await request(dependencies, baseUrl, originalEntry.url, { headers: { Authorization: `Bearer ${lease.leaseToken}` } }, signal);
+    if (!originalResponse.ok) throw new Error(`Leased original audio fetch failed: HTTP ${originalResponse.status}`);
+    const originalBlob = await readBoundedSwarmBlob(originalResponse, ENHANCEMENT_MAX_TRACK_BYTES, signal);
     const audio: CapturedAudioTrack = {
       trackId: track.fieldName, speakerKey: track.lane, trackLabel: track.lane,
-      source: 'volunteer-lease', blob, mimeType: 'audio/wav'
+      source: 'volunteer-lease', blob, mimeType: 'audio/wav', originalBlob, originalSource: 'volunteer-lease-original'
     };
     const preparedTrack: PreparedL0Track = {
       lane: track.lane, fieldName: track.fieldName as PreparedL0Track['fieldName'], audio
     };
     await assertL0WavAudio(preparedTrack);
+    await assertL0WavAudio({ ...preparedTrack, audio: { ...audio, blob: originalBlob } });
     return preparedTrack;
   }));
   return dependencies.runExclusive(async () => {

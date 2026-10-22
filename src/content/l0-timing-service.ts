@@ -269,12 +269,32 @@ export class L0TimingService {
       if (settings.mode === 'local') {
         const status = await (this.dependencies.localModelStatus ?? getLocalModelStatus)(LOCAL_MODEL_BASE_URL);
         if (status.state !== 'ready' || status.tested !== true) {
-          throw new Error('Local WebGPU C-denoise is not ready. Download and test the C-denoise bundle in extension Options, then retry. No cloud fallback was used.');
+          throw new Error('Local WebGPU ensemble is not ready. Import and test the matching model folder in extension Options, then retry. No cloud fallback was used.');
         }
       }
       if (!(await this.verifyOwner(taskId, state))) return;
       const selection = job.audioDependent !== false && job.audioVariantKey ? 'active' : 'original';
       const audioTracks = (await this.dependencies.captureAudio(selection)).filter((track) => track.blob.size > 0);
+      if (isBrowserLocalMode(settings) && selection === 'active') {
+        // The ASR consumes the selected mix, while the approved event model consumes the original lane.
+        // Capture both under the same task ownership guard; never silently substitute the mix for the original.
+        const originals = await this.dependencies.captureAudio('original');
+        prepareL0TimingTracks(job, originals);
+        for (const track of audioTracks) {
+          const original = originals.find(candidate => candidate.trackId === track.trackId);
+          if (!original || original.blob.size === 0 ||
+              track.speakerKey && original.speakerKey && track.speakerKey !== original.speakerKey) {
+            throw new Error(`Original acoustic-event audio is missing or belongs to a different lane (${track.trackId}).`);
+          }
+          track.originalBlob = original.blob;
+          track.originalSource = original.source;
+        }
+      } else if (isBrowserLocalMode(settings)) {
+        for (const track of audioTracks) {
+          track.originalBlob = track.blob;
+          track.originalSource = track.source;
+        }
+      }
       if (!(await this.verifyOwner(taskId, state))) return;
       try {
         prepareL0TimingTracks(job, audioTracks);
@@ -303,6 +323,9 @@ export class L0TimingService {
           } else if (status.status === 'running' || status.status === 'preparing') {
             publishL0TimingAvailability({ taskId, status: status.status });
           }
+        },
+        onInferenceProgress: progress => {
+          if (this.isOwnerCurrent(taskId, state)) publishL0TimingAvailability({ taskId, status: 'running', progress });
         }
       });
       if (!(await this.verifyOwner(taskId, state)) || response.taskId !== taskId) return;

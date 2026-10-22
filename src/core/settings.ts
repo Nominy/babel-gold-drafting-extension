@@ -24,6 +24,8 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   aiBrokerProvider: 'auto',
   l0ReplacementPreviewEnabled: true,
   l0CustomBaseUrl: PUBLIC_L0_BASE_URL,
+  // Advanced-only preference. Local always finishes with the offline ensemble,
+  // including when an existing profile retains a key and this preference is false.
   l0DontRunLlm: false,
   audioInputEnabled: true,
   audioEnhancementBackend: 'auto',
@@ -99,6 +101,8 @@ export function normalizeSettings(input: unknown): ExtensionSettings {
       ? raw.l0ReplacementPreviewEnabled
       : DEFAULT_SETTINGS.l0ReplacementPreviewEnabled;
   const l0CustomBaseUrl = normalizeL0CustomBaseUrl(raw.l0CustomBaseUrl);
+  // Preserve the saved Advanced preference across mode switches; Local must never
+  // use this flag or a stored API key to opt into remote rewriting.
   const l0DontRunLlm = raw.l0DontRunLlm === true;
   const audioInputEnabled =
     typeof raw.audioInputEnabled === 'boolean'

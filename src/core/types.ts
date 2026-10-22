@@ -21,6 +21,19 @@ export interface ExtensionSettings {
   volunteerInferenceEnabled: boolean;
 }
 
+export interface LocalInferenceProgress {
+  phase: string;
+  completed: number;
+  total: number;
+  lane?: string;
+  model?: string;
+  unit?: string;
+  window?: number;
+  batch?: number;
+  clip?: number;
+  frame?: number;
+}
+
 export interface CapturedAudioTrack {
   trackId: string;
   speakerKey?: string;
@@ -28,6 +41,9 @@ export interface CapturedAudioTrack {
   source: string;
   blob: Blob;
   mimeType: string;
+  /** Original lane PCM for acoustic event decisions when blob is the selected enhanced/mixed source. */
+  originalBlob?: Blob;
+  originalSource?: string;
 }
 
 export interface TranscriptRow {
@@ -81,6 +97,13 @@ export interface L0TimingSegment {
   sampleRate: number;
 }
 
+/** JSON-safe sparse model answers; null means unavailable/truncated, never a manufactured prediction. */
+export interface L0EnsembleAnswers {
+  punct: number[][];
+  number: Array<number | null>;
+  aux: Array<{ case: number[]; yo: number[]; qopen: number[]; qclose: number[]; cont: number[] } | null>;
+}
+
 export interface L0TimingTrack {
   punctuationLabels?: number[];
   lane: string;
@@ -88,6 +111,17 @@ export interface L0TimingTrack {
   segments: L0TimingSegment[];
   pcmSha256: string;
   sampleRate: number;
+  /** Completed local ensemble rows survive content/offscreen worker restarts with this timing response. */
+  ensemble?: {
+    releaseId: string;
+    originalSha256: string;
+    originalSampleRate: number;
+    originalSampleCount: number;
+    sourceRows: L0DraftRow[];
+    answers: L0EnsembleAnswers;
+    eventTexts: string[];
+    rows: L0DraftRow[];
+  };
 }
 
 export interface L0TimingResponse {

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { buildExtension, defineExtensionBuild } from '@nominy/babel-extension-build';
 import { ortJsepBuildOptions } from './scripts/ort-jsep-options.mjs';
 import { prepareZipWebGpuArtifact, zipWebGpuAssets } from './scripts/zip-webgpu-artifact.mjs';
+import { preparePyodideAssets } from './scripts/prepare-pyodide-assets.mjs';
 
 const watch = process.argv.includes('--watch');
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
@@ -38,6 +39,7 @@ const ortRuntimeAssetNames = [
 
 async function prepareExtensionAssets() {
   await prepareZipWebGpuArtifact(rootDir);
+  await preparePyodideAssets(rootDir);
   await mkdir(ortRuntimeOutputDir, { recursive: true });
   await rm(zipModelOutputDir, { recursive: true, force: true });
   await mkdir(zipModelOutputDir, { recursive: true });

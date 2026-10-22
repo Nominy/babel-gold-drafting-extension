@@ -1,14 +1,22 @@
+import type { LocalInferenceProgress } from '../core/types';
+
 export type L0TimingAvailability =
   | { taskId: string; status: 'available' }
   | { taskId: string; status: 'unavailable'; error?: string }
   | { taskId: string; status: 'preparing' }
   | { taskId: string; status: 'queued'; position: number }
-  | { taskId: string; status: 'running' }
+  | { taskId: string; status: 'running'; progress?: LocalInferenceProgress }
   | { taskId: string; status: 'retrying' };
 
 const listeners = new Set<(availability: L0TimingAvailability) => void>();
 let currentAvailability: L0TimingAvailability | null = null;
 let retryHandler: (() => boolean) | null = null;
+
+function sameProgress(left: LocalInferenceProgress | undefined, right: LocalInferenceProgress | undefined): boolean {
+  return left?.phase === right?.phase && left?.completed === right?.completed &&
+    left?.total === right?.total && left?.lane === right?.lane &&
+    left?.model === right?.model && left?.unit === right?.unit;
+}
 
 export function getL0TimingAvailability(): L0TimingAvailability | null {
   return currentAvailability;
@@ -22,6 +30,10 @@ export function publishL0TimingAvailability(availability: L0TimingAvailability):
     && (
       availability.status !== 'queued'
       || (currentAvailability.status === 'queued' && currentAvailability.position === availability.position)
+    )
+    && (
+      availability.status !== 'running'
+      || (currentAvailability.status === 'running' && sameProgress(currentAvailability.progress, availability.progress))
     )
   ) {
     return;

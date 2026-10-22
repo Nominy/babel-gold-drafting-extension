@@ -1,10 +1,19 @@
 import release from '../../model-release.json';
 export const INFERENCE_RELEASE = Object.freeze(release);
-export const INFERENCE_HEADERS = Object.freeze({ 'X-Babel-Inference-Release': release.id });
+// The deployed Advanced/coordinator protocol is independent of the offline Local asset release.
+export const INFERENCE_HEADERS = Object.freeze({ 'X-Babel-Inference-Release': release.remoteReleaseId });
 export function assertReleasedGraphs(files: readonly { path: string; sha256: string }[]): void {
   for (const [path, sha] of Object.entries(release.graphs)) {
     if (files.find(file => file.path === path)?.sha256 !== sha) {
-      throw new Error('A model update is required. Download and test the current C-denoise bundle in Options.');
+      throw new Error('A model update is required. Import and test the matching local ensemble model folder in Options.');
+    }
+  }
+}
+
+export function assertReleasedResources(files: readonly { path: string; sha256: string }[]): void {
+  for (const [path, sha] of Object.entries(release.resources)) {
+    if (files.find(file => file.path === path)?.sha256 !== sha) {
+      throw new Error(`Local ensemble resource ${path} does not match this extension release. Import the matching model folder.`);
     }
   }
 }

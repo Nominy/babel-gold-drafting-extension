@@ -1,5 +1,6 @@
 import { enhanceAudioTracks, type AudioEnhancementRunOptions } from '../core/audio-enhancement-runtime';
 import type { PreparedL0Track } from '../core/l0-client';
+import type { L0TimingRequestCallbacks } from '../core/l0-timing-client';
 import { IS_DEV_C_DENOISE, isBrowserLocalMode } from '../core/settings';
 import { buildCanonicalTaskIdentity } from '../core/transcript';
 import {
@@ -26,6 +27,7 @@ import {
   type LocalModelDownloadSuccessResponse,
   type LocalModelEnhanceAudioSuccessResponse,
   type LocalModelEnhancementProgressMessage,
+  type LocalModelTimingProgressMessage,
   type LocalModelReleaseRequest,
   type LocalModelReleaseSuccessResponse,
   type LocalModelOffscreenRequest,
@@ -51,7 +53,8 @@ type LocalModelRuntime = {
   generateLocalL0Timing: (
     settings: ExtensionSettings,
     job: TranscriptJob,
-    audioTracks: CapturedAudioTrack[]
+    audioTracks: CapturedAudioTrack[],
+    callbacks?: L0TimingRequestCallbacks
   ) => Promise<L0TimingResponse>;
   generateLocalL0DraftFromTiming: (timing: L0TimingResponse) => Promise<L0DraftResponse>;
   generateLocalL0SegmentDraft: (
@@ -70,7 +73,7 @@ export interface LocalModelHostOptions {
   staleTransferMs?: number;
   enhanceAudio?: typeof enhanceAudioTracks;
   loadSettings?: typeof loadVolunteerSettings;
-  onProgress?: (message: LocalModelEnhancementProgressMessage) => void | Promise<void>;
+  onProgress?: (message: LocalModelEnhancementProgressMessage | LocalModelTimingProgressMessage) => void | Promise<void>;
 }
 
 export interface LocalModelHost {
@@ -268,13 +271,18 @@ export function createLocalModelHost(
         `Audio transfer ${track.audioTransferId} is missing or incomplete for track ${track.trackId}.`
       );
     }
+    const original = track.originalAudioTransferId ? transfers.get(track.originalAudioTransferId) : undefined;
+    if (track.originalAudioTransferId && (!original || original.state !== 'complete')) {
+      throw new InvalidAudioTransferError(`Original audio transfer ${track.originalAudioTransferId} is missing or incomplete for track ${track.trackId}.`);
+    }
     return {
       trackId: track.trackId,
       ...(track.speakerKey === undefined ? {} : { speakerKey: track.speakerKey }),
       ...(track.trackLabel === undefined ? {} : { trackLabel: track.trackLabel }),
       source: track.source,
       blob: transfer.blob,
-      mimeType: track.mimeType
+      mimeType: track.mimeType,
+      ...(original?.state === 'complete' ? { originalBlob: original.blob, originalSource: track.originalSource } : {})
     };
   }
 
@@ -346,7 +354,15 @@ export function createLocalModelHost(
         if (!result) {
           const tracks = resolveCapturedAudioTracks(request.audioTracks);
           const runtime = await loadRuntime();
-          result = await runtime.generateLocalL0Timing(request.settings, request.job, tracks);
+          result = await runtime.generateLocalL0Timing(request.settings, request.job, tracks, {
+            onInferenceProgress: progress => {
+              void Promise.resolve(options.onProgress?.({
+                type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
+                target: 'background', event: 'timing-progress', operation: 'timing',
+                requestId: request.requestId, taskId: request.job.jobId, progress
+              })).catch(error => console.error('Local inference progress delivery failed', error));
+            }
+          });
           timings.set(result.taskId, result);
           if (timings.size > 2) timings.delete(timings.keys().next().value!);
         }
@@ -400,9 +416,12 @@ export function createLocalModelHost(
         error instanceof LocalTimingUnavailableError ? 'timing-unavailable' : 'inference-failed';
       return createLocalModelFailure(request, code, error);
     } finally {
-      if (request.operation === 'timing') consumeTransfers(request.audioTracks.map((track) => track.audioTransferId));
-      if (request.operation === 'enhanceAudio') consumeTransfers(request.audioTracks.map((track) => track.audioTransferId));
-      if (request.operation === 'segment') consumeTransfers(request.tracks.map((track) => track.audio.audioTransferId));
+      if (request.operation === 'timing' || request.operation === 'enhanceAudio') {
+        consumeTransfers(request.audioTracks.flatMap(track =>
+          track.originalAudioTransferId ? [track.audioTransferId, track.originalAudioTransferId] : [track.audioTransferId]));
+      }
+      if (request.operation === 'segment') consumeTransfers(request.tracks.flatMap(({ audio }) =>
+        audio.originalAudioTransferId ? [audio.audioTransferId, audio.originalAudioTransferId] : [audio.audioTransferId]));
     }
   }
 

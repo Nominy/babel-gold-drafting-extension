@@ -23,7 +23,17 @@ const REQUIRED_PATHS = [
   'punctuation/tokenizer.json',
   'punctuation/tokenizer_config.json',
   'punctuation/special_tokens_map.json',
-  'punctuation/vocab.txt'
+  'punctuation/vocab.txt',
+  'ensemble/config.json',
+  'ensemble/base.onnx',
+  'ensemble/surface.onnx',
+  'ensemble/events.onnx',
+  'ensemble/tokenizer.json',
+  'ensemble/tokenizer_config.json',
+  'ensemble/special_tokens_map.json',
+  'ensemble/vocab.txt',
+  'ensemble/resources.json',
+  'ensemble/lexical.json',
 ];
 
 const SOURCE = {
@@ -175,7 +185,7 @@ function unusedDependencies(): OptionsDependencies {
   };
 }
 
-test('legacy options remain Advanced and a failed local download keeps local execution disabled', async (t) => {
+test('offline folder selection preserves cancellation, excludes network downloads and locks concurrent operations', async (t) => {
   const dom = createDom();
   t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); });
   const legacySettings = defaultSettings();
@@ -214,15 +224,73 @@ test('legacy options remain Advanced and a failed local download keeps local exe
   assert.equal(enabled.checked, false);
   assert.equal(enabled.disabled, true);
   assert.equal(download.disabled, false);
-  assert.match(status.textContent ?? '', /Not downloaded/);
+  assert.match(status.textContent ?? '', /Not installed/);
   assert.equal(cacheOperations, 0);
   assert.deepEqual(storage.getPermissionRequests(), []);
 
+  const folder = dom.window.document.querySelector<HTMLInputElement>('#localModelFolder')!;
+  const remove = dom.window.document.querySelector<HTMLButtonElement>('[data-role="local-model-remove"]')!;
+  const testAudio = dom.window.document.querySelector<HTMLButtonElement>('[data-role="local-model-test"]')!;
   download.click();
+  folder.dispatchEvent(new dom.window.Event('cancel'));
+  folder.dispatchEvent(new dom.window.Event('change'));
   await waitForImmediate();
+  assert.equal(save.disabled, false);
+  assert.equal(storage.getStoredSettings(), undefined, 'Cancel must not disable or save existing preferences');
+  assert.equal(downloadRequestUrl, '');
+  assert.match(status.textContent ?? '', /Not installed/);
+
+  let releaseManifest!: (text: string) => void;
+  let manifestReads = 0;
+  const manifest = new File(['{}'], 'manifest.json', { type: 'application/json' });
+  Object.defineProperty(manifest, 'webkitRelativePath', { value: 'models/manifest.json' });
+  Object.defineProperty(manifest, 'text', { value: () => {
+    manifestReads += 1;
+    return new Promise<string>((resolve) => { releaseManifest = resolve; });
+  } });
+  Object.defineProperty(folder, 'files', { configurable: true, value: [manifest] });
+  folder.dispatchEvent(new dom.window.Event('change'));
   await waitForImmediate();
-  assert.equal(downloadRequestUrl, `${FIXED_BASE_URL}/manifest.json`);
-  assert.deepEqual(storage.getPermissionRequests(), [['https://reviewgen.ovh/*']]);
+  assert.equal(manifestReads, 1, 'The real importer must read the selected manifest');
+  assert.equal(save.disabled, true);
+  assert.equal(download.disabled, true);
+  assert.equal(remove.disabled, true);
+  assert.equal(testAudio.disabled, true);
+  folder.dispatchEvent(new dom.window.Event('change'));
+  download.dispatchEvent(new dom.window.Event('click'));
+  remove.dispatchEvent(new dom.window.Event('click'));
+  testAudio.dispatchEvent(new dom.window.Event('click'));
+  await waitForImmediate();
+  assert.equal(manifestReads, 1, 'Concurrent selection must not start a second import');
+  releaseManifest('{}');
+  await waitForLocalOperation(dom);
+  assert.match(status.textContent ?? '', /Model folder import failed:/);
+  assert.equal(save.disabled, false);
+  assert.equal(download.disabled, false);
+  assert.equal(downloadRequestUrl, '', 'An invalid local manifest must not fall back to network setup');
+  assert.equal(cacheOperations, 0);
+  assert.deepEqual(storage.getPermissionRequests(), []);
+
+  const stop = dom.window.document.querySelector<HTMLButtonElement>('[data-role="local-model-stop"]')!;
+  folder.dispatchEvent(new dom.window.Event('change'));
+  await waitForImmediate();
+  assert.equal(manifestReads, 2);
+  assert.equal(stop.hidden, false);
+  assert.equal(stop.disabled, false);
+  stop.click();
+  assert.equal(stop.disabled, true);
+  assert.equal(save.disabled, true, 'Stop must not unlock controls before the actual importer drains');
+  assert.equal(remove.disabled, true);
+  assert.match(status.textContent ?? '', /Stopping import/);
+  releaseManifest('{}');
+  await waitForLocalOperation(dom);
+  assert.equal(stop.hidden, true);
+  assert.equal(save.disabled, false);
+  assert.equal(download.disabled, false);
+  assert.match(status.textContent ?? '', /Import stopped.*same matching model folder to resume/);
+  assert.equal(status.getAttribute('role'), 'status', 'A requested stop is not an import failure');
+  assert.equal(downloadRequestUrl, '');
+  assert.deepEqual(storage.getPermissionRequests(), []);
 
   save.click();
   await waitForImmediate();
@@ -249,6 +317,7 @@ test('supplied public-domain sample unlocks enable only after successful inferen
   });
 
   let inferenceSucceeds = false;
+  let completeEnsembleAudit = false;
   let inferenceCalls = 0;
   let volunteerState: 'connected' | 'busy' | 'error' = 'connected';
   await boot({
@@ -275,7 +344,7 @@ test('supplied public-domain sample unlocks enable only after successful inferen
           placementAudit: {
             method: 'sha256-bound-source-nodes-and-webgpu-dispatch-profile',
             graphOptimizations: 'disabled', hostMetadataAllowed: true, cpuAttemptsPrevented: false,
-            graphs: ['asr/v3_ctc.onnx', 'punctuation/context.fp16.onnx', 'punctuation/denoise.fp16.onnx'].map((path) => ({
+            graphs: REQUIRED_PATHS.filter((path) => path.endsWith('.onnx') && (completeEnsembleAudit || !path.startsWith('ensemble/'))).map((path) => ({
               path, sha256: '0'.repeat(64), verifiedRuns: path.includes('denoise') ? 4 : 1,
               requiredGpuNodes: 1, verifiedGpuNodes: 1, gpuPrograms: 1,
               allowedHostMetadataNodes: 1, storageAliasNodes: 1, constantNodes: 1
@@ -316,6 +385,12 @@ test('supplied public-domain sample unlocks enable only after successful inferen
   suppliedTest.click();
   await waitForLocalOperation(dom);
   assert.equal(inferenceCalls, 2);
+  assert.equal(enabled.disabled, true, 'The former three-graph audio test cannot enable the ensemble');
+  assert.equal('webgpuTestedAt' in Object(storageData[POINTER_KEY]), false);
+  completeEnsembleAudit = true;
+  suppliedTest.click();
+  await waitForLocalOperation(dom);
+  assert.equal(inferenceCalls, 3);
   assert.equal(enabled.disabled, false);
   enabled.checked = true;
   enabled.dispatchEvent(new dom.window.Event('change'));
@@ -581,8 +656,8 @@ test('new Local mode exposes setup without requesting cloud permissions or activ
   const document = dom.window.document;
   assert.equal(document.querySelector<HTMLSelectElement>('#mode')!.value, 'local');
   assert.equal(document.querySelector<HTMLElement>('[data-role="local-model-setup"]')!.hidden, false);
-  assert.equal(document.querySelector<HTMLElement>('[data-role="cloud-key-settings"]')!.hidden, false);
-  assert.equal(document.querySelector<HTMLInputElement>('#openRouterApiKey')!.disabled, false);
+  assert.equal(document.querySelector<HTMLElement>('[data-role="cloud-key-settings"]')!.hidden, true);
+  assert.equal(document.querySelector<HTMLInputElement>('#openRouterApiKey')!.disabled, true);
   assert.equal(document.querySelector<HTMLInputElement>('#volunteerInferenceEnabled')!.checked, false);
   assert.equal(document.querySelector<HTMLInputElement>('#localModelsEnabled')!.disabled, true);
   document.querySelector<HTMLButtonElement>('[data-role="save"]')!.click();
@@ -592,13 +667,15 @@ test('new Local mode exposes setup without requesting cloud permissions or activ
   assert.equal(storage.getStoredSettings()?.localModelsEnabled, false);
   assert.equal(networkCalls, 0);
   assert.deepEqual(storage.getPermissionRequests(), []);
-  assert.equal(document.querySelector<HTMLElement>('[data-role="gold-llm-settings"]')!.hidden, false);
-  document.querySelector<HTMLInputElement>('#openRouterApiKey')!.value = 'local-gold-key';
+  assert.equal(document.querySelector<HTMLElement>('[data-role="gold-llm-settings"]')!.hidden, true);
+  assert.equal(document.querySelector<HTMLInputElement>('#l0DontRunLlm')!.disabled, true);
+  // Hidden remote controls cannot modify saved Cloud/Advanced preferences.
+  document.querySelector<HTMLInputElement>('#openRouterApiKey')!.value = 'ignored-local-key';
   document.querySelector<HTMLInputElement>('#l0DontRunLlm')!.checked = true;
   document.querySelector<HTMLButtonElement>('[data-role="save"]')!.click();
   await waitForImmediate();
-  assert.equal(storage.getStoredSettings()?.openRouterApiKey, 'local-gold-key');
-  assert.equal(storage.getStoredSettings()?.l0DontRunLlm, true);
+  assert.equal(storage.getStoredSettings()?.openRouterApiKey, '');
+  assert.equal(storage.getStoredSettings()?.l0DontRunLlm, false);
 });
 
 test('successful text without complete current-bundle WebGPU evidence cannot activate local models', async (t) => {
@@ -615,7 +692,7 @@ test('successful text without complete current-bundle WebGPU evidence cannot act
   dom.window.document.querySelector<HTMLButtonElement>('[data-role="local-model-supplied-test"]')!.click();
   await waitForLocalOperation(dom);
   assert.equal(dom.window.document.querySelector<HTMLInputElement>('#localModelsEnabled')!.disabled, true);
-  assert.match(dom.window.document.querySelector<HTMLElement>('[data-role="local-model-status"]')!.textContent ?? '', /did not prove complete C-denoise WebGPU/);
+  assert.equal(dom.window.document.querySelector<HTMLElement>('[data-role="local-model-status"]')!.getAttribute('role'), 'alert');
   assert.equal('webgpuTestedAt' in Object(data[POINTER_KEY]), false);
 });
 

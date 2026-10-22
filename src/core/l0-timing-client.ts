@@ -13,6 +13,7 @@ import type {
   ExtensionSettings,
   L0TimingResponse,
   L0TimingToken,
+  LocalInferenceProgress,
   TranscriptJob
 } from './types';
 
@@ -66,6 +67,7 @@ export type L0TimingQueueStatus =
 
 export interface L0TimingRequestCallbacks {
   onQueueStatus?: (status: L0TimingQueueStatus) => void;
+  onInferenceProgress?: (progress: LocalInferenceProgress) => void;
   pollIntervalMs?: number;
   waitForPoll?: (signal: AbortSignal) => Promise<void>;
 }

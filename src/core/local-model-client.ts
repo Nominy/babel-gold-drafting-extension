@@ -8,6 +8,7 @@ import {
   LOCAL_MODEL_OFFSCREEN_VERSION,
   encodeAudioChunk,
   isLocalModelEnhancementProgress,
+  isLocalModelTimingProgress,
   isLocalModelOffscreenResponse,
   type LocalModelDraftRequest,
   type LocalModelEnhanceAudioRequest,
@@ -174,13 +175,22 @@ export function createLocalModelClient(
     const wireTracks: WireCapturedAudioTrack[] = [];
     for (const track of tracks) {
       const audioTransferId = await uploadAudioBlob(track.blob, operation, transferIds);
+      const original = operation === 'timing' ? track.originalBlob : undefined;
+      const originalAudioTransferId = original
+        ? original === track.blob ? audioTransferId : await uploadAudioBlob(original, operation, transferIds)
+        : undefined;
       wireTracks.push({
         trackId: track.trackId,
         ...(track.speakerKey === undefined ? {} : { speakerKey: track.speakerKey }),
         ...(track.trackLabel === undefined ? {} : { trackLabel: track.trackLabel }),
         source: track.source,
         audioTransferId,
-        mimeType: track.mimeType
+        mimeType: track.mimeType,
+        ...(originalAudioTransferId === undefined ? {} : {
+          originalAudioTransferId,
+          originalMimeType: original!.type || track.mimeType,
+          originalSource: track.originalSource ?? `original:${track.trackId}`
+        })
       });
     }
     return wireTracks;
@@ -271,20 +281,37 @@ export function createLocalModelClient(
     ): Promise<L0TimingResponse> {
       const requestId = nextRequestId('timing');
       emitQueueStatus(callbacks, { requestId, status: 'preparing' });
-      const message: LocalModelTimingRequest = {
-        type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
-        version: LOCAL_MODEL_OFFSCREEN_VERSION,
-        target: 'background',
-        requestId,
-        operation: 'timing',
-        settings,
-        job,
-        audioTracks: await uploadCapturedAudioTracks(audioTracks, 'timing')
-      };
-      emitQueueStatus(callbacks, { requestId, status: 'running', position: 0, queuedCount: 0 });
-      const result = await request<L0TimingResponse>(message);
-      emitQueueStatus(callbacks, { requestId, status: 'completed', position: 0, queuedCount: 0 });
-      return result;
+      const transferIds: string[] = [];
+      const disposeProgress = subscribeProgress(message => {
+        if (!isLocalModelTimingProgress(message, 'content') ||
+            message.requestId !== requestId || message.taskId !== job.jobId) return;
+        try { callbacks?.onInferenceProgress?.(message.progress); } catch { /* Observational UI only. */ }
+      });
+      try {
+        const message: LocalModelTimingRequest = {
+          type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
+          version: LOCAL_MODEL_OFFSCREEN_VERSION,
+          target: 'background',
+          requestId,
+          operation: 'timing',
+          settings,
+          job,
+          audioTracks: await uploadCapturedAudioTracks(audioTracks, 'timing', transferIds)
+        };
+        emitQueueStatus(callbacks, { requestId, status: 'running', position: 0, queuedCount: 0 });
+        const result = await request<L0TimingResponse>(message);
+        emitQueueStatus(callbacks, { requestId, status: 'completed', position: 0, queuedCount: 0 });
+        return result;
+      } catch (error) {
+        // A failure halfway through paired selected/original upload must not retain large orphaned buffers.
+        if (transferIds.length) await request({
+          type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION, target: 'background',
+          requestId: nextRequestId('release'), operation: 'release', transferIds
+        }).catch(() => undefined);
+        throw error;
+      } finally {
+        disposeProgress();
+      }
     },
 
     async generateLocalL0Draft(

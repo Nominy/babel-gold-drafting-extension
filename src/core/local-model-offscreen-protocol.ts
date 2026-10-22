@@ -3,12 +3,13 @@ import type {
   ExtensionSettings,
   L0DraftResponse,
   L0TimingResponse,
+  LocalInferenceProgress,
   TranscriptJob,
   TranscriptRow
 } from './types';
 
 export const LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE = 'babel-gold-drafting:local-model-offscreen';
-export const LOCAL_MODEL_OFFSCREEN_VERSION = 5 as const;
+export const LOCAL_MODEL_OFFSCREEN_VERSION = 6 as const;
 export const LOCAL_MODEL_AUDIO_CHUNK_BYTES = 512 * 1024;
 export const LOCAL_MODEL_MAX_BUFFERED_AUDIO_BYTES = 512 * 1024 * 1024;
 export const LOCAL_MODEL_AUDIO_TRANSFER_STALE_MS = 10 * 60 * 1000;
@@ -23,6 +24,9 @@ export interface WireCapturedAudioTrack {
   source: string;
   audioTransferId: string;
   mimeType: string;
+  originalAudioTransferId?: string;
+  originalMimeType?: string;
+  originalSource?: string;
 }
 
 export interface WirePreparedL0Track {
@@ -160,6 +164,17 @@ export interface LocalModelEnhancementProgressMessage {
   progress: AudioEnhancementProgress;
 }
 
+export interface LocalModelTimingProgressMessage {
+  type: typeof LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE;
+  version: typeof LOCAL_MODEL_OFFSCREEN_VERSION;
+  target: 'background' | 'content';
+  event: 'timing-progress';
+  operation: 'timing';
+  requestId: string;
+  taskId: string;
+  progress: LocalInferenceProgress;
+}
+
 interface LocalModelResponseBase {
   type: typeof LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE;
   version: typeof LOCAL_MODEL_OFFSCREEN_VERSION;
@@ -285,7 +300,11 @@ function isWireCapturedAudioTrack(value: unknown): value is WireCapturedAudioTra
     typeof value.source === 'string' &&
     typeof value.audioTransferId === 'string' &&
     value.audioTransferId.length > 0 &&
-    typeof value.mimeType === 'string'
+    typeof value.mimeType === 'string' &&
+    (value.originalAudioTransferId === undefined
+      ? value.originalMimeType === undefined && value.originalSource === undefined
+      : typeof value.originalAudioTransferId === 'string' && value.originalAudioTransferId.length > 0 &&
+        typeof value.originalMimeType === 'string' && typeof value.originalSource === 'string')
   );
 }
 
@@ -380,6 +399,28 @@ export function isLocalModelOffscreenRequest(
     Array.isArray(value.audioTracks) &&
     value.audioTracks.every(isWireCapturedAudioTrack)
   );
+}
+
+export function isLocalModelTimingProgress(
+  value: unknown,
+  target?: LocalModelTimingProgressMessage['target'],
+  request?: LocalModelTimingRequest
+): value is LocalModelTimingProgressMessage {
+  if (!isRecord(value) || value.type !== LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE ||
+      value.version !== LOCAL_MODEL_OFFSCREEN_VERSION || value.event !== 'timing-progress' ||
+      value.operation !== 'timing' || (value.target !== 'background' && value.target !== 'content') ||
+      target !== undefined && value.target !== target ||
+      typeof value.requestId !== 'string' || !value.requestId || typeof value.taskId !== 'string' || !value.taskId ||
+      !isRecord(value.progress)) return false;
+  const progress = value.progress;
+  if (typeof progress.phase !== 'string' || !progress.phase ||
+      !Number.isSafeInteger(progress.completed) || (progress.completed as number) < 0 ||
+      !Number.isSafeInteger(progress.total) || (progress.total as number) < 0 ||
+      (progress.total as number) > 0 && (progress.completed as number) > (progress.total as number) ||
+      ['lane', 'model', 'unit'].some(key => progress[key] !== undefined && typeof progress[key] !== 'string') ||
+      ['window', 'batch', 'clip', 'frame'].some(key => progress[key] !== undefined &&
+        (!Number.isSafeInteger(progress[key]) || (progress[key] as number) < 0))) return false;
+  return !request || value.requestId === request.requestId && value.taskId === request.job.jobId;
 }
 
 export function isLocalModelEnhancementProgress(

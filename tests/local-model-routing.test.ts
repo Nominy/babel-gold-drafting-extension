@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
 import { resolveBrokerCapabilities } from '../src/background/ai-broker';
 import {
   generateConfiguredL0SegmentText,
@@ -11,9 +12,12 @@ import {
 } from '../src/content/l0-timing-service';
 import {
   generateConfiguredL0Draft,
+  DraftingOverlayController,
+  shouldRunGoldLlmAfterL0,
   type L0DraftGenerators
 } from '../src/content/overlay';
-import { DEFAULT_SETTINGS, LOCAL_MODEL_BASE_URL } from '../src/core/settings';
+import { DEFAULT_SETTINGS, LOCAL_MODEL_BASE_URL, SETTINGS_STORAGE_KEY, loadSettings, saveSettings } from '../src/core/settings';
+import { dispatchTranscriptEvent, parseTranscriptEvent, TRANSCRIPT_REQUEST_EVENT, TRANSCRIPT_RESPONSE_EVENT, type TranscriptRequest } from '../src/core/transcript-protocol';
 import type {
   CapturedAudioTrack,
   ExtensionSettings,
@@ -188,4 +192,87 @@ test('Simple native transcription ignores Advanced engine preferences and never 
   assert.equal(await generateConfiguredL0SegmentText(simple, 'task-1', targetRow, segmentGenerators), 'Ну, я… да!');
   timingGenerators.mai = async () => { throw cloudFailure; };
   await assert.rejects(requestConfiguredL0Timing(simple, job, [], {}, timingGenerators), (error) => error === cloudFailure);
+});
+
+test('saved Local settings with a key and LLM enabled migrate without provider calls; Advanced remains intentional', async (t) => {
+  const dom = new JSDOM('<main></main>', { url: 'https://dashboard.babel.audio/transcription?jobId=task-1' });
+  const previous = { window: globalThis.window, document: globalThis.document, chrome: globalThis.chrome, fetch: globalThis.fetch };
+  t.after(() => { dom.window.close(); Object.assign(globalThis, previous); });
+  const stored: Record<string, unknown> = {
+    [SETTINGS_STORAGE_KEY]: {
+      mode: 'local', openRouterApiKey: ' saved-key ', l0DontRunLlm: false,
+      localModelsEnabled: false, l0ReplacementPreviewEnabled: false,
+      audioInputEnabled: false, backendBaseUrl: 'https://backend.example'
+    }
+  };
+  let providerCalls = 0;
+  Object.assign(globalThis, {
+    window: dom.window, document: dom.window.document,
+    chrome: { runtime: {}, storage: { local: {
+      get(_key: string, callback: (items: Record<string, unknown>) => void) { callback(stored); },
+      set(items: Record<string, unknown>, callback: () => void) { Object.assign(stored, items); callback(); }
+    } } },
+    fetch: async () => { providerCalls += 1; return new Response('{"error":"Provider request observed, not sent"}', { status: 400 }); }
+  });
+  dom.window.document.addEventListener(TRANSCRIPT_REQUEST_EVENT, (event) => {
+    const request = parseTranscriptEvent(event) as TranscriptRequest;
+    assert.equal(request.operation, 'capture');
+    dispatchTranscriptEvent(dom.window.document, TRANSCRIPT_RESPONSE_EVENT, {
+      version: 1, requestId: request.requestId, ok: true, job
+    });
+  });
+  const local = await loadSettings();
+  assert.equal(local.openRouterApiKey, 'saved-key');
+  assert.equal(local.l0DontRunLlm, false);
+  assert.equal(local.mode, 'local');
+  assert.equal(shouldRunGoldLlmAfterL0(local), false);
+  assert.deepEqual(await saveSettings(local), local);
+
+  const controller = new DraftingOverlayController();
+  const harness = controller as unknown as {
+    runMagicDraft(): Promise<void>;
+    runL0Replacement(job: TranscriptJob, settings: ExtensionSettings): Promise<TranscriptJob>;
+    openDialog(): void; clearAudioGuard(): void; render(): void;
+    setBusy(value: boolean): void; setButtonState(state: string, label: string): void;
+    setStatus(message: string): void;
+  };
+  const statuses: string[] = [];
+  harness.openDialog = () => {};
+  harness.clearAudioGuard = () => {};
+  harness.render = () => {};
+  harness.setBusy = () => {};
+  harness.setButtonState = () => {};
+  harness.setStatus = (message) => { statuses.push(message); };
+  let localDraftCalls = 0;
+  harness.runL0Replacement = async (captured, configured) => {
+    await generateConfiguredL0Draft(configured, captured, {
+      local: async () => { localDraftCalls += 1; return draftResponse; },
+      remote: async () => { assert.fail('Local must not use remote L0'); },
+      mai: async () => { assert.fail('Local must not use cloud MAI'); }
+    });
+    return captured;
+  };
+  await harness.runMagicDraft();
+  assert.equal(localDraftCalls, 1, 'Local ignores the retained Advanced replacement-disable preference');
+  assert.equal(providerCalls, 0);
+  assert.equal(statuses.some((message) => message.includes('Provider request observed')), false);
+
+  await saveSettings({ ...local, mode: 'advanced' });
+  await harness.runMagicDraft();
+  assert.equal(localDraftCalls, 1, 'Advanced honors its explicit replacement-disable preference');
+  assert.equal(providerCalls, 1, 'Explicit Advanced still reaches the real Gold stream transport');
+});
+
+test('Local ensemble failure stops drafting without remote or MAI fallback', async () => {
+  const failure = new Error('Complete ensemble bundle is not ready');
+  let remoteCalls = 0;
+  await assert.rejects(generateConfiguredL0Draft({
+    ...DEFAULT_SETTINGS, mode: 'local', openRouterApiKey: 'saved-key',
+    localModelsEnabled: false, l0DontRunLlm: false
+  }, job, {
+    local: async () => { throw failure; },
+    remote: async () => { remoteCalls += 1; return draftResponse; },
+    mai: async () => { remoteCalls += 1; return draftResponse; }
+  }), (error) => error === failure);
+  assert.equal(remoteCalls, 0);
 });

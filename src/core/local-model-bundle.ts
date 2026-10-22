@@ -1,11 +1,11 @@
-import { INFERENCE_RELEASE } from './inference-release';
+import { INFERENCE_RELEASE, assertReleasedGraphs, assertReleasedResources } from './inference-release';
 export const LOCAL_MODEL_CACHE_NAME = 'babel-gold-local-models';
 
-const MANIFEST_SCHEMA = 'babel-browser-model-bundle-v3';
-const MANIFEST_TARGET_BYTES = 1_500_000_000;
+const MANIFEST_SCHEMA = INFERENCE_RELEASE.bundleSchema;
+const MANIFEST_TARGET_BYTES = INFERENCE_RELEASE.bundleTargetBytes;
 const POINTER_STORAGE_KEY = 'babel_gold_local_model_bundle_pointer';
 const STATUS_STORAGE_KEY = 'babel_gold_local_model_bundle_status';
-const POINTER_VERSION = 3;
+const POINTER_VERSION = 4;
 const ASR_CHECKPOINT_SHA256 = '02cea9973d0e839f6a3eeca101b83a93f93a066c2da2e3ebfa176d57e61d84d3';
 const C_DENOISE_CHECKPOINT_SHA256 = '0a01c3535fb66627b13f266bc59ab7b95c2aa85f7413a051d1e17294515ded5a';
 const DOWNLOAD_STALE_AFTER_MS = 30 * 60 * 1000;
@@ -21,7 +21,21 @@ const REQUIRED_FILES: Record<string, true> = {
   'punctuation/tokenizer.json': true,
   'punctuation/tokenizer_config.json': true,
   'punctuation/special_tokens_map.json': true,
-  'punctuation/vocab.txt': true
+  'punctuation/vocab.txt': true,
+  'ensemble/base.onnx': true,
+  'ensemble/surface.onnx': true,
+  'ensemble/events.onnx': true,
+  'ensemble/config.json': true,
+  'ensemble/gpu-placement.json': true,
+  'ensemble/resources.json': true,
+  'ensemble/lexical.json': true,
+  'ensemble/event-frontend.json': true,
+  'ensemble/backbone-config.json': true,
+  'ensemble/tokenizer.json': true,
+  'ensemble/tokenizer_config.json': true,
+  'ensemble/special_tokens_map.json': true,
+  'ensemble/morphology.zip': true,
+  'ensemble/vocab.txt': true
 };
 
 export type LocalModelProgress = {
@@ -31,7 +45,7 @@ export type LocalModelProgress = {
 };
 
 export type LocalModelStatus = {
-  state: 'not-installed' | 'downloading' | 'ready' | 'error';
+  state: 'not-installed' | 'downloading' | 'ready' | 'error' | 'stopped';
   completedBytes: number;
   totalBytes: number;
   currentPath?: string;
@@ -43,6 +57,7 @@ export type LocalModelStatus = {
 type ModelSource = {
   asrCheckpointSha256: string;
   cDenoiseCheckpointSha256: string;
+  ensemble: typeof INFERENCE_RELEASE.ensemble;
   baseModelFiles: Record<string, string>;
 };
 
@@ -154,8 +169,12 @@ function validateSource(value: unknown): ModelSource {
       Object.values(baseModelFiles).some((sha) => typeof sha !== 'string' || !/^[a-f0-9]{64}$/.test(sha))) {
     throw new Error('Local C-denoise bundle must identify its base model files by SHA-256');
   }
+  const ensemble = requireRecord(source.ensemble, 'Local ensemble source checkpoints');
+  if (Object.entries(INFERENCE_RELEASE.ensemble).some(([key, sha]) => ensemble[key] !== sha)) {
+    throw new Error('Local ensemble bundle uses unsupported decision/event checkpoints');
+  }
   return { asrCheckpointSha256: ASR_CHECKPOINT_SHA256, cDenoiseCheckpointSha256: C_DENOISE_CHECKPOINT_SHA256,
-    baseModelFiles: baseModelFiles as Record<string, string> };
+    baseModelFiles: baseModelFiles as Record<string, string>, ensemble: { ...INFERENCE_RELEASE.ensemble } };
 }
 
 function validateManifest(value: unknown): ModelManifest {
@@ -198,6 +217,16 @@ function validateManifest(value: unknown): ModelManifest {
       }
     }
   }
+  const ensembleValidation = requireRecord(validation.localEnsemble, 'Local ensemble validation');
+  if (ensembleValidation.pass !== true) throw new Error('Local ensemble bundle has no passing browser/Python parity evidence');
+  for (const name of ['textParity', 'browserParity', 'freshAudio']) {
+    const proof = requireRecord(ensembleValidation[name], `Local ensemble ${name}`);
+    if (proof.pass !== true || proof.exactRows !== true ||
+        typeof proof.reportSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(proof.reportSha256) ||
+        !Number.isSafeInteger(proof.cases) || (proof.cases as number) < 1) {
+      throw new Error(`Local ensemble ${name} lacks exact, source-bound row parity evidence`);
+    }
+  }
   if (!Number.isSafeInteger(manifest.totalBytes) || (manifest.totalBytes as number) <= 0) {
     throw new Error('Local model manifest totalBytes must be a positive safe integer');
   }
@@ -226,7 +255,7 @@ function validateManifest(value: unknown): ModelManifest {
 
     paths.add(file.path);
     if (file.path === 'punctuation/model.fp16.onnx' ||
-        (!Object.hasOwn(REQUIRED_FILES, file.path) && !/^((asr|punctuation)\/)[^/]+\.onnx\.data(?:\.\d+)?$/.test(file.path))) {
+        (!Object.hasOwn(REQUIRED_FILES, file.path) && !/^((asr|punctuation|ensemble)\/)[^/]+\.onnx\.data(?:\.\d+)?$/.test(file.path))) {
       throw new Error(`Unsupported local C-denoise model file: ${file.path}`);
     }
     declaredTotal += file.bytes as number;
@@ -248,6 +277,8 @@ function validateManifest(value: unknown): ModelManifest {
       throw new Error(`Local model manifest is missing required file: ${requiredPath}`);
     }
   }
+  assertReleasedGraphs(files);
+  assertReleasedResources(files);
 
   return { releaseId: INFERENCE_RELEASE.id, files, totalBytes: manifest.totalBytes as number, source };
 }
@@ -310,7 +341,7 @@ function isStoredStatus(value: unknown): value is StoredStatus {
       (typeof status.startedAt === 'number' && Number.isFinite(status.startedAt))) &&
     (status.updatedAt === undefined ||
       (typeof status.updatedAt === 'number' && Number.isFinite(status.updatedAt))) &&
-    (status.state === 'downloading' || status.state === 'error') &&
+    (status.state === 'downloading' || status.state === 'error' || status.state === 'stopped') &&
     typeof status.completedBytes === 'number' &&
     typeof status.totalBytes === 'number'
   );
@@ -445,13 +476,33 @@ async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+function throwIfInstallStopped(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new DOMException('Model installation stopped. Verified whole files are retained; select the same folder to resume.', 'AbortError');
+}
+
 async function downloadModelFile(
   url: string,
   file: ManifestFile,
-  onChunk: (downloadedBytes: number) => Promise<void>
+  onChunk: (downloadedBytes: number) => Promise<void>,
+  localFile?: File,
+  signal?: AbortSignal
 ): Promise<{ bytes: ArrayBuffer; headers: Headers }> {
+  if (localFile) {
+    if (localFile.size !== file.bytes) throw new Error(`Local model file ${file.path} has the wrong byte size`);
+    const bytes = new ArrayBuffer(file.bytes);
+    const target = new Uint8Array(bytes);
+    for (let offset = 0; offset < file.bytes; offset += DOWNLOAD_CHUNK_BYTES) {
+      throwIfInstallStopped(signal);
+      const end = Math.min(offset + DOWNLOAD_CHUNK_BYTES, file.bytes);
+      const chunk = new Uint8Array(await localFile.slice(offset, end).arrayBuffer());
+      if (chunk.byteLength !== end - offset) throw new Error(`Local model file ${file.path} was truncated while reading`);
+      target.set(chunk, offset);
+      await onChunk(end);
+    }
+    return { bytes, headers: new Headers({ 'content-type': 'application/octet-stream' }) };
+  }
   if (file.bytes <= DOWNLOAD_CHUNK_BYTES) {
-    const response = await globalThis.fetch(url, { cache: 'no-store' });
+    const response = await globalThis.fetch(url, { cache: 'no-store', signal });
     if (!response.ok) {
       throw new Error(`Failed to download local model file ${file.path}: HTTP ${response.status}`);
     }
@@ -462,9 +513,10 @@ async function downloadModelFile(
   const target = new Uint8Array(bytes);
   let headers = new Headers();
   for (let offset = 0; offset < file.bytes; offset += DOWNLOAD_CHUNK_BYTES) {
+    throwIfInstallStopped(signal);
     const end = Math.min(offset + DOWNLOAD_CHUNK_BYTES, file.bytes) - 1;
     const response = await globalThis.fetch(url, {
-      cache: 'no-store',
+      cache: 'no-store', signal,
       headers: { Range: `bytes=${offset}-${end}` }
     });
     if (offset === 0 && response.status === 200) {
@@ -530,7 +582,7 @@ export async function getLocalModelStatus(baseUrl: string): Promise<LocalModelSt
   }
 
   if (!staleDownloadCleared && isStoredStatus(pendingStatus) &&
-      pendingStatus.baseUrl === normalizedBaseUrl && pendingStatus.state === 'error') {
+      pendingStatus.baseUrl === normalizedBaseUrl && (pendingStatus.state === 'error' || pendingStatus.state === 'stopped')) {
     const { state, completedBytes, totalBytes, currentPath, error } = pendingStatus;
     return { state, completedBytes, totalBytes, currentPath, error };
   }
@@ -581,9 +633,35 @@ export async function markLocalModelWebGpuTested(baseUrl: string, expectedIdenti
     new Response(JSON.stringify(testedPointer), { headers: { 'content-type': 'application/json' } }));
 }
 
+/** Install the shipped folder without any network access. Hash validation and atomic activation are shared with URL setup. */
+export async function importLocalModels(
+  baseUrl: string,
+  selectedFiles: Iterable<File>,
+  onProgress?: (progress: LocalModelProgress) => void,
+  signal?: AbortSignal
+): Promise<LocalModelStatus> {
+  const files = Array.from(selectedFiles);
+  const manifests = files.filter(file => file.name === 'manifest.json');
+  if (manifests.length !== 1) throw new Error('Select the model bundle folder containing exactly one manifest.json');
+  const manifestPath = manifests[0]!.webkitRelativePath || manifests[0]!.name;
+  const prefix = manifestPath.slice(0, -'manifest.json'.length);
+  const byPath = new Map<string, File>();
+  for (const file of files) {
+    const selectedPath = file.webkitRelativePath || file.name;
+    if (!selectedPath.startsWith(prefix)) continue;
+    const path = selectedPath.slice(prefix.length);
+    assertSafeRelativePath(path);
+    if (byPath.has(path)) throw new Error(`Duplicate local model file: ${path}`);
+    byPath.set(path, file);
+  }
+  return setupLocalModels(baseUrl, onProgress, byPath, signal);
+}
+
 export async function setupLocalModels(
   baseUrl: string,
-  onProgress?: (progress: LocalModelProgress) => void
+  onProgress?: (progress: LocalModelProgress) => void,
+  localFiles?: ReadonlyMap<string, File>,
+  signal?: AbortSignal
 ): Promise<LocalModelStatus> {
   const normalizedBaseUrl = normalizeBaseUrl(baseUrl);
   const cacheStorage = getCacheStorage();
@@ -596,6 +674,7 @@ export async function setupLocalModels(
   let currentPath = 'manifest.json';
 
   try {
+    throwIfInstallStopped(signal);
     await writeStatus({
       baseUrl: normalizedBaseUrl,
       operationId,
@@ -607,14 +686,29 @@ export async function setupLocalModels(
       currentPath
     });
 
-    const manifestResponse = await globalThis.fetch(`${normalizedBaseUrl}/manifest.json`, {
-      cache: 'no-store'
-    });
-    if (!manifestResponse.ok) {
-      throw new Error(`Failed to download local model manifest: HTTP ${manifestResponse.status}`);
+    let manifestDocument: unknown;
+    if (localFiles) {
+      const manifestFile = localFiles.get('manifest.json');
+      if (!manifestFile) throw new Error('Selected folder lacks manifest.json');
+      const manifestText = await manifestFile.text();
+      throwIfInstallStopped(signal);
+      manifestDocument = JSON.parse(manifestText);
+    } else {
+      const manifestResponse = await globalThis.fetch(`${normalizedBaseUrl}/manifest.json`, { cache: 'no-store', signal });
+      if (!manifestResponse.ok) {
+        throw new Error(`Failed to download local model manifest: HTTP ${manifestResponse.status}`);
+      }
+      manifestDocument = await manifestResponse.json();
     }
-    const manifestDocument: unknown = await manifestResponse.json();
     const manifest = validateManifest(manifestDocument);
+    if (localFiles) {
+      for (const file of manifest.files) {
+        const selected = localFiles.get(file.path);
+        if (!selected || selected.size !== file.bytes) {
+          throw new Error(`Selected folder is missing the complete model asset: ${file.path}`);
+        }
+      }
+    }
     totalBytes = manifest.totalBytes;
     const stageCache = await cacheStorage.open(cacheName);
     await stageCache.put(fileUrl(normalizedBaseUrl, 'manifest.json'), new Response(JSON.stringify(manifestDocument), {
@@ -625,6 +719,7 @@ export async function setupLocalModels(
       name !== cacheName && (name === LOCAL_MODEL_CACHE_NAME || name.startsWith(`${LOCAL_MODEL_CACHE_NAME}:`)));
 
     for (const file of manifest.files) {
+      throwIfInstallStopped(signal);
       currentPath = file.path;
       const beforeProgress = { completedBytes, totalBytes, currentPath };
       onProgress?.(beforeProgress);
@@ -667,7 +762,9 @@ export async function setupLocalModels(
             state: 'downloading',
             ...progress
           });
-        }
+        },
+        localFiles?.get(file.path),
+        signal
       );
       if (bytes.byteLength !== file.bytes) {
         throw new Error(
@@ -710,6 +807,7 @@ export async function setupLocalModels(
       });
     }
 
+    throwIfInstallStopped(signal);
     if (completedBytes !== totalBytes) {
       throw new Error('Downloaded local model byte total does not match the manifest');
     }
@@ -739,7 +837,7 @@ export async function setupLocalModels(
       operationId,
       startedAt,
       updatedAt: Date.now(),
-      state: 'error',
+      state: error instanceof DOMException && error.name === 'AbortError' ? 'stopped' : 'error',
       completedBytes,
       totalBytes,
       currentPath,

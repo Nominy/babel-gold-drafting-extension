@@ -35,15 +35,20 @@ async function prepare() {
   return { ...getAudioEnhancementModel(), provider: 'webgpu' };
 }
 
-async function transcribe(payload: { taskId: string; tracks: Array<{ lane: string; fieldName: string }> }, audio: Record<string, string>): Promise<L0TimingResponse> {
+async function transcribe(payload: { taskId: string; tracks: Array<{ lane: string; fieldName: string; originalFieldName: string }> }, audio: Record<string, string>): Promise<L0TimingResponse> {
   const job: TranscriptJob = {
     jobId: payload.taskId,
     rows: payload.tracks.map((track, index) => ({ rowId: `backend:${index}`, speakerKey: track.lane, index, text: '', startSeconds: null, endSeconds: null }))
   };
-  const tracks = payload.tracks.map(track => ({
-    trackId: track.fieldName, speakerKey: track.lane, trackLabel: track.lane, source: 'trusted-backend', mimeType: 'audio/wav',
-    blob: new Blob([Uint8Array.from(atob(audio[track.fieldName]), char => char.charCodeAt(0))], { type: 'audio/wav' })
-  }));
+  const tracks = payload.tracks.map(track => {
+    if (!track.originalFieldName || typeof audio[track.originalFieldName] !== 'string') throw new Error(`Original event audio is missing for ${track.lane}.`);
+    return {
+      trackId: track.fieldName, speakerKey: track.lane, trackLabel: track.lane, source: 'trusted-backend', mimeType: 'audio/wav',
+      blob: new Blob([Uint8Array.from(atob(audio[track.fieldName]), char => char.charCodeAt(0))], { type: 'audio/wav' }),
+      originalBlob: new Blob([Uint8Array.from(atob(audio[track.originalFieldName]), char => char.charCodeAt(0))], { type: 'audio/wav' }),
+      originalSource: 'trusted-backend-original'
+    };
+  });
   return generateLocalL0Timing(DEFAULT_SETTINGS, job, tracks, undefined, payload.taskId);
 }
 

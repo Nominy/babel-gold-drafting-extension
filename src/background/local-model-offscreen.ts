@@ -3,12 +3,15 @@ import { isVolunteerMessage, type VolunteerMessage, type VolunteerStatus } from 
 import {
   createLocalModelFailure,
   isLocalModelEnhancementProgress,
+  isLocalModelTimingProgress,
   isLocalModelOffscreenRequest,
   isLocalModelOffscreenResponse,
   toOffscreenRequest,
   type LocalModelFailureResponse,
   type LocalModelEnhanceAudioRequest,
   type LocalModelEnhancementProgressMessage,
+  type LocalModelTimingRequest,
+  type LocalModelTimingProgressMessage,
   type LocalModelOffscreenRequest,
   type LocalModelOffscreenResponse
 } from '../core/local-model-offscreen-protocol';
@@ -30,14 +33,14 @@ export interface LocalModelOffscreenDependencies {
   workersReason: chrome.offscreen.Reason;
   extensionId?: string;
   offscreenDocumentUrl?: string;
-  sendProgressToTab?: (tabId: number, message: LocalModelEnhancementProgressMessage, frameId: number) => Promise<void>;
+  sendProgressToTab?: (tabId: number, message: LocalModelEnhancementProgressMessage | LocalModelTimingProgressMessage, frameId: number) => Promise<void>;
 }
 
 export function createLocalModelOffscreenBridge(dependencies: LocalModelOffscreenDependencies) {
   let creationPromise: Promise<void> | null = null;
   let recoveryPromise: Promise<void> | null = null;
-  const enhancementOwners = new Map<string, {
-    request: LocalModelEnhanceAudioRequest;
+  const progressOwners = new Map<string, {
+    request: LocalModelEnhanceAudioRequest | LocalModelTimingRequest;
     tabId: number;
     frameId: number;
   }>();
@@ -111,33 +114,37 @@ export function createLocalModelOffscreenBridge(dependencies: LocalModelOffscree
     request: LocalModelOffscreenRequest,
     sender?: chrome.runtime.MessageSender
   ): Promise<LocalModelOffscreenResponse> {
-    if (request.operation === 'enhanceAudio' && enhancementOwners.has(request.requestId)) {
-      return createLocalModelFailure(request, 'invalid-request', new Error('An enhancement request ID is already active.'));
+    if ((request.operation === 'enhanceAudio' || request.operation === 'timing') && progressOwners.has(request.requestId)) {
+      return createLocalModelFailure(request, 'invalid-request', new Error('A local inference request ID is already active.'));
     }
-    if (request.operation === 'enhanceAudio' && sender !== undefined) {
+    if ((request.operation === 'enhanceAudio' || request.operation === 'timing') && sender !== undefined) {
       const tabId = sender.tab?.id, frameId = sender.frameId ?? 0;
       if (sender.id !== dependencies.extensionId || !Number.isSafeInteger(tabId) || (tabId as number) < 0 ||
         !Number.isSafeInteger(frameId) || frameId < 0) {
-        return createLocalModelFailure(request, 'invalid-request', new Error('Audio enhancement must belong to an extension content tab.'));
+        return createLocalModelFailure(request, 'invalid-request', new Error('Local inference progress must belong to an extension content tab.'));
       }
-      enhancementOwners.set(request.requestId, { request, tabId: tabId as number, frameId });
+      progressOwners.set(request.requestId, { request, tabId: tabId as number, frameId });
     }
     try {
       return await forwardRequest(request);
     } catch (error) {
       return createLocalModelFailure(request, 'offscreen-unavailable', error);
     } finally {
-      if (request.operation === 'enhanceAudio') enhancementOwners.delete(request.requestId);
+      if (request.operation === 'enhanceAudio' || request.operation === 'timing') progressOwners.delete(request.requestId);
     }
   }
 
   async function handleProgress(value: unknown, sender: chrome.runtime.MessageSender): Promise<boolean> {
     if (!dependencies.extensionId || !dependencies.offscreenDocumentUrl ||
       sender.id !== dependencies.extensionId || sender.url !== dependencies.offscreenDocumentUrl ||
-      sender.tab !== undefined || !isLocalModelEnhancementProgress(value, 'background')) return false;
-    const owner = enhancementOwners.get(value.requestId);
-    if (!owner || !isLocalModelEnhancementProgress(value, 'background', owner.request) ||
-      !dependencies.sendProgressToTab) return false;
+      sender.tab !== undefined ||
+      !(isLocalModelEnhancementProgress(value, 'background') || isLocalModelTimingProgress(value, 'background'))) return false;
+    const owner = progressOwners.get(value.requestId);
+    if (!owner || !dependencies.sendProgressToTab) return false;
+    const matches = owner.request.operation === 'timing'
+      ? isLocalModelTimingProgress(value, 'background', owner.request)
+      : isLocalModelEnhancementProgress(value, 'background', owner.request);
+    if (!matches) return false;
     await dependencies.sendProgressToTab(owner.tabId, { ...value, target: 'content' }, owner.frameId);
     return true;
   }
@@ -218,7 +225,7 @@ const defaultDependencies = getDefaultDependencies();
 if (defaultDependencies) {
   const bridge = createLocalModelOffscreenBridge(defaultDependencies);
   chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
-    if (isLocalModelEnhancementProgress(message, 'background')) {
+    if (isLocalModelEnhancementProgress(message, 'background') || isLocalModelTimingProgress(message, 'background')) {
       void bridge.handleProgress(message, sender).then(sendResponse).catch((error: unknown) => {
         sendResponse({ ok: false, message: error instanceof Error ? error.message : String(error) });
       });

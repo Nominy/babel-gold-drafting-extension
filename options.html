@@ -12,7 +12,7 @@
 <header class="bui-header">
 <div>
 <h1 class="bui-title">Babel Gold Drafting settings</h1>
-<p class="bui-hint">Use Local WebGPU transcription, or explicitly select a cloud or Advanced workflow.</p>
+<p class="bui-hint">Draft with the approved offline ensemble on WebGPU, or explicitly select a Cloud or Advanced workflow.</p>
 </div>
 </header>
 <div class="bui-body">
@@ -20,7 +20,7 @@
 <div class="bui-card">
 <label for="mode" class="bui-label">Mode</label>
 <select id="mode" name="mode" class="bui-select">
-  <option value="local">Local — C-denoise on WebGPU</option>
+  <option value="local">Local — offline ensemble on WebGPU</option>
   <option value="simple">Cloud (Simple) — MAI transcription</option>
   <option value="advanced">Advanced</option>
 </select>
@@ -39,9 +39,10 @@
 <input id="openRouterApiKey" name="openRouterApiKey" type="password" autocomplete="off" placeholder="sk-or-..." class="bui-input">
 </div>
 <section data-role="local-settings" class="bui-card" aria-labelledby="local-heading">
-<h2 id="local-heading" class="bui-title">Local C-denoise transcription</h2>
-<p class="bui-hint">The accepted speech checkpoint and learned C-denoise punctuation run on this browser's WebGPU. No OpenRouter key or inference backend is needed for transcription. An optional Gold LLM pass can refine the resulting segments. Install and verify the model bundle, then pass a short audio test before using it. Downloads and tests run only when you request them.</p>
-<p class="bui-hint">Local transcription does not upload task audio. There is no CPU/WASM neural transcription or automatic cloud transcription fallback. If WebGPU or the verified bundle is unavailable, Local transcription stops with an actionable error. Cloud transcription is available only by explicitly changing Mode. ZipEnhancer processing is independent: remote enhancement uploads original audio on a cache miss even in Local mode.</p>
+<h2 id="local-heading" class="bui-title">Local offline-ensemble drafting</h2>
+<p class="bui-hint">ASR + C-denoise and the approved punctuation, number, case, ё, quote and laughter ensemble run in this browser. Local drafting never calls an LLM or cloud inference provider, even if an OpenRouter key is saved or the Advanced LLM preference is enabled. No API key or Python server is needed. Babel Helper is required for native editor integration.</p>
+<p class="bui-hint">Before use, download and verify the complete matching model bundle, then pass its WebGPU audio test below. Selecting Local does not install assets or prove readiness; downloads and tests run only when requested. A supported hardware WebGPU adapter and enough GPU memory are required. After setup, inference uses cached model files.</p>
+<p class="bui-hint">Local drafting does not upload task audio and has no CPU/WASM neural or automatic cloud/LLM fallback. Missing assets, a failed test or unavailable WebGPU stop Local with an error. Choose Cloud or Advanced explicitly for remote tools. ZipEnhancer is independent: remote enhancement can upload original audio on a cache miss even in Local mode; its processing choice is shown above. GPU volunteering below is a separate opt-in.</p>
 </section>
 <section data-role="simple-settings" class="bui-card" aria-labelledby="simple-heading">
 <h2 id="simple-heading" class="bui-title">Cloud (Simple) transcription</h2>
@@ -50,12 +51,12 @@
 <p class="bui-hint">Paid transcription runs only when you explicitly use the transcription wand, Helper transcription, or retry action, never when a task page opens. No backend setup or local-model download is required.</p>
 <p class="bui-hint">Helper text redistribution is a separate, explicitly requested paid text-model action using the same key. MAI transcription does not add Babel-specific vocal-event tags or guarantee Gold rule-pack compliance; review the draft before saving.</p>
 </section>
-<div data-role="gold-llm-settings" class="bui-card">
+<div data-role="gold-llm-settings" class="bui-card" hidden>
           <label class="checkbox-row bui-label bui-card bui-setting-toggle" for="l0DontRunLlm">
             <input id="l0DontRunLlm" name="l0DontRunLlm" type="checkbox" class="bui-checkbox">
-            <span>Don't run the LLM</span>
+            <span>Advanced: stop after L0 (don't run the LLM)</span>
           </label>
-<p class="bui-hint">After Local transcription, Gold drafting runs when an OpenRouter key is configured and this box is unchecked. This paid pass sends the draft and, when enabled in Advanced settings, audio to the backend.</p>
+<p class="bui-hint">Advanced only: after L0 replacement, leave this unchecked to run Gold rewriting with the saved backend, OpenRouter key and model. When L0 replacement is disabled, Advanced runs Gold rewriting directly regardless of this checkbox. The paid pass sends the draft and, when enabled below, audio off-device. Local always ends with the offline ensemble; Cloud (Simple) always keeps native MAI output.</p>
 </div>
 <fieldset data-role="advanced-settings" class="bui-stack bui-card" hidden disabled>
 <legend class="bui-label">Advanced workflow</legend>
@@ -138,15 +139,17 @@
         </label>
 </fieldset>
 <section class="local-model-panel bui-card" data-role="local-model-setup" aria-labelledby="local-model-heading">
-          <h2 id="local-model-heading" class="bui-title">C-denoise browser bundle v3</h2>
+          <h2 id="local-model-heading" class="bui-title">Local ASR + C-denoise + ensemble bundle</h2>
           <p class="field-help bui-hint">
-            Install the accepted GigaAM speech checkpoint plus the learned C-denoise context and denoising graphs. All inference uses WebGPU. The supplier serves only model files and the optional public-domain test sample, not an inference or audio-upload API. Other users' audio is processed here only if you explicitly opt in below.
+            Import the complete matching release folder once (about 5.6 GB, six neural graphs plus tokenizer and text resources). Subsequent drafting runs fully locally in this browser, with no LLM or API key required. Hardware WebGPU with shader-f16 and sufficient GPU memory is required. Text rendering and audio preprocessing also run in the browser. Other users' audio is processed here only if you explicitly opt in below.
           </p>
           <p class="field-help bui-hint">
-<strong>1. Download</strong> and verify the Babel model bundle in this browser.</p>
-          <button type="button" data-role="local-model-download" disabled="" class="bui-button">Download</button>
+<strong>1. Install model folder</strong>: select the supplied matching release folder containing manifest.json and its model subfolders. Files are size- and SHA-256-verified before activation; installation does not download models from a public URL. Canceling the folder chooser leaves your installation unchanged.</p>
+          <input id="localModelFolder" type="file" webkitdirectory directory multiple hidden aria-label="Choose complete local model folder">
+          <button type="button" data-role="local-model-download" disabled="" class="bui-button">Install model folder</button>
+          <button type="button" data-role="local-model-stop" hidden disabled class="bui-button">Stop importing</button>
           <p class="field-help bui-hint">
-<strong>2. Test</strong> with audio no longer than 15 seconds.</p>
+<strong>2. Test</strong> all six required neural graphs with your own audio no longer than 15 seconds (no network required). A previous ASR/C-denoise-only test is not enough for the ensemble. The optional supplied-sample button requires a separately available sample service.</p>
           <button type="button" data-role="local-model-supplied-test" disabled="" class="bui-button">Test supplied public-domain sample</button>
           <p class="field-help bui-hint">
             Supplied sample: LibriVox, “Aesop's Fables in Russian”, section 01, Public Domain.
@@ -158,8 +161,8 @@
           <label class="checkbox-row bui-label bui-card bui-setting-toggle" for="localModelsEnabled">
             <input id="localModelsEnabled" name="localModelsEnabled" type="checkbox" disabled="" class="bui-checkbox">
             <span>
-              3. Enable downloaded models in Advanced mode
-              <span class="field-help bui-hint">Local mode always uses the verified, tested bundle for transcription. This preference only selects local transcription inside Advanced. Both modes require the current bundle to pass its WebGPU audio test.</span>
+              3. Enable installed models in Advanced mode
+              <span class="field-help bui-hint">Local always uses the complete verified, tested bundle for offline-ensemble drafting. This preference selects browser-local L0 inside Advanced, whose separate Gold LLM preference still applies. Both require the current bundle to pass its complete WebGPU audio test.</span>
             </span>
           </label>
           <label class="checkbox-row bui-label bui-card bui-setting-toggle" for="volunteerInferenceEnabled">
@@ -169,8 +172,8 @@
               <span class="field-help bui-hint" data-role="volunteer-description">Off for new installs. This permits downloading other users' audio and using your compute/network. L0 volunteering requires its verified downloaded bundle. Save Settings to apply.</span>
             </span>
           </label>
-          <button type="button" data-role="local-model-remove" disabled="" class="bui-button">Remove downloaded models</button>
-          <progress data-role="local-model-progress" max="1" value="0" aria-label="Local model download progress" hidden="">
+          <button type="button" data-role="local-model-remove" disabled="" class="bui-button">Remove installed models</button>
+          <progress data-role="local-model-progress" max="1" value="0" aria-label="Local model installation progress" hidden="">
 </progress>
           <div data-role="local-model-status" role="status" aria-live="polite" class="bui-status">Checking local model status…</div>
           <div data-role="volunteer-status" role="status" aria-live="polite" class="bui-status">Volunteer: checking connection…</div>
