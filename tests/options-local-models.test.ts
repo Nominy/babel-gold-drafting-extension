@@ -21,12 +21,8 @@ const FIXED_BASE_URL = INFERENCE_RELEASE.modelBaseUrl;
 const RELEASE_FILES: Record<string, string> = { ...INFERENCE_RELEASE.graphs, ...INFERENCE_RELEASE.resources };
 const REQUIRED_PATHS = Object.keys(RELEASE_FILES);
 
-const SOURCE = {
-  asrCheckpointSha256: '02cea9973d0e839f6a3eeca101b83a93f93a066c2da2e3ebfa176d57e61d84d3',
-  cDenoiseCheckpointSha256: '0a01c3535fb66627b13f266bc59ab7b95c2aa85f7413a051d1e17294515ded5a',
-  ensemble: INFERENCE_RELEASE.ensemble,
-  baseModelFiles: { 'model.safetensors': '1'.repeat(64) }
-};
+const SOURCE = { e2e: { ...INFERENCE_RELEASE.e2e } };
+const GRAPH_PATHS = Object.keys(INFERENCE_RELEASE.graphs);
 type ReadyPointerFixture = {
   releaseId: string;
   version: number;
@@ -38,23 +34,37 @@ type ReadyPointerFixture = {
   webgpuTestedAt?: number;
 };
 function readyPointer(cacheName: string, tested = false): ReadyPointerFixture {
-  return { version: 4, releaseId: INFERENCE_RELEASE.id, cacheName, baseUrl: FIXED_BASE_URL, totalBytes: REQUIRED_PATHS.length,
+  return { version: 5, releaseId: INFERENCE_RELEASE.id, cacheName, baseUrl: FIXED_BASE_URL, totalBytes: REQUIRED_PATHS.length,
     files: REQUIRED_PATHS.map((path) => ({ path, bytes: 1, sha256: RELEASE_FILES[path] })),
     source: SOURCE, ...(tested ? { webgpuTestedAt: 1 } : {}) };
 }
+type ExecutionDiagnostic = NonNullable<LocalModelSampleTestResult['execution']>;
+// Synthetic placement receipts exercise admission, not model/GPU inference.
+function e2eExecution(bundleIdentity: string, graphs: Record<string, string> = INFERENCE_RELEASE.graphs, verifiedRuns = 1): ExecutionDiagnostic {
+  return {
+    provider: 'webgpu', shaderF16: true, observedNeuralCpuFallback: false,
+    model: { architecture: 'babel-e2e-tag-webgpu-v1', releaseId: INFERENCE_RELEASE.id,
+      checkpointSha256: SOURCE.e2e.checkpointSha256, graphSha256: SOURCE.e2e.graphSha256, sidecarSha256: SOURCE.e2e.sidecarSha256 },
+    bundleIdentity,
+    runtimeBuildSha256: '5'.repeat(64), // Declared unit-test backend, not production GPU evidence.
+    stageTimingsMs: {},
+    adapter: { isFallbackAdapter: false, shaderF16: true, vendor: 'unit-fixture', architecture: 'unit-fixture',
+      device: 'unit-fixture', description: 'Admission fixture, not WebGPU proof',
+      maxBufferSize: 1_000_000_000, maxStorageBufferBindingSize: 1_000_000_000 },
+    placementAudit: {
+      method: 'sha256-bound-source-nodes-and-webgpu-dispatch-profile',
+      auditScope: 'first-run-per-session', subsequentRuns: 'not-profiled',
+      graphOptimizations: 'disabled', hostMetadataAllowed: true, cpuAttemptsPrevented: false,
+      graphs: Object.entries(graphs).map(([path, sha256]) => ({
+        path, sha256, verifiedRuns, requiredGpuNodes: 1, verifiedGpuNodes: 1, gpuPrograms: 1,
+        allowedHostMetadataNodes: 1, storageAliasNodes: 1, constantNodes: 1
+      }))
+    }
+  } as ExecutionDiagnostic;
+}
 function installReadyCache(pointer: ReadyPointerFixture, onMatch: (url: string) => void = () => {}) {
-  const caseResult = { id: 'case', pass: true, comparisons: { logits: { pass: true, finite: true, maxAbs: 0.01, rmse: 0.001 } } };
   const manifest = { schema: INFERENCE_RELEASE.bundleSchema, releaseId: INFERENCE_RELEASE.id, targetBytes: INFERENCE_RELEASE.bundleTargetBytes,
-    totalBytes: pointer.totalBytes, files: pointer.files, source: pointer.source, pass: true,
-    validation: { numericExport: { pass: true, reportSha256: '2'.repeat(64), limits: { maxAbs: 0.2 }, cases: [caseResult], asr: [caseResult] },
-      localEnsemble: { schema: 'babel-local-ensemble-browser-fp32-validation-v1',
-        numericalContract: INFERENCE_RELEASE.numerics.contract, pass: true,
-        textParity: { pass: true, exactRows: true, reportSha256: '3'.repeat(64), cases: 98 },
-        browserParity: { pass: true, exactRows: true, referenceRuntime: INFERENCE_RELEASE.numerics.contract, reportSha256: '4'.repeat(64), cases: 98 },
-        freshAudio: { pass: true, exactRows: true, reportSha256: '5'.repeat(64), cases: 1 },
-        legacyCudaComparison: { pass: false, exactRows: false, reportSha256: INFERENCE_RELEASE.numerics.legacyReportSha256,
-          ...INFERENCE_RELEASE.numerics.legacyComparison },
-        eventParity: { pass: true, exactTags: true, reportSha256: '6'.repeat(64), tasks: 49, lanes: 98 } } } };
+    totalBytes: pointer.totalBytes, files: pointer.files, source: pointer.source };
   let proof: Response | undefined = pointer.webgpuTestedAt
     ? new Response(JSON.stringify(pointer))
     : undefined;
@@ -294,8 +304,8 @@ test('supplied public-domain sample unlocks enable only after successful inferen
   });
 
   let inferenceSucceeds = false;
-  let completeEnsembleAudit = false;
-  let denoiseProfileRuns = 0;
+  let modelMatches = false;
+  let profileRuns = 0;
   let inferenceCalls = 0;
   let volunteerState: 'connected' | 'busy' | 'error' = 'connected';
   await boot({
@@ -310,32 +320,9 @@ test('supplied public-domain sample unlocks enable only after successful inferen
       if (!inferenceSucceeds) {
         throw new Error('inference rejected the sample');
       }
-      return {
-        text: 'тест прошёл',
-        durationSeconds: 15,
-        tokens: [],
-        execution: {
-          provider: 'webgpu', shaderF16: true, denoiseSteps: 4, observedNeuralCpuFallback: false,
-          stageTimingsMs: {},
-          asrCheckpointSha256: SOURCE.asrCheckpointSha256,
-          cDenoiseCheckpointSha256: SOURCE.cDenoiseCheckpointSha256,
-          bundleIdentity: (await getCachedBundleDescriptor(FIXED_BASE_URL))!.identity,
-          runtimeBuildSha256: '5'.repeat(64), // Declared unit-test backend, not production GPU evidence.
-          placementAudit: {
-            method: 'sha256-bound-source-nodes-and-webgpu-dispatch-profile',
-            auditScope: 'first-run-per-session', subsequentRuns: 'not-profiled',
-            graphOptimizations: 'disabled', hostMetadataAllowed: true, cpuAttemptsPrevented: false,
-            graphs: REQUIRED_PATHS.filter((path) => path.endsWith('.onnx') && (completeEnsembleAudit || !path.startsWith('ensemble/'))).map((path) => ({
-              path, sha256: RELEASE_FILES[path], verifiedRuns: path === 'punctuation/denoise.fp16.onnx' ? denoiseProfileRuns : 1,
-              requiredGpuNodes: 1, verifiedGpuNodes: 1, gpuPrograms: 1,
-              allowedHostMetadataNodes: 1, storageAliasNodes: 1, constantNodes: 1
-            }))
-          },
-          adapter: { isFallbackAdapter: false, shaderF16: true, vendor: 'unit-fixture', architecture: 'unit-fixture',
-            device: 'unit-fixture', description: 'UI control fixture, not WebGPU proof',
-            maxBufferSize: 1_000_000_000, maxStorageBufferBindingSize: 1_000_000_000 }
-        }
-      };
+      const execution = e2eExecution((await getCachedBundleDescriptor(FIXED_BASE_URL))!.identity, INFERENCE_RELEASE.graphs, profileRuns);
+      return { text: 'тест прошёл', durationSeconds: 15, tokens: [],
+        execution: modelMatches ? execution : { ...execution, model: { ...execution.model, checkpointSha256: '0'.repeat(64) } } };
     },
     volunteerStatus: async () => ({ state: volunteerState })
   });
@@ -356,7 +343,7 @@ test('supplied public-domain sample unlocks enable only after successful inferen
   assert.equal(enabled.disabled, true);
   assert.equal(suppliedTest.disabled, false);
   assert.equal(dom.window.document.querySelector<HTMLInputElement>('#localModelTestAudio')!.disabled, false,
-    'A verified ready bundle unlocks own-audio selection, but not activation before six-graph evidence');
+    'A verified ready bundle unlocks own-audio selection, but not activation before e2e WebGPU evidence');
 
   suppliedTest.click();
   await waitForLocalOperation(dom);
@@ -368,15 +355,15 @@ test('supplied public-domain sample unlocks enable only after successful inferen
   suppliedTest.click();
   await waitForLocalOperation(dom);
   assert.equal(inferenceCalls, 2);
-  assert.equal(enabled.disabled, true, 'The former three-graph audio test cannot enable the ensemble');
+  assert.equal(enabled.disabled, true, 'A diagnostic naming a different checkpoint cannot enable the model');
   assert.equal('webgpuTestedAt' in Object(storageData[POINTER_KEY]), false);
-  completeEnsembleAudit = true;
+  modelMatches = true;
   suppliedTest.click();
   await waitForLocalOperation(dom);
   assert.equal(inferenceCalls, 3);
-  assert.equal(enabled.disabled, true, 'All six graphs must include a verified first-session run');
+  assert.equal(enabled.disabled, true, 'The released graph must include a verified first-session run');
   assert.equal('webgpuTestedAt' in Object(storageData[POINTER_KEY]), false);
-  denoiseProfileRuns = 1;
+  profileRuns = 1;
   suppliedTest.click();
   await waitForLocalOperation(dom);
   assert.equal(inferenceCalls, 4);
@@ -649,6 +636,10 @@ test('new Local mode exposes setup without requesting cloud permissions or activ
   assert.equal(document.querySelector<HTMLInputElement>('#openRouterApiKey')!.disabled, true);
   assert.equal(document.querySelector<HTMLInputElement>('#volunteerInferenceEnabled')!.checked, false);
   assert.equal(document.querySelector<HTMLInputElement>('#localModelsEnabled')!.disabled, true);
+  assert.match(document.querySelector<HTMLElement>('[data-role="local-model-status"]')!.textContent ?? '',
+    /Download the e2e-tag model once \(about 470 MB\)/);
+  assert.match(document.querySelector<HTMLElement>('[data-role="local-model-setup"]')!.textContent ?? '',
+    /about 470 MB: one 425 MB GigaAM-v3 e2e-tag WebGPU graph/);
   document.querySelector<HTMLButtonElement>('[data-role="save"]')!.click();
   await waitForImmediate();
   assert.equal(storage.getStoredSettings()?.mode, 'local');
@@ -685,66 +676,39 @@ test('successful text without complete current-bundle WebGPU evidence cannot act
   assert.equal('webgpuTestedAt' in Object(data[POINTER_KEY]), false);
 });
 
-test('sample proof follows only the released graph declaration, including a five-graph merged decision release', () => {
-  // Synthetic placement receipts exercise admission, not model/GPU inference.
-  const graphs = INFERENCE_RELEASE.graphs as Record<string, string>;
-  const original = { ...graphs };
-  const legacy = { ...original };
-  delete legacy['ensemble/decision.onnx'];
-  legacy['ensemble/base.onnx'] ??= '5'.repeat(64);
-  legacy['ensemble/surface.onnx'] ??= '6'.repeat(64);
-  const candidate = Object.fromEntries(Object.entries(legacy).filter(([path]) =>
-    path !== 'ensemble/base.onnx' && path !== 'ensemble/surface.onnx'));
-  candidate['ensemble/decision.onnx'] = '7'.repeat(64);
-  const descriptor = (pins: Record<string, string>): CachedBundleDescriptor => ({
+test('sample proof requires the e2e-tag diagnostic bound to the installed release and graph', () => {
+  const descriptor = (pins: Record<string, string> = RELEASE_FILES, source = SOURCE): CachedBundleDescriptor => ({
     identity: 'fixture-identity', releaseId: INFERENCE_RELEASE.id,
-    baseUrl: FIXED_BASE_URL, tested: false, source: SOURCE,
+    baseUrl: FIXED_BASE_URL, tested: false, source,
     files: Object.entries(pins).map(([path, sha256]) => ({ path, sha256, bytes: 1 })),
     totalBytes: Object.keys(pins).length
   });
-  const proof = (pins: Record<string, string>): NonNullable<LocalModelSampleTestResult['execution']> => ({
-    provider: 'webgpu', shaderF16: true, denoiseSteps: 4, observedNeuralCpuFallback: false,
-    asrCheckpointSha256: SOURCE.asrCheckpointSha256, cDenoiseCheckpointSha256: SOURCE.cDenoiseCheckpointSha256,
-    bundleIdentity: 'fixture-identity',
-    runtimeBuildSha256: '5'.repeat(64), // Declared unit-test backend, not production GPU evidence.
-    stageTimingsMs: {},
-    adapter: { isFallbackAdapter: false, shaderF16: true, vendor: 'fixture', architecture: 'fixture',
-      device: 'fixture', description: 'Admission fixture, not GPU proof',
-      maxBufferSize: 1_000_000_000, maxStorageBufferBindingSize: 1_000_000_000 },
-    placementAudit: {
-      method: 'sha256-bound-source-nodes-and-webgpu-dispatch-profile',
-      auditScope: 'first-run-per-session', subsequentRuns: 'not-profiled',
-      graphOptimizations: 'disabled', hostMetadataAllowed: true, cpuAttemptsPrevented: false,
-      graphs: Object.entries(pins).map(([path, sha256]) => ({
-        path, sha256, verifiedRuns: 1, requiredGpuNodes: 1, verifiedGpuNodes: 1, gpuPrograms: 1,
-        allowedHostMetadataNodes: 1, storageAliasNodes: 1, constantNodes: 1
-      }))
-    }
-  });
-  assert.equal(Object.keys(legacy).length, 6);
-  assert.equal(Object.keys(candidate).length, 5);
-  assert.doesNotThrow(() => assertLocalModelTestEvidence(proof(original), descriptor(original)));
-  try {
-    for (const path of Object.keys(graphs)) delete graphs[path];
-    Object.assign(graphs, legacy);
-    assert.doesNotThrow(() => assertLocalModelTestEvidence(proof(legacy), descriptor(legacy)));
-    assert.throws(() => assertLocalModelTestEvidence(proof(candidate), descriptor(candidate)), /did not prove complete/);
-    for (const path of Object.keys(graphs)) delete graphs[path];
-    Object.assign(graphs, candidate);
-    assert.doesNotThrow(() => assertLocalModelTestEvidence(proof(candidate), descriptor(candidate)));
-    const complete = proof(candidate);
-    const missingDecision = { ...complete, placementAudit: { ...complete.placementAudit,
-      graphs: complete.placementAudit.graphs.filter(graph => graph.path !== 'ensemble/decision.onnx')
-    } };
-    assert.throws(() => assertLocalModelTestEvidence(missingDecision, descriptor(candidate)), /did not prove complete/);
-    const wrongPins = { ...candidate, 'ensemble/decision.onnx': '8'.repeat(64) };
-    assert.throws(() => assertLocalModelTestEvidence(proof(wrongPins), descriptor(wrongPins)), /did not prove complete/);
-    assert.throws(() => assertLocalModelTestEvidence(proof(legacy), descriptor(legacy)), /did not prove complete/);
-  } finally {
-    for (const path of Object.keys(graphs)) delete graphs[path];
-    Object.assign(graphs, original);
+  const proof = e2eExecution('fixture-identity');
+  assert.equal(GRAPH_PATHS.length, 1);
+  assert.doesNotThrow(() => assertLocalModelTestEvidence(proof, descriptor()));
+  const faults: Array<[string, ExecutionDiagnostic, CachedBundleDescriptor?]> = [
+    ['missing diagnostic', undefined as unknown as ExecutionDiagnostic],
+    ['other architecture', { ...proof, model: { ...proof.model, architecture: 'babel-other-v1' } } as unknown as ExecutionDiagnostic],
+    ['other release', { ...proof, model: { ...proof.model, releaseId: 'previous-release' } }],
+    ['other checkpoint', { ...proof, model: { ...proof.model, checkpointSha256: '0'.repeat(64) } }],
+    ['other graph identity', { ...proof, model: { ...proof.model, graphSha256: '0'.repeat(64) } }],
+    ['other sidecar', { ...proof, model: { ...proof.model, sidecarSha256: '0'.repeat(64) } }],
+    ['stale bundle', { ...proof, bundleIdentity: 'previous-identity' }],
+    ['CPU fallback', { ...proof, observedNeuralCpuFallback: true } as unknown as ExecutionDiagnostic],
+    ['fallback adapter', { ...proof, adapter: { ...proof.adapter, isFallbackAdapter: true } } as unknown as ExecutionDiagnostic],
+    ['no placement graph', { ...proof, placementAudit: { ...proof.placementAudit, graphs: [] } }],
+    ['extra placement graph', { ...proof, placementAudit: { ...proof.placementAudit,
+      graphs: [...proof.placementAudit.graphs, { ...proof.placementAudit.graphs[0], path: 'e2e/extra.onnx' }] } }],
+    ['unverified GPU nodes', { ...proof, placementAudit: { ...proof.placementAudit,
+      graphs: proof.placementAudit.graphs.map(graph => ({ ...graph, verifiedGpuNodes: graph.requiredGpuNodes - 1 })) } }],
+    ['unprofiled graph', e2eExecution('fixture-identity', INFERENCE_RELEASE.graphs, 0)],
+    ['wrong graph sha', e2eExecution('fixture-identity', { [GRAPH_PATHS[0]]: '8'.repeat(64) })],
+    ['descriptor source differs from release', proof, descriptor(RELEASE_FILES, { e2e: { ...SOURCE.e2e, checkpointSha256: '0'.repeat(64) } })],
+    ['descriptor graph differs from release', proof, descriptor({ ...RELEASE_FILES, [GRAPH_PATHS[0]]: '8'.repeat(64) })]
+  ];
+  for (const [name, execution, bundle] of faults) {
+    assert.throws(() => assertLocalModelTestEvidence(execution, bundle ?? descriptor()), /did not prove complete local e2e-tag/, name);
   }
-  assert.doesNotThrow(() => assertLocalModelTestEvidence(proof(original), descriptor(original)));
 });
 
 test('default Options sample dependency sends audio to offscreen and does not trust text-only success', async (t) => {
@@ -780,7 +744,7 @@ test('default Options sample dependency sends audio to offscreen and does not tr
   await waitForLocalOperation(dom);
   assert.deepEqual(requests.map(message => message.operation), ['upload', 'sampleTest', 'release']);
   assert.equal(dom.window.document.querySelector<HTMLInputElement>('#localModelsEnabled')!.disabled, true);
-  assert.match(dom.window.document.querySelector<HTMLElement>('[data-role="local-model-status"]')!.textContent ?? '', /did not prove complete local ensemble/);
+  assert.match(dom.window.document.querySelector<HTMLElement>('[data-role="local-model-status"]')!.textContent ?? '', /did not prove complete local e2e-tag model/);
   assert.equal('webgpuTestedAt' in Object(data[POINTER_KEY]), false);
 });
 

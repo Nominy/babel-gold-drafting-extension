@@ -235,7 +235,7 @@ async function handleBrokerRequest(
           (known && known.speakerKey.trim().toLowerCase() !== row.speakerKey.trim().toLowerCase())) {
         return brokerError('stale-task', 'The requested source or transcript task is no longer current.', false);
       }
-      emit?.({ type: 'event', event: 'calling-backend', operation: message.operation, message: 'Using the local ASR + acoustic punctuation + decision ensemble on WebGPU; no LLM or cloud fallback.' });
+      emit?.({ type: 'event', event: 'calling-backend', operation: message.operation, message: 'Using the local e2e-tag model on WebGPU; no LLM or cloud fallback.' });
       await waitForCurrentL0Timing(job, settings);
       const generation = getCurrentL0TimingGeneration();
       const isCurrent = async () => isConnected() && isCurrentAudioTask(taskId) &&
@@ -245,7 +245,7 @@ async function handleBrokerRequest(
       if (!(await isCurrent())) return brokerError('stale-task', 'The task or model mode changed before local transcription completed.', false);
       return message.operation === 'transcribeSegmentL0'
         ? { ok: true, provider: 'local-l0', result: { text } }
-        : { ok: true, provider: 'browser-local', text, model: 'Local decision ensemble / WebGPU' };
+        : { ok: true, provider: 'browser-local', text, model: 'Local e2e-tag model / WebGPU' };
     } catch (error) {
       throw new NoFallbackBrokerError(error);
     }
@@ -326,7 +326,7 @@ async function handleBrokerRequest(
       return brokerError('stale-task', 'The requested transcript task is no longer current.', false);
     }
     if (emit && isBrowserLocalMode(settings)) {
-      emit({ type: 'event', event: 'calling-backend', operation: message.operation, message: 'Using cached full-lane C-denoise WebGPU labels.' });
+      emit({ type: 'event', event: 'calling-backend', operation: message.operation, message: 'Using cached full-lane e2e-tag WebGPU output.' });
     }
     if (!isConnected() || !isCurrentAudioTask(message.taskId)) {
       return brokerError('stale-task', 'The transcript task changed before its cached segment could be read.', false);
@@ -356,7 +356,7 @@ async function handleBrokerRequest(
       message.operation,
       emit,
       () => generateConfiguredL0SegmentText(settings, message.taskId, targetRow),
-      isBrowserLocalMode(settings) ? 'local WebGPU C-denoise' : 'Gold Drafting backend'
+      isBrowserLocalMode(settings) ? 'local WebGPU e2e-tag model' : 'Gold Drafting backend'
     );
     if (!isConnected() || !isCurrentAudioTask(message.taskId)) {
       return brokerError('stale-task', 'The transcript task changed before L0 drafting completed.', false);

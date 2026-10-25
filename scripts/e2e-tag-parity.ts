@@ -8,13 +8,13 @@ import { createInterface } from 'node:readline';
 import { createE2ETagConfig, decodeE2ETagProbabilities, type E2ETagSidecar } from '../src/core/local-e2e-tag';
 import { e2eRenderSkazUnits } from '../src/core/local-e2e-text';
 import { loadTypeScriptMorphology } from '../src/core/local-morphology-resources';
-import type { EnsembleTextResources } from '../src/core/local-ensemble-text-primitives';
+import type { E2ETextResources } from '../src/core/local-e2e-numerals';
 
 const [sidecarPath, resourcesPath, manifestPath] = process.argv.slice(2).map(path => path.replace(/\\/g, '/'));
 if (!sidecarPath || !resourcesPath || !manifestPath) throw new Error('usage: e2e-tag-parity.ts <sidecar> <resources> <morphology manifest>');
 const config = createE2ETagConfig(JSON.parse(readFileSync(sidecarPath, 'utf8')) as E2ETagSidecar);
 const morphology = await loadTypeScriptMorphology({ manifestPath, loadFile: async path => new Uint8Array(readFileSync(path)) });
-const resources = { ...JSON.parse(readFileSync(resourcesPath, 'utf8')), morphology } as EnsembleTextResources;
+const resources = { ...JSON.parse(readFileSync(resourcesPath, 'utf8')), morphology } as E2ETextResources;
 
 function float32(base64: string): Float32Array {
   const bytes = Buffer.from(base64, 'base64');

@@ -5,22 +5,13 @@ import { buildExtension, defineExtensionBuild } from '@nominy/babel-extension-bu
 import { openBuildCache, pruneDirectory, uncachedBuildInputs } from './scripts/build-cache.mjs';
 import { ortJsepBuildOptions } from './scripts/ort-jsep-options.mjs';
 import { prepareZipWebGpuArtifact, zipWebGpuAssets } from './scripts/zip-webgpu-artifact.mjs';
-import { preparePyodideAssets } from './scripts/prepare-pyodide-assets.mjs';
-import { createStitchNumberSelectorBuildOptions } from './scripts/stitch-number-selector-identity.mjs';
-import { createCDenoiseRefinementBuildOptions } from './scripts/cdenoise-refinement-identity.mjs';
-import ts from 'typescript';
 
 const watch = process.argv.includes('--watch');
 // Development builds (`--dev`, watch) emit source maps and reuse digests/copies of unchanged
 // inputs. Release builds (the default: CI, packaging) verify every input and omit source maps.
 const dev = watch || process.argv.includes('--dev');
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
-const numberSelectorBuildOptions = await createStitchNumberSelectorBuildOptions(path.join(rootDir, 'src/core/local-stitch-runtime.ts'));
-const refinementBuildOptions = await createCDenoiseRefinementBuildOptions(ts, {
-  runtimeSourcePath: path.join(rootDir, 'src/core/c-denoise-runtime.ts'),
-  acousticSourcePath: path.join(rootDir, 'src/core/c-denoise-acoustic.ts')
-});
-const requestedDevModelUrl = process.env.BABEL_DEV_C_DENOISE_MODEL_URL?.trim();
+const requestedDevModelUrl = process.env.BABEL_DEV_LOCAL_MODEL_URL?.trim();
 let devModelUrl = '';
 if (requestedDevModelUrl) {
   const url = new URL(requestedDevModelUrl);
@@ -28,9 +19,9 @@ if (requestedDevModelUrl) {
     !['http:', 'https:'].includes(url.protocol) ||
     !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
     url.username || url.password || url.search || url.hash ||
-    url.pathname.replace(/\/+$/, '') !== '/c-denoise'
+    url.pathname.replace(/\/+$/, '') !== '/local-model'
   ) {
-    throw new Error('BABEL_DEV_C_DENOISE_MODEL_URL must be a loopback HTTP(S) /c-denoise URL');
+    throw new Error('BABEL_DEV_LOCAL_MODEL_URL must be a loopback HTTP(S) /local-model URL');
   }
   devModelUrl = url.toString().replace(/\/+$/, '');
 }
@@ -44,7 +35,6 @@ const ortRuntimeAssetNames = ['ort-wasm-simd-threaded.jsep.mjs', 'ort-wasm-simd-
 async function prepareExtensionAssets() {
   const inputs = dev ? await openBuildCache(rootDir) : uncachedBuildInputs;
   await prepareZipWebGpuArtifact(rootDir, inputs);
-  await preparePyodideAssets(rootDir, inputs);
   await Promise.all([
     pruneDirectory(ortRuntimeOutputDir, ortRuntimeAssetNames),
     pruneDirectory(zipModelOutputDir, zipWebGpuAssets),
@@ -72,9 +62,9 @@ const config = defineExtensionBuild({
     target: 'chrome114',
     conditions: ['onnxruntime-web-use-extern-wasm'],
     alias: ortJsepBuildOptions.alias,
-    plugins: [...ortJsepBuildOptions.plugins, ...numberSelectorBuildOptions.plugins, ...refinementBuildOptions.plugins],
+    plugins: [...ortJsepBuildOptions.plugins],
     external: ortJsepBuildOptions.external,
-    define: { ...ortJsepBuildOptions.define, ...numberSelectorBuildOptions.define, ...refinementBuildOptions.define, __BABEL_PRIVATE_BUNDLE_EVALUATION__: 'false', __BABEL_DEV_C_DENOISE_MODEL_URL__: JSON.stringify(devModelUrl) },
+    define: { ...ortJsepBuildOptions.define, __BABEL_DEV_LOCAL_MODEL_URL__: JSON.stringify(devModelUrl) },
     format: 'iife',
     logLevel: 'info'
   },

@@ -247,7 +247,7 @@ async function admitBrokerRequest(
   if (settings.mode === 'local' && (request.operation === 'transcribeSegment' || request.operation === 'transcribeSegmentL0')) {
     const status = await getLocalModelStatus(LOCAL_MODEL_BASE_URL);
     if (status.state !== 'ready' || status.tested !== true) {
-      return { response: unavailable('local-models-unavailable', 'Local WebGPU C-denoise is not ready. Download and test the dev model bundle in extension Options.', false) };
+      return { response: unavailable('local-models-unavailable', 'The local WebGPU e2e-tag model is not ready. Download and test it in extension Options.', false) };
     }
   }
 

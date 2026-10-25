@@ -45,7 +45,7 @@ export interface CapturedAudioTrack {
   source: string;
   blob: Blob;
   mimeType: string;
-  /** Original lane PCM for acoustic event decisions when blob is the selected enhanced/mixed source. */
+  /** Original (unenhanced) lane audio: the only audio Local e2e timing decodes. */
   originalBlob?: Blob;
   originalSource?: string;
 }
@@ -101,36 +101,45 @@ export interface L0TimingSegment {
   sampleRate: number;
 }
 
-/** JSON-safe sparse model answers; null means unavailable/truncated, never a manufactured prediction. */
-export interface L0EnsembleAnswers {
-  punct: number[][];
-  number: Array<number | null>;
-  aux: Array<{ case: number[]; yo: number[]; qopen: number[]; qclose: number[]; cont: number[] } | null>;
+/** One decoded e2e-tag unit: SKAZ-rendered surface text, chunk-relative CTC frames [startFrame, endFrame) and its
+ * per-angle-class mean frame probabilities (float32, 4 decimals). Enough to re-render any span of units. */
+export interface L0E2EUnit {
+  text: string;
+  startFrame: number;
+  endFrame: number;
+  angleProbs: number[];
+}
+
+/** One graph call: absolute lane samples [startSample, endSample) at 16 kHz, its encoded frame count and units. */
+export interface L0E2EChunk {
+  startSample: number;
+  endSample: number;
+  frames: number;
+  units: L0E2EUnit[];
+}
+
+/** Persisted e2e decode of a lane; rows and tokens are derived from it, never stored as free text. */
+export interface L0E2ERecord {
+  releaseId: string;
+  bundleIdentity: string;
+  /** Executing guarded ORT backend identity, independent of unchanged model bytes. */
+  runtimeBuildSha256: string;
+  graphSha256: string;
+  /** SHA-256 of the decode sidecar (vocabulary, grammar, decode biases, angle thresholds, frame geometry). */
+  decodeConfigSha256: string;
+  frameStrideSamples: number;
+  /** Parallel to the track's segments: the decoded chunks of each activity segment. */
+  segments: Array<{ chunks: L0E2EChunk[] }>;
 }
 
 export interface L0TimingTrack {
-  punctuationLabels?: number[];
   lane: string;
   tokens: L0TimingToken[];
   segments: L0TimingSegment[];
   pcmSha256: string;
   sampleRate: number;
-  /** Completed local ensemble rows survive content/offscreen worker restarts with this timing response. */
-  ensemble?: {
-    releaseId: string;
-    bundleIdentity: string;
-    /** Executing guarded ORT backend identity, independent of unchanged model bytes. */
-    runtimeBuildSha256: string;
-    /** Present only for the independently identified latent-stitch Local release. */
-    stitch?: { architecture: 'n24-raw-shared-source-prefix12'; sourceCalls: number; coreCalls?: number; originalEventPrefixCalls: number };
-    originalSha256: string;
-    originalSampleRate: number;
-    originalSampleCount: number;
-    sourceRows: L0DraftRow[];
-    answers: L0EnsembleAnswers;
-    eventTexts: string[];
-    rows: L0DraftRow[];
-  };
+  /** Completed local e2e decode; survives content/offscreen worker restarts with this timing response. */
+  e2e?: L0E2ERecord;
 }
 
 export interface L0TimingResponse {

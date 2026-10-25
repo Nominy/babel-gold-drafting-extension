@@ -9,12 +9,11 @@ import { encodeEnhancementWav } from '../src/core/audio-enhancement-dsp';
 import { enhancementSha256 } from '../src/core/audio-enhancement-cache';
 import { ENHANCEMENT_MAX_TRACK_BYTES, ENHANCEMENT_MODEL_ID, ENHANCEMENT_SOURCE_GRAPH_SHA256, getEnhancementClientId } from '../src/core/audio-enhancement-swarm-protocol';
 import type { EnhancedAudioBatch } from '../src/core/audio-enhancement-runtime';
-import { hydratePunctuatedTiming } from '../src/core/local-model-runtime';
+import { __localModelRuntimeTesting as runtime, hydrateE2ETiming } from '../src/core/local-model-runtime';
 import { INFERENCE_RELEASE } from '../src/core/inference-release';
-import { encodeEnsembleAnswers } from '../src/core/local-ensemble-snapshot';
-import { prepareEnsembleLane, renderEnsembleLane, type EnsembleTextResources } from '../src/core/local-ensemble-text';
+import { readFileSync } from 'node:fs';
 
-// Explicit unit-test backend identity for portable Local decision snapshots.
+// Explicit unit-test backend identity for portable Local e2e decode records.
 const TEST_RUNTIME_BUILD_SHA256 = '5'.repeat(64);
 const TEST_BUNDLE_IDENTITY = 'declared-unit-model-bundle';
 Object.assign(globalThis, { __BABEL_ORT_RUNTIME_BUILD_SHA256__: TEST_RUNTIME_BUILD_SHA256 });
@@ -135,27 +134,18 @@ test('punctuation lease uses cached timing without downloading audio and complet
 
 for (const declaredLength of [true, false]) {
   test(`fresh transcription hands a large cached-word draft lease through to completion (${declaredLength ? 'declared' : 'streamed'} size)`, async () => {
-    const words = Array.from({ length: 1000 }, (_, index) => ({
-      id: `remote-task:A:${index}`, text: 'слово',
-      startSeconds: index / 4, endSeconds: (index + 1) / 4
-    }));
-    const sourceRow = { id: 'long-segment', lane: 'A', startSeconds: 0, endSeconds: 250, text: `Слово ${Array(999).fill('слово').join(' ')}.` };
-    const expectedText = `СЛОВО ${Array(999).fill('слово').join(' ')}.`;
-    const answers = encodeEnsembleAnswers({ punct: words.map((_, index) => index === words.length - 1 ? [0, 0, 1, 0, 0, 0, 0, 0] : []), number: [],
-      aux: words.map((_, index) => ({ case: index ? [1, 0, 0] : [0, 0, 1], yo: [1, 0], qopen: [1, 0], qclose: [1, 0], cont: [1, 0] })) });
+    const sidecar = JSON.parse(readFileSync(new URL('./fixtures/e2e/e2e-tag.json', import.meta.url), 'utf8'));
+    const model = runtime.createE2EModel({ ...sidecar, geometry: { sample_rate: 16000, frame_stride_samples: 640 } });
+    const classes = model.config.angleClasses.length;
+    const units = Array.from({ length: 1000 }, (_, index) => ({ text: index === 0 ? 'Слово' : index === 999 ? 'слово.' : 'слово',
+      startFrame: 6 * index, endFrame: 6 * index + 5, angleProbs: Array(classes).fill(0) }));
+    const expectedText = units.map(unit => unit.text).join(' ');
+    const laneA = await runtime.assembleLane('remote-task', 'A', 'a'.repeat(64), [{ startSample: 0, endSample: 4_000_000 }],
+      [{ segmentIndex: 0, startSample: 0, endSample: 4_000_000, frames: 6250, units }], model, TEST_BUNDLE_IDENTITY, TEST_RUNTIME_BUILD_SHA256);
+    const laneB = await runtime.assembleLane('remote-task', 'B', 'b'.repeat(64), [], [], model, TEST_BUNDLE_IDENTITY, TEST_RUNTIME_BUILD_SHA256);
     const timing: L0TimingResponse = {
       ...timingResult, models: { release: INFERENCE_RELEASE.id, execution: { bundleIdentity: TEST_BUNDLE_IDENTITY, runtimeBuildSha256: TEST_RUNTIME_BUILD_SHA256 } },
-      tracks: [{
-        ...timingResult.tracks[0], tokens: words,
-        punctuationLabels: words.map((_, index) => index === words.length - 1 ? 2 : 0),
-        segments: [{ id: 'long-segment', startSeconds: 0, endSeconds: 250,
-          startSample: 0, endSample: 4_000_000, sampleRate: 16000 }],
-        ensemble: { releaseId: INFERENCE_RELEASE.id, bundleIdentity: TEST_BUNDLE_IDENTITY, runtimeBuildSha256: TEST_RUNTIME_BUILD_SHA256,
-          originalSha256: 'c'.repeat(64), originalSampleRate: 16000, originalSampleCount: 4_000_000,
-          sourceRows: [sourceRow], rows: [{ ...sourceRow, text: expectedText }], eventTexts: [], answers }
-      }, { ...timingResult.tracks[1], punctuationLabels: [], ensemble: { releaseId: INFERENCE_RELEASE.id, bundleIdentity: TEST_BUNDLE_IDENTITY, runtimeBuildSha256: TEST_RUNTIME_BUILD_SHA256,
-        originalSha256: 'd'.repeat(64), originalSampleRate: 16000, originalSampleCount: 4_000_000,
-        sourceRows: [], rows: [], eventTexts: [], answers: { punct: [], number: [], aux: [] } } }]
+      tracks: [laneA.track, laneB.track]
     };
     const draftLease = { ...lease('draft'), payload: { taskId: timing.taskId, timing } };
     const bytes = new TextEncoder().encode(JSON.stringify(draftLease));
@@ -163,14 +153,7 @@ for (const declaredLength of [true, false]) {
     const harness = fixture([lease('transcribe')]);
     const originalFetch = harness.dependencies.fetch, originalWait = harness.dependencies.wait;
     harness.dependencies.transcribe = async () => timing;
-    harness.dependencies.draft = async cached => {
-      const lane = hydratePunctuatedTiming(cached).get('A')!, ensemble = lane.ensemble!;
-      const resources: EnsembleTextResources = { schema: 'babel-local-ensemble-resources-v1', numeralValues: {}, casefold: {},
-        morphology: { lookup: () => ({ lemma: '', yoForms: [], dateWord: false }) } };
-      const rows = renderEnsembleLane(prepareEnsembleLane(ensemble.snapshot.sourceRows, resources), ensemble.answers,
-        ensemble.snapshot.eventTexts, resources, null, { mode: 'model', number: 0.7, case: 0.7, structuralCase: true });
-      return { ...draftResult, rows };
-    };
+    harness.dependencies.draft = async cached => ({ ...draftResult, rows: runtime.renderTimingRows(cached, hydrateE2ETiming(cached, model), model).rows });
     let leases = 0;
     harness.dependencies.fetch = async (url, init) => {
       if (url.endsWith('/v1/workers/lease') && ++leases === 2) {

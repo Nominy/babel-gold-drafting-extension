@@ -12,7 +12,7 @@
 <header class="bui-header">
 <div>
 <h1 class="bui-title">Babel Gold Drafting settings</h1>
-<p class="bui-hint">Draft with the approved offline ensemble on WebGPU, or explicitly select a Cloud or Advanced workflow.</p>
+<p class="bui-hint">Draft with the offline e2e-tag model on WebGPU, or explicitly select a Cloud or Advanced workflow.</p>
 </div>
 </header>
 <div class="bui-body">
@@ -20,7 +20,7 @@
 <div class="bui-card">
 <label for="mode" class="bui-label">Mode</label>
 <select id="mode" name="mode" class="bui-select">
-  <option value="local">Local — offline ensemble on WebGPU</option>
+  <option value="local">Local — offline e2e-tag model on WebGPU</option>
   <option value="simple">Cloud (Simple) — MAI transcription</option>
   <option value="advanced">Advanced</option>
 </select>
@@ -39,8 +39,8 @@
 <input id="openRouterApiKey" name="openRouterApiKey" type="password" autocomplete="off" placeholder="sk-or-..." class="bui-input">
 </div>
 <section data-role="local-settings" class="bui-card" aria-labelledby="local-heading">
-<h2 id="local-heading" class="bui-title">Local offline-ensemble drafting</h2>
-<p class="bui-hint">ASR + C-denoise and the approved punctuation, number, case, ё, quote and laughter ensemble run in this browser. Local drafting never calls an LLM or cloud inference provider, even if an OpenRouter key is saved or the Advanced LLM preference is enabled. No API key or Python server is needed. Babel Helper is required for native editor integration.</p>
+<h2 id="local-heading" class="bui-title">Local offline e2e-tag drafting</h2>
+<p class="bui-hint">One GigaAM-v3 e2e CTC model transcribes the original audio in this browser with punctuation, case, numerals (SKAZ), event and angle tags. Local drafting never calls an LLM or cloud inference provider, even if an OpenRouter key is saved or the Advanced LLM preference is enabled. No API key or Python server is needed. Babel Helper is required for native editor integration.</p>
 <p class="bui-hint">Download the complete matching model bundle once, then pass its WebGPU audio test below. Selecting Local does not install assets or prove readiness. A supported hardware WebGPU adapter and enough GPU memory are required. After setup, inference uses cached model files without an LLM, Python server or further model download.</p>
 <p class="bui-hint">Local keeps enhancement, transcription and drafting on this device, with no CPU/WASM neural or automatic cloud/LLM fallback. Missing assets, a failed test or unavailable WebGPU stop Local with an error. Cloud text redistribution is unavailable in Local. Choose Cloud or Advanced explicitly for remote tools. GPU volunteering remains a separate opt-in.</p>
 </section>
@@ -56,7 +56,7 @@
             <input id="l0DontRunLlm" name="l0DontRunLlm" type="checkbox" class="bui-checkbox">
             <span>Advanced: stop after L0 (don't run the LLM)</span>
           </label>
-<p class="bui-hint">Advanced only: after L0 replacement, leave this unchecked to run Gold rewriting with the saved backend, OpenRouter key and model. When L0 replacement is disabled, Advanced runs Gold rewriting directly regardless of this checkbox. The paid pass sends the draft and, when enabled below, audio off-device. Local always ends with the offline ensemble; Cloud (Simple) always keeps native MAI output.</p>
+<p class="bui-hint">Advanced only: after L0 replacement, leave this unchecked to run Gold rewriting with the saved backend, OpenRouter key and model. When L0 replacement is disabled, Advanced runs Gold rewriting directly regardless of this checkbox. The paid pass sends the draft and, when enabled below, audio off-device. Local always ends with the offline e2e-tag model; Cloud (Simple) always keeps native MAI output.</p>
 </div>
 <fieldset data-role="advanced-settings" class="bui-stack bui-card" hidden disabled>
 <legend class="bui-label">Advanced workflow</legend>
@@ -139,16 +139,16 @@
         </label>
 </fieldset>
 <section class="local-model-panel bui-card" data-role="local-model-setup" aria-labelledby="local-model-heading">
-          <h2 id="local-model-heading" class="bui-title">Local ASR + C-denoise + ensemble bundle</h2>
+          <h2 id="local-model-heading" class="bui-title">Local e2e-tag model</h2>
           <p class="field-help bui-hint">
-            Download the complete matching release once (currently about 5.6 GB, six neural graphs plus tokenizer and text resources). Subsequent drafting runs fully locally in this browser, with no LLM or API key required. Hardware WebGPU with shader-f16 and sufficient GPU memory is required. Text rendering and audio preprocessing also run in the browser. Other users' audio is processed here only if you explicitly opt in below.
+            Download the matching release once (about 470 MB: one 425 MB GigaAM-v3 e2e-tag WebGPU graph plus its text and morphology resources). It runs on WebGPU from the original audio and outputs punctuation, case, numerals (SKAZ), event and angle tags directly. Subsequent drafting runs fully locally in this browser, with no LLM or API key required. Hardware WebGPU with shader-f16 is required. Other users' audio is processed here only if you explicitly opt in below.
           </p>
           <p class="field-help bui-hint">
 <strong>1. Download models</strong>: allow access to the model supplier when Chrome asks. Files are size- and SHA-256-verified before atomic activation. Stop download drains the active operation before unlocking controls; click Download models again to resume verified progress.</p>
           <button type="button" data-role="local-model-download" disabled="" class="bui-button">Download models</button>
           <button type="button" data-role="local-model-stop" hidden disabled class="bui-button">Stop download</button>
           <p class="field-help bui-hint">
-<strong>2. Test</strong> every neural graph declared by the matching release with your own audio no longer than 15 seconds (no network required). A previous ASR/C-denoise-only test is not enough for the ensemble. The optional supplied-sample button requires a separately available sample service.</p>
+<strong>2. Test</strong> the released e2e-tag graph with your own audio no longer than 15 seconds (no network required). The optional supplied-sample button requires a separately available sample service.</p>
           <button type="button" data-role="local-model-supplied-test" disabled="" class="bui-button">Test supplied public-domain sample</button>
           <p class="field-help bui-hint">
             Supplied sample: LibriVox, “Aesop's Fables in Russian”, section 01, Public Domain.
@@ -161,7 +161,7 @@
             <input id="localModelsEnabled" name="localModelsEnabled" type="checkbox" disabled="" class="bui-checkbox">
             <span>
               3. Enable installed models in Advanced mode
-              <span class="field-help bui-hint">Local always uses the complete verified, tested bundle for offline-ensemble drafting. This preference selects browser-local L0 inside Advanced, whose separate Gold LLM preference still applies. Both require the current bundle to pass its complete WebGPU audio test.</span>
+              <span class="field-help bui-hint">Local always uses the verified, tested e2e-tag model. This preference selects browser-local L0 inside Advanced, whose separate Gold LLM preference still applies. Both require the current bundle to pass its WebGPU audio test.</span>
             </span>
           </label>
           <label class="checkbox-row bui-label bui-card bui-setting-toggle" for="volunteerInferenceEnabled">

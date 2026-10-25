@@ -1,6 +1,6 @@
 import { assertL0WavAudio, type PreparedL0Track } from '../core/l0-client';
 import { INFERENCE_RELEASE, INFERENCE_HEADERS, assertReleasedGraphs } from '../core/inference-release';
-import { IS_DEV_C_DENOISE, isBrowserLocalMode, LOCAL_MODEL_BASE_URL, normalizeL0CustomBaseUrl, normalizeSettings } from '../core/settings';
+import { IS_DEV_LOCAL_MODEL, isBrowserLocalMode, LOCAL_MODEL_BASE_URL, normalizeL0CustomBaseUrl, normalizeSettings } from '../core/settings';
 import { getCachedBundleDescriptor } from '../core/local-model-bundle';
 import type { CapturedAudioTrack, ExtensionSettings, L0DraftResponse, L0TimingResponse, TranscriptJob, TranscriptRow } from '../core/types';
 import type { VolunteerStatus } from '../core/volunteer-protocol';
@@ -73,16 +73,16 @@ export const defaultVolunteerDependencies: VolunteerDependencies = {
   fetch: (url, init) => fetch(url, init),
   settings: loadVolunteerSettings,
   ready: async () => {
-    let asr = false;
+    let local = false;
     try {
       const bundle = await getCachedBundleDescriptor(LOCAL_MODEL_BASE_URL);
-      if (bundle?.tested) { assertReleasedGraphs(bundle.files); asr = true; }
-    } catch { /* An unavailable ASR bundle must not prevent packaged enhancement admission. */ }
+      if (bundle?.tested) { assertReleasedGraphs(bundle.files); local = true; }
+    } catch { /* An unavailable e2e-tag bundle must not prevent packaged enhancement admission. */ }
     let enhancementModel: EnhancementModelDescriptor | undefined;
     try {
       if ((await selectZipEnhancementBackend()).backend === 'webgpu') enhancementModel = getAudioEnhancementModel();
-    } catch { /* Enhancement admission is independent of the verified ASR bundle. */ }
-    return { transcribe: asr, draft: asr, ...(enhancementModel ? { enhancementModel } : {}) };
+    } catch { /* Enhancement admission is independent of the verified e2e-tag bundle. */ }
+    return { transcribe: local, draft: local, ...(enhancementModel ? { enhancementModel } : {}) };
   },
   runExclusive: (action) => action(),
   draft: generateLocalL0DraftFromTiming,
@@ -126,7 +126,7 @@ export function parseLease(value: unknown): Lease {
   }
   if (value.operation === 'draft') {
     if (value.audio.length || (value.payload.options !== undefined && !record(value.payload.options))) {
-      throw new Error('A punctuation lease cannot include audio.');
+      throw new Error('A draft lease cannot include audio.');
     }
     parseL0TimingResponse(value.payload.timing, value.payload.taskId);
     return value as DraftLease;
@@ -216,31 +216,27 @@ async function executeLease(lease: Lease, settings: ExtensionSettings, readiness
       }, { allowRemote: false, cache: false, taskId: lease.payload.taskId, signal });
     });
   }
-  if (!readiness[lease.operation]) throw new Error('The verified ASR bundle is unavailable for this lease.');
+  if (!readiness[lease.operation]) throw new Error('The verified local e2e-tag bundle is unavailable for this lease.');
   if (lease.operation === 'draft') {
     return dependencies.runExclusive(async () => {
       if (signal.aborted) throw new Error('Volunteer participation stopped.');
       return dependencies.draft(lease.payload.timing, preserveRows(lease));
     });
   }
+  // Local e2e timing decodes only the original lane recording; the leased selected mix is not fetched.
   const prepared = await Promise.all(lease.payload.tracks.map(async (track): Promise<PreparedL0Track> => {
-    const entry = lease.audio.find((audio) => audio.fieldName === track.fieldName)!;
-    const response = await request(dependencies, baseUrl, entry.url, { headers: { Authorization: `Bearer ${lease.leaseToken}` } }, signal);
-    if (!response.ok) throw new Error(`Leased audio fetch failed: HTTP ${response.status}`);
-    const blob = await readBoundedSwarmBlob(response, ENHANCEMENT_MAX_TRACK_BYTES, signal);
     const originalEntry = lease.audio.find(audio => audio.fieldName === track.originalFieldName)!;
     const originalResponse = await request(dependencies, baseUrl, originalEntry.url, { headers: { Authorization: `Bearer ${lease.leaseToken}` } }, signal);
     if (!originalResponse.ok) throw new Error(`Leased original audio fetch failed: HTTP ${originalResponse.status}`);
     const originalBlob = await readBoundedSwarmBlob(originalResponse, ENHANCEMENT_MAX_TRACK_BYTES, signal);
     const audio: CapturedAudioTrack = {
       trackId: track.fieldName, speakerKey: track.lane, trackLabel: track.lane,
-      source: 'volunteer-lease', blob, mimeType: 'audio/wav', originalBlob, originalSource: 'volunteer-lease-original'
+      source: 'volunteer-lease-original', blob: originalBlob, mimeType: 'audio/wav', originalBlob, originalSource: 'volunteer-lease-original'
     };
     const preparedTrack: PreparedL0Track = {
       lane: track.lane, fieldName: track.fieldName as PreparedL0Track['fieldName'], audio
     };
     await assertL0WavAudio(preparedTrack);
-    await assertL0WavAudio({ ...preparedTrack, audio: { ...audio, blob: originalBlob } });
     return preparedTrack;
   }));
   return dependencies.runExclusive(async () => {
@@ -270,9 +266,9 @@ export function createVolunteer(dependencies: VolunteerDependencies = defaultVol
     while (!signal.aborted) {
       try {
         const settings = await dependencies.settings();
-        if (IS_DEV_C_DENOISE || !isBrowserLocalMode(settings)) {
-          status = { state: 'disabled', detail: IS_DEV_C_DENOISE
-            ? 'Own-task C-denoise WebGPU trial; the shared coordinator is not enabled.'
+        if (IS_DEV_LOCAL_MODEL || !isBrowserLocalMode(settings)) {
+          status = { state: 'disabled', detail: IS_DEV_LOCAL_MODEL
+            ? 'Own-task local e2e-tag WebGPU trial; the shared coordinator is not enabled.'
             : 'Local browser model settings are disabled.' };
           return;
         }

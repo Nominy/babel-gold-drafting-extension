@@ -828,14 +828,14 @@ export class DraftingOverlayController {
           throw new Error('Cloud (Simple) mode requires an OpenRouter API key. Add your key in the Babel Gold Drafting extension options, then try again.');
         }
         this.activeDraftLabel = settings.mode === 'local'
-          ? 'Local / offline ensemble (WebGPU)'
+          ? 'Local / offline e2e-tag model (WebGPU)'
           : settings.mode === 'simple'
             ? 'Cloud / MAI native transcription'
             : settings.l0DontRunLlm ? 'L0 replacement / no LLM' : 'L0 replacement -> Gold / OpenRouter';
         capturedJob = await this.runL0Replacement(capturedJob, settings);
         this.state.capturedJob = capturedJob;
         if (!shouldRunGoldLlmAfterL0(settings)) {
-          this.setButtonState('done', settings.mode === 'local' ? 'Local Ensemble Draft Ready' : settings.mode === 'simple' ? 'Cloud Draft Ready' : 'L0 Replacement Ready');
+          this.setButtonState('done', settings.mode === 'local' ? 'Local Draft Ready' : settings.mode === 'simple' ? 'Cloud Draft Ready' : 'L0 Replacement Ready');
           window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 1600);
           return;
         }
@@ -936,7 +936,7 @@ export class DraftingOverlayController {
     capturedJob = await this.prepareSelectedAudio(capturedJob);
     await this.requireCurrentDraft(capturedJob, settings);
     this.setStatus(settings.mode === 'local'
-      ? 'Preparing local ASR + C-denoise and the approved offline ensemble on WebGPU; the verified, tested bundle is required. No cloud inference or LLM fallback...'
+      ? 'Preparing the local e2e-tag model on WebGPU; the verified, tested bundle is required. No cloud inference or LLM fallback...'
       : settings.mode === 'simple'
         ? 'Transcribing with MAI native punctuation and word timing (cached results are reused)...'
         : 'Preparing L0 transcription for the selected audio source...');
@@ -946,7 +946,7 @@ export class DraftingOverlayController {
     this.setStatus(settings.mode === 'simple'
       ? 'Loading the cached native MAI draft; no Gold rewriting...'
       : isBrowserLocalMode(settings)
-        ? 'Applying the approved local punctuation, number, case, ё, quote and laughter ensemble to cached lane words and original audio on WebGPU...'
+        ? 'Rendering the local e2e-tag output (punctuation, case, numerals, event and angle tags) from cached original-audio lane results...'
         : 'Punctuating cached segments with the self-hosted L0 endpoint...');
     let response;
     try {
@@ -988,14 +988,14 @@ export class DraftingOverlayController {
         anomalyCounts: {}
       },
       generationMeta: {
-        model: isBrowserLocalMode(settings) ? 'GigaAM + C-denoise + approved ensemble / WebGPU' : settings.mode === 'simple' ? 'microsoft/mai-transcribe-2' : Object.keys(response.models).join(' + ') || 'L0 two-model engine',
+        model: isBrowserLocalMode(settings) ? 'GigaAM-v3 e2e-tag / WebGPU' : settings.mode === 'simple' ? 'microsoft/mai-transcribe-2' : Object.keys(response.models).join(' + ') || 'L0 two-model engine',
         rulePackVersion: 'l0-replacement',
         generatedAt: new Date().toISOString()
       }
     };
     this.setStatus(
       settings.mode === 'local'
-        ? `Local ensemble complete: ${created.length} segment(s), computed in this browser. No LLM or cloud drafting was run.`
+        ? `Local e2e-tag draft complete: ${created.length} segment(s), computed in this browser. No LLM or cloud drafting was run.`
         : settings.mode === 'simple'
           ? `Cloud transcription complete: ${created.length} native MAI segment(s). No Gold rewriting was run.`
           : settings.l0DontRunLlm

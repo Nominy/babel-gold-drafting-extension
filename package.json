@@ -15,7 +15,7 @@
     "setup:github-secrets": "node scripts/setup-github-secrets.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test tests/*.test.ts",
-    "models:serve-dev": "node scripts/serve-dev-cdenoise.mjs",
+    "models:serve-dev": "node scripts/serve-dev-local-model.mjs",
     "build:backend": "node scripts/build-inference-backend.mjs",
     "prepare:inference-release": "node scripts/prepare-inference-release.mjs"
   },

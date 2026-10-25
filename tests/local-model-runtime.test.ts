@@ -1,96 +1,204 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-
-import { __localModelRuntimeTesting as runtime, hydratePunctuatedTiming, type EnsembleRenderingResources } from '../src/core/local-model-runtime';
+import { readFileSync } from 'node:fs';
+import {
+  __localModelRuntimeTesting as runtime, getLocalOrtRuntimeBuildSha256, hydrateE2ETiming, isLocalTimingCurrent, LocalTimingUnavailableError
+} from '../src/core/local-model-runtime';
 import { INFERENCE_RELEASE } from '../src/core/inference-release';
-import { encodeEnsembleAnswers } from '../src/core/local-ensemble-snapshot';
-import { __cDenoiseRuntimeTesting as denoise } from '../src/core/c-denoise-runtime';
-import { __cDenoiseAcousticTesting as acoustic } from '../src/core/c-denoise-acoustic';
-
-test('compact runtime admits only configured, registered real resource closure without legacy aliases', () => {
-  const hash = 'a'.repeat(64);
-  const roles = {
-    eventSource: 'asr/prefix12.onnx', source: 'stitch/source/model.onnx', context: 'stitch/context.onnx',
-    denoise: 'punctuation/core.prepared.onnx', decision: 'stitch/decisions.onnx', event: 'event/model.onnx'
-  };
-  const paths = {
-    tokenizer: 'text/tokenizer.json', tokenizerConfig: 'text/tokenizer_config.json',
-    resources: 'ensemble/resources.json', lexical: 'ensemble/lexical.json',
-    eventFrontend: 'ensemble/event-frontend.json', morphologyManifest: 'morphology/manifest.json',
-    gpuPlacement: 'proofs/gpu-placement.json'
-  };
-  const config = {
-    schema: 'babel-local-stitch-n24-v2',
-    models: Object.fromEntries(Object.entries(roles).map(([role, path]) => [role, {
-      path, required_gpu_buffer_bytes: 134217728, precision: 'actual-private-quality-unapproved',
-      ...(role === 'source' ? { external_data: [{
-        path: 'stitch/source/model.onnx.data', location: 'model.onnx.data', bytes: 409866240, sha256: hash
-      }] } : role === 'eventSource' ? { external_data: [{
-        path: 'asr/v3_ctc.onnx', location: 'v3_ctc.onnx', bytes: 443875442, sha256: hash
-      }] } : {})
-    }])),
-    paths, stitch: { source_gpu_proof: { path: 'proofs/source-gpu.json' }, event_gpu_proof: { path: 'proofs/event-tail-gpu.json' } }
-  } as unknown as Parameters<typeof runtime.validateRuntimeResourcePaths>[0];
-  const graphs = Object.fromEntries([...Object.values(roles), 'asr/v3_ctc.onnx'].map(path => [path, hash]));
-  const resources = Object.fromEntries([...Object.values(paths), 'proofs/source-gpu.json', 'proofs/event-tail-gpu.json',
-    'stitch/source/model.onnx.data'].map(path => [path, hash]));
-  assert.doesNotThrow(() => runtime.validateRuntimeResourcePaths(config, graphs, resources));
-  const missingAsr = { ...graphs };
-  delete missingAsr['asr/v3_ctc.onnx'];
-  assert.throws(() => runtime.validateRuntimeResourcePaths(config, missingAsr, resources));
-  const wrongSharedPin = structuredClone(config);
-  wrongSharedPin.models.eventSource!.external_data![0].sha256 = 'b'.repeat(64);
-  assert.throws(() => runtime.validateRuntimeResourcePaths(wrongSharedPin, graphs, resources));
-  const missingEventProof = { ...resources };
-  delete missingEventProof['proofs/event-tail-gpu.json'];
-  assert.throws(() => runtime.validateRuntimeResourcePaths(config, graphs, missingEventProof), /Unregistered or unsafe/);
-  const files = Object.entries(graphs).map(([path, sha256]) => ({ path, sha256,
-    bytes: path === 'asr/v3_ctc.onnx' ? 443875442 : 1234 }));
-  const eventAssets = runtime.eventGpuProofResources(config, files, graphs);
-  assert.deepEqual(eventAssets.map(asset => asset.role), ['event', 'eventSource', 'asr']);
-  assert.equal(eventAssets.find(asset => asset.role === 'asr')!.bytes, 443875442);
-  assert.throws(() => runtime.eventGpuProofResources(config, files.filter(file => file.path !== roles.event), graphs), /manifest identity/);
-  assert.throws(() => runtime.eventGpuProofResources(config, [...files, files[0]], graphs), /manifest identity/);
-  const staleFiles = files.map(file => file.path === roles.event ? { ...file, sha256: 'b'.repeat(64) } : file);
-  assert.throws(() => runtime.eventGpuProofResources(config, staleFiles, graphs), /manifest identity/);
-  const wrongAsrBytes = structuredClone(config);
-  wrongAsrBytes.models.eventSource!.external_data![0].bytes--;
-  assert.throws(() => runtime.eventGpuProofResources(wrongAsrBytes, files, graphs), /original-ASR resource bytes/);
-  const foreignPrefix = structuredClone(config);
-  foreignPrefix.models.eventSource!.external_data!.push({
-    path: 'stitch/source/model.onnx.data', location: 'model.onnx.data', bytes: 1, sha256: hash
-  });
-  assert.throws(() => runtime.eventGpuProofResources(foreignPrefix, files, graphs), /resource closure/);
-  for (const key of ['tokenizerConfig', 'morphologyManifest', 'gpuPlacement'] as const) {
-    const invalid = structuredClone(config);
-    delete invalid.paths[key];
-    assert.throws(() => runtime.validateRuntimeResourcePaths(invalid, graphs, resources), /Unregistered or unsafe/);
-  }
-  for (const path of ['../text/tokenizer.json', 'text/../tokenizer.json', '/text/tokenizer.json',
-    'https://example.org/tokenizer.json', 'text/tokenizer.json?x=1', 'text/unknown.json']) {
-    assert.throws(() => runtime.requireRegisteredRuntimePath(path, resources), /Unregistered or unsafe/);
-  }
-  const invalid = structuredClone(config);
-  invalid.models.source!.external_data![0].location = '../model.onnx.data';
-  assert.throws(() => runtime.validateRuntimeResourcePaths(invalid, graphs, resources), /external tensor/);
-  invalid.models.source!.external_data![0].location = 'model.onnx.data';
-  invalid.models.source!.external_data![0].sha256 = 'b'.repeat(64);
-  assert.throws(() => runtime.validateRuntimeResourcePaths(invalid, graphs, resources), /external tensor/);
-});
-
-test('phase-isolated admission exposes its configured cap without claiming retained-bundle qualification', () => {
-  const residency = runtime.localSessionResidency(900_000_000, { runtime: {
-    session_policy: 'phase-isolated', gpu_budget_bytes: 2147483648, max_batch_activation_bytes: 3_000_000_000
-  } });
-  assert.equal(residency.mode, 'phase-isolated');
-  assert.equal(residency.budgetBytes, 2147483648);
-  assert.equal(residency.activationBytes, undefined);
-});
+import { extractLogMelFeatures } from '../src/core/local-asr-frontend';
+import { float32ToFloat16 } from '../src/core/audio-dsp';
+import { float16ToFloat32 } from '../src/core/local-e2e-decoder';
+import type { E2ETextResources } from '../src/core/local-e2e-numerals';
+import type { L0TimingResponse, TranscriptRow } from '../src/core/types';
 
 // Explicit unit-test backend identity; production uses the independently compiled build.
 const TEST_RUNTIME_BUILD_SHA256 = '5'.repeat(64);
 const TEST_BUNDLE_IDENTITY = 'declared-unit-model-bundle';
 Object.assign(globalThis, { __BABEL_ORT_RUNTIME_BUILD_SHA256__: TEST_RUNTIME_BUILD_SHA256 });
+
+const RATE = 16_000;
+const sidecar = JSON.parse(readFileSync(new URL('./fixtures/e2e/e2e-tag.json', import.meta.url), 'utf8'));
+const model = runtime.createE2EModel({ ...sidecar, geometry: { sample_rate: RATE, frame_stride_samples: 640 } });
+const V = model.config.vocabularySize, K = model.config.angleClasses.length;
+const resources: E2ETextResources = { numeralValues: {}, casefold: {}, morphology: { lookup: () => ({ lemma: '', yoForms: [], dateWord: false }) } };
+
+/** Synthetic graph outputs: each piece wins one frame followed by one blank frame; angle class 0 is high on `laugh` frames. */
+function syntheticChunk(pieces: string[], laugh: number[] = []) {
+  const frames = pieces.length * 2, logProbs = new Float32Array(frames * V).fill(-30), angleLogits = new Float32Array(frames * K).fill(-10);
+  pieces.forEach((piece, index) => {
+    const id = model.config.tokenizer.strings.indexOf(piece);
+    assert.ok(id >= 0, piece);
+    logProbs[2 * index * V + id] = 0;
+    logProbs[(2 * index + 1) * V + model.config.blankId] = 0;
+  });
+  for (const frame of laugh) angleLogits[frame * K] = 10;
+  return runtime.decodeChunkOutputs(logProbs, angleLogits, frames, model, resources);
+}
+
+/** Lane A: speech segments [1, 3) s and [5, 6) s plus [8, 9) s where the graph decoded nothing; lane B is silent. */
+async function syntheticTiming() {
+  const first = syntheticChunk([' Ну', ',', ' на', ' по', 'ка', '.'], [4, 5, 6, 7, 8, 9, 10]);
+  const second = syntheticChunk([' на', ' по', 'ка', '[смех]']);
+  const segments = [[1, 3], [5, 6], [8, 9]].map(([start, end]) => ({ startSample: start * RATE, endSample: end * RATE }));
+  const lane = await runtime.assembleLane('task', 'A', 'a'.repeat(64), segments, [
+    { segmentIndex: 0, ...segments[0], ...first },
+    { segmentIndex: 1, ...segments[1], ...second },
+    { segmentIndex: 2, ...segments[2], frames: 4, units: [] }
+  ], model, TEST_BUNDLE_IDENTITY, TEST_RUNTIME_BUILD_SHA256);
+  const silent = await runtime.assembleLane('task', 'B', 'b'.repeat(64), [], [], model, TEST_BUNDLE_IDENTITY, TEST_RUNTIME_BUILD_SHA256);
+  const timing: L0TimingResponse = { taskId: 'task', tracks: [lane.track, silent.track], summary: {},
+    models: { release: INFERENCE_RELEASE.id, execution: { bundleIdentity: TEST_BUNDLE_IDENTITY, runtimeBuildSha256: TEST_RUNTIME_BUILD_SHA256 } } };
+  return { timing, lanes: new Map([['A', lane.cached], ['B', silent.cached]]) };
+}
+const row = (startSeconds: number, endSeconds: number, rowId = `row-${startSeconds}`): TranscriptRow =>
+  ({ rowId, speakerKey: 'A', startSeconds, endSeconds, text: 'human text is never an input', index: 0 });
+const LAUGH = (text: string) => `<смех-в-речи>${text}</смех-в-речи>`;
+
+test('synthetic log-probs decode to units whose record reproduces the decoder text', () => {
+  const chunk = syntheticChunk([' Ну', ',', ' на', ' по', 'ка', '.'], [4, 5, 6, 7, 8, 9, 10]);
+  assert.equal(chunk.frames, 12);
+  assert.deepEqual(chunk.units.map(unit => [unit.text, unit.startFrame, unit.endFrame, unit.angleProbs[0]]),
+    [['Ну,', 0, 3, 0], ['на', 4, 5, 1], ['пока.', 6, 11, 1]]);
+  assert.ok(chunk.units.every(unit => unit.angleProbs.length === K));
+});
+
+test('timing places units on the lane clock and keeps one row per activity segment that decoded units', async () => {
+  const { timing, lanes } = await syntheticTiming();
+  const [lane, silent] = timing.tracks;
+  assert.deepEqual(lane.tokens.map(token => [token.id, token.text, token.startSeconds, token.endSeconds]), [
+    ['task:A:0', 'Ну,', 1, 1.12], ['task:A:1', 'на', 1.16, 1.2], ['task:A:2', 'пока.', 1.24, 1.44],
+    ['task:A:3', 'на', 5, 5.04], ['task:A:4', 'пока', 5.08, 5.2], ['task:A:5', '[смех]', 5.24, 5.28]
+  ]);
+  assert.deepEqual(lane.segments.map(segment => [segment.startSeconds, segment.endSeconds, segment.startSample, segment.endSample]),
+    [[1, 3, RATE, 3 * RATE], [5, 6, 5 * RATE, 6 * RATE]]);
+  assert.equal(lane.segments[0].id, await runtime.draftRowId('task', 'A', 'a'.repeat(64), RATE, 3 * RATE));
+  assert.deepEqual(lane.e2e && { ...lane.e2e, segments: lane.e2e.segments.length }, { releaseId: INFERENCE_RELEASE.id,
+    bundleIdentity: TEST_BUNDLE_IDENTITY, runtimeBuildSha256: TEST_RUNTIME_BUILD_SHA256, graphSha256: INFERENCE_RELEASE.e2e.graphSha256,
+    decodeConfigSha256: INFERENCE_RELEASE.e2e.sidecarSha256, frameStrideSamples: 640, segments: 2 });
+  assert.deepEqual([silent.tokens, silent.segments, silent.e2e?.segments], [[], [], []]);
+  const { rows, units } = runtime.renderTimingRows(timing, lanes, model);
+  assert.equal(units, 6);
+  assert.deepEqual(rows.map(({ id, lane: owner, startSeconds, endSeconds, text }) => [id, owner, startSeconds, endSeconds, text]), [
+    [lane.segments[0].id, 'A', 1, 3, `Ну, ${LAUGH('на пока.')}`],
+    [lane.segments[1].id, 'A', 5, 6, 'на пока [смех]']
+  ]);
+});
+
+test('preserved rows re-render the units owned by half-open midpoints, with tags recomputed per graph call', async () => {
+  const { timing, lanes } = await syntheticTiming();
+  const { rows, units } = runtime.renderTimingRows(timing, lanes, model, [row(1.13, 1.3), row(1, 5.1, 'span'), row(5.22, 5.3)]);
+  assert.deepEqual(rows.map(({ id, startSeconds, endSeconds, text }) => [id, startSeconds, endSeconds, text]), [
+    ['row-1.13', 1.13, 1.3, LAUGH('на')],
+    ['span', 1, 5.1, `Ну, ${LAUGH('на пока.')} на`],
+    ['row-5.22', 5.22, 5.3, '[смех]']
+  ]);
+  assert.equal(units, 1 + 4 + 1);
+  // A unit whose midpoint equals the end belongs to the next interval, never to both.
+  assert.equal(runtime.renderLaneInterval(lanes.get('A')!, 1, 1.18, model).text, 'Ну,');
+  assert.equal(runtime.renderLaneInterval(lanes.get('A')!, 1.18, 1.2, model).text, LAUGH('на'));
+  assert.throws(() => runtime.renderTimingRows(timing, lanes, model, [row(6, 7)]), /no decoded e2e units/);
+  assert.throws(() => runtime.renderTimingRows(timing, lanes, model, [{ ...row(1, 2), speakerKey: 'C' }]), LocalTimingUnavailableError);
+  assert.throws(() => runtime.renderTimingRows(timing, lanes, model, [{ ...row(1, 2), startSeconds: null }]), /finite positive row timestamps/);
+});
+
+test('another worker restores the persisted e2e record and renders identical rows', async () => {
+  const { timing, lanes } = await syntheticTiming();
+  const persisted = JSON.parse(JSON.stringify(timing)) as L0TimingResponse, snapshot = structuredClone(persisted);
+  const restored = hydrateE2ETiming(persisted, model);
+  assert.deepEqual(persisted, snapshot);
+  assert.deepEqual([...restored.keys()], ['A', 'B']);
+  assert.equal(restored.get('A')!.signature, lanes.get('A')!.signature);
+  assert.deepEqual(runtime.renderTimingRows(persisted, restored, model), runtime.renderTimingRows(timing, lanes, model));
+  const cached = { identity: TEST_BUNDLE_IDENTITY, runtimeBuildSha256: TEST_RUNTIME_BUILD_SHA256, timing, lanes };
+  assert.equal(runtime.timingMatchesCached(persisted, cached), true);
+  const edited = structuredClone(persisted);
+  edited.tracks[0].e2e!.segments[0].chunks[0].units[1].angleProbs[0] = 0;
+  assert.equal(runtime.timingMatchesCached(edited, cached), false);
+});
+
+test('hydration rejects a tampered or foreign e2e record instead of rendering it', async () => {
+  const { timing } = await syntheticTiming();
+  const tampered: Array<[string, (value: L0TimingResponse) => void]> = [
+    ['unit text', value => { value.tracks[0].e2e!.segments[0].chunks[0].units[0].text = 'Да,'; }],
+    ['token text', value => { value.tracks[0].tokens[0].text = 'Да,'; }],
+    ['token time', value => { value.tracks[0].tokens[1].endSeconds += 0.04; }],
+    ['token id', value => { value.tracks[0].tokens[1].id = 'other:A:1'; }],
+    ['missing token', value => { value.tracks[0].tokens.pop(); }],
+    ['angle width', value => { value.tracks[0].e2e!.segments[0].chunks[0].units[0].angleProbs.pop(); }],
+    ['angle range', value => { value.tracks[0].e2e!.segments[0].chunks[0].units[0].angleProbs[0] = 1.5; }],
+    ['frame beyond chunk', value => { value.tracks[0].e2e!.segments[0].chunks[0].units[2].endFrame = 13; }],
+    ['overlapping units', value => { value.tracks[0].e2e!.segments[0].chunks[0].units[1].startFrame = 2; }],
+    ['chunk outside segment', value => { value.tracks[0].e2e!.segments[1].chunks[0].endSample = 7 * RATE; }],
+    ['segment without units', value => { value.tracks[0].e2e!.segments[1].chunks[0].units = []; }],
+    ['dropped segment record', value => { value.tracks[0].e2e!.segments.pop(); }],
+    ['segment clock', value => { value.tracks[0].segments[0].endSeconds = 2.5; }],
+    ['graph', value => { value.tracks[0].e2e!.graphSha256 = 'd'.repeat(64); }],
+    ['decode config', value => { value.tracks[0].e2e!.decodeConfigSha256 = 'd'.repeat(64); }],
+    ['frame stride', value => { value.tracks[0].e2e!.frameStrideSamples = 320; }],
+    ['record release', value => { value.tracks[0].e2e!.releaseId = 'local-ensemble-fp32-v1-2026-10-23-r1'; }],
+    ['record backend', value => { value.tracks[0].e2e!.runtimeBuildSha256 = '6'.repeat(64); }],
+    ['record bundle', value => { value.tracks[0].e2e!.bundleIdentity = 'different-unit-model-bundle'; }],
+    ['missing record', value => { delete value.tracks[0].e2e; }],
+    ['timing release', value => { value.models.release = 'old'; }],
+    ['timing backend', value => { value.models.execution = { bundleIdentity: TEST_BUNDLE_IDENTITY, runtimeBuildSha256: '6'.repeat(64) }; }],
+    ['duplicate lane', value => { value.tracks[1] = structuredClone(value.tracks[0]); }]
+  ];
+  for (const [label, tamper] of tampered) {
+    const value = structuredClone(timing);
+    tamper(value);
+    assert.throws(() => hydrateE2ETiming(value, model), LocalTimingUnavailableError, label);
+  }
+  assert.throws(() => hydrateE2ETiming(timing, { ...model, frameStrideSamples: 320 }), LocalTimingUnavailableError);
+});
+
+test('stale backends are refused before storage or model loading', async () => {
+  const { timing } = await syntheticTiming();
+  const stale = structuredClone(timing);
+  stale.models.execution = { bundleIdentity: TEST_BUNDLE_IDENTITY, runtimeBuildSha256: '6'.repeat(64) };
+  assert.equal(await isLocalTimingCurrent(stale), false);
+  const staleRecord = structuredClone(timing);
+  staleRecord.tracks[0].e2e!.runtimeBuildSha256 = '6'.repeat(64);
+  assert.equal(await isLocalTimingCurrent(staleRecord), false);
+  Object.assign(globalThis, { __BABEL_ORT_RUNTIME_BUILD_SHA256__: undefined });
+  try {
+    assert.equal(getLocalOrtRuntimeBuildSha256(), undefined);
+    assert.throws(() => hydrateE2ETiming(timing, model), LocalTimingUnavailableError);
+    assert.equal(await isLocalTimingCurrent(timing), false);
+  } finally { Object.assign(globalThis, { __BABEL_ORT_RUNTIME_BUILD_SHA256__: TEST_RUNTIME_BUILD_SHA256 }); }
+});
+
+test('graph scores are taken as exact fp16 bits or float32 and must match the declared geometry', () => {
+  const NativeFloat16Array = Reflect.get(globalThis, 'Float16Array') as { from(values: ArrayLike<number>): ArrayLike<number> & ArrayBufferView } | undefined;
+  const tensor = (type: string, data: ArrayLike<number>, dims: number[]) => ({ type, data, dims }) as never;
+  const bits = Uint16Array.of(0x3e00, 0xc000, 0x3c00, 0);
+  assert.deepEqual(runtime.tensorScores(tensor('float16', bits, [1, 2, 2]), 2, 2, 'log_probs'), bits);
+  if (NativeFloat16Array) {
+    const native = NativeFloat16Array.from([1.5, -2, 1, 0]);
+    assert.deepEqual(runtime.tensorScores(tensor('float16', native, [1, 2, 2]), 2, 2, 'log_probs'), bits);
+  }
+  const floats = Float32Array.of(1, 2, 3, 4);
+  assert.equal(runtime.tensorScores(tensor('float32', floats, [1, 2, 2]), 1, 2, 'angle_logits'), floats);
+  assert.throws(() => runtime.tensorScores(tensor('float32', floats, [1, 2, 2]), 3, 2, 'log_probs'), /T>=3/);
+  assert.throws(() => runtime.tensorScores(tensor('float32', floats, [1, 1, 4]), 1, 2, 'log_probs'), /shape/);
+  assert.throws(() => runtime.tensorScores(tensor('int32', Int32Array.of(1, 2, 3, 4), [1, 2, 2]), 1, 2, 'log_probs'), /float16 or float32/);
+});
+
+test('the sidecar must declare the 16 kHz frame geometry the record is bound to', () => {
+  assert.throws(() => runtime.createE2EModel({ ...sidecar, geometry: { sample_rate: 8000, frame_stride_samples: 640 } }), /frame geometry/);
+  assert.throws(() => runtime.createE2EModel({ ...sidecar, geometry: { sample_rate: RATE, frame_stride_samples: 0 } }), /frame geometry/);
+  assert.throws(() => runtime.createE2EModel({ ...sidecar, schema: 'babel-local-ensemble-v1', geometry: { sample_rate: RATE, frame_stride_samples: 640 } }), /schema/);
+});
+
+test('graph-call boundaries cover a long lane exactly in <=24 s chunks without VAD filtering', () => {
+  const samples = new Float32Array(31 * RATE).fill(0.001);
+  samples.fill(0, 21 * RATE, 21 * RATE + 1_920);
+  const boundaries = runtime.silenceChunkBoundaries(samples);
+  assert.equal(boundaries[0], 0);
+  assert.equal(boundaries.at(-1), samples.length);
+  boundaries.slice(1).forEach((end, index) => assert.ok(end - boundaries[index] > 0 && end - boundaries[index] <= 24 * RATE));
+  assert.ok(boundaries[1] >= 20 * RATE && boundaries[1] <= 24 * RATE);
+  assert.deepEqual(runtime.silenceChunkBoundaries(new Float32Array(24 * RATE)), [0, 24 * RATE]);
+});
 
 const FRONTEND_FIXTURE_INDICES = [
   0, 1, 2, 3, 10, 31, 32, 33, 47, 63, 64, 95, 96, 127, 128, 159, 160, 191
@@ -128,7 +236,7 @@ test('GigaAM frontend matches restored checkpoint buffers on the Python numeric 
       ((index % 17) - 8) * 0.001;
   }
 
-  const features = runtime.extractLogMelFeatures(samples);
+  const features = extractLogMelFeatures(samples);
   assert.equal(features.frames, 3);
   assert.equal(features.melBins, 64);
   assert.equal(features.data.length, 64 * 3);
@@ -140,98 +248,18 @@ test('GigaAM frontend matches restored checkpoint buffers on the Python numeric 
   });
 });
 
-test('CTC decoding collapses adjacent repeats before blank removal and preserves timestamp frames', () => {
-  const vocabulary = Array.from(' абвгдежзийклмнопрстуфхцчшщъыьэюя');
-  const classCount = 34;
-  const frameClasses = [
-    vocabulary.indexOf('а'),
-    vocabulary.indexOf('а'),
-    33,
-    vocabulary.indexOf('а'),
-    vocabulary.indexOf(' '),
-    vocabulary.indexOf(' '),
-    33,
-    vocabulary.indexOf('б'),
-    vocabulary.indexOf('б')
-  ];
-  const logits = new Float32Array(frameClasses.length * classCount).fill(-100);
-  frameClasses.forEach((classIndex, frame) => {
-    logits[frame * classCount + classIndex] = 10;
-  });
-
-  const decoded = runtime.decodeCtc(logits, frameClasses.length, frameClasses.length, 9);
-  assert.equal(decoded.words.map(word => word.text).join(' '), 'аа б');
-  assert.deepEqual(decoded.words, [
-    { text: 'аа', startSeconds: 0, endSeconds: 4 },
-    { text: 'б', startSeconds: 7, endSeconds: 8 }
-  ]);
-});
-
-test('silent CTC output is a successful empty transcript', async () => {
-  const timeSteps = 4;
-  const classCount = 34;
-  const logits = new Float32Array(timeSteps * classCount).fill(-100);
-  for (let frame = 0; frame < timeSteps; frame += 1) {
-    logits[frame * classCount + 33] = 10;
-  }
-
-  assert.deepEqual(runtime.decodeCtc(logits, timeSteps, timeSteps, 1), {
-    words: []
-  });
-});
-
 test('stage profiles use monotonic phase bounds and accumulate repeated phases', () => {
   const profile = new runtime.LocalStageProfile();
-  assert.deepEqual(profile.record({ phase: 'loading', model: 'asr', completed: 0, total: 1 }, 10), {
-    phase: 'loading', model: 'asr', completed: 0, total: 1, phaseStartedAtMs: 10, phaseEndedAtMs: 10, phaseCompleted: false
+  assert.deepEqual(profile.record({ phase: 'loading', model: 'e2e', completed: 0, total: 1 }, 10), {
+    phase: 'loading', model: 'e2e', completed: 0, total: 1, phaseStartedAtMs: 10, phaseEndedAtMs: 10, phaseCompleted: false
   });
-  profile.record({ phase: 'loading', model: 'asr', completed: 1, total: 1 }, 25);
-  profile.record({ phase: 'inference', model: 'asr', completed: 0, total: 2 }, 30);
-  profile.record({ phase: 'inference', model: 'asr', completed: 1, total: 2 }, 50);
-  profile.record({ phase: 'inference', model: 'asr', completed: 2, total: 2 }, 60);
-  profile.record({ phase: 'loading', model: 'asr', completed: 0, total: 1 }, 70);
+  profile.record({ phase: 'loading', model: 'e2e', completed: 1, total: 1 }, 25);
+  profile.record({ phase: 'inference', model: 'e2e', completed: 0, total: 2 }, 30);
+  profile.record({ phase: 'inference', model: 'e2e', completed: 1, total: 2 }, 50);
+  profile.record({ phase: 'inference', model: 'e2e', completed: 2, total: 2 }, 60);
+  profile.record({ phase: 'loading', model: 'e2e', completed: 0, total: 1 }, 70);
   assert.deepEqual(profile.snapshot(80), { loading: 25, inference: 30 });
   assert.deepEqual(profile.snapshot(90), { loading: 35, inference: 30 });
-});
-
-test('native full-lane recognition covers quiet speech and offsets every chunk without VAD filtering or duplicate removal', async () => {
-  const samples = new Float32Array(31 * 16_000).fill(0.001);
-  samples.fill(0, 21 * 16_000, 21 * 16_000 + 1_920);
-  const calls: Array<[number, number]> = [];
-  const result = await runtime.recognizeSamplesInChunks(samples, async (chunk, start) => {
-    calls.push([start, chunk.length]);
-    return { durationSeconds: chunk.length / 16_000, tokens: [
-      { text: 'тихо', startSeconds: 0.1, endSeconds: 0.2 },
-      { text: 'тихо', startSeconds: 0.3, endSeconds: 0.4 }
-    ] };
-  });
-  assert.equal(calls[0][0], 0);
-  assert.equal(calls[1][0], calls[0][1]);
-  assert.equal(calls.at(-1)![0] + calls.at(-1)![1], samples.length);
-  assert.ok(calls.every(([, length]) => length <= 24 * 16_000));
-  assert.deepEqual(result.tokens.map((word) => word.text), ['тихо', 'тихо', 'тихо', 'тихо']);
-  assert.equal(result.tokens[2].startSeconds, calls[1][0] / 16_000 + 0.1);
-});
-
-test('native recognition refuses invalid word clocks instead of silently dropping source words', async () => {
-  await assert.rejects(runtime.recognizeSamplesInChunks(new Float32Array(16_000), async () => ({
-    durationSeconds: 1, tokens: [{ text: 'не терять', startSeconds: 0.2, endSeconds: 1.1 }]
-  })), /invalid word.timestamp/);
-});
-
-test('production punctuation rendering preserves lexical words and boundary semantics', () => {
-  const rendered = runtime.renderBoundaryLabels(
-    ['привет', 'мир', 'по', 'русски', 'да'],
-    ['COMMA', 'PERIOD', 'HYPHEN_JOIN', 'DASH_SINGLE', 'QUESTION']
-  );
-  assert.deepEqual(rendered, {
-    text: 'Привет, мир. По-русски- да?',
-    sentenceStart: true
-  });
-  assert.throws(
-    () => runtime.renderBoundaryLabels(['слово'], []),
-    /label count 0 does not match source word count 1/
-  );
 });
 
 test('short-audio limits reject the complete source instead of silently transcribing a clipped prefix', async () => {
@@ -247,170 +275,26 @@ test('short-audio limits reject the complete source instead of silently transcri
   const blob = new Blob([bytes], { type: 'audio/wav' });
   await assert.rejects(runtime.prepareDraftAudio(blob, 1), /Choose a sample no longer than 1 seconds/);
   const full = await runtime.prepareDraftAudio(blob);
-  assert.equal(full.source.length, frames);
-  assert.equal(full.source[frames - 1], 127 / 32768);
-  const exact = await runtime.prepareDraftAudio(blob, frames / rate);
-  assert.equal(exact.source.length, frames);
-  assert.equal(exact.source[frames - 1], full.source[frames - 1]);
+  assert.equal(full.durationSeconds, frames / rate);
+  assert.equal(full.raw.length, Math.round(frames * 2));
+  assert.equal((await runtime.prepareDraftAudio(blob, frames / rate)).pcmSha256, full.pcmSha256);
 });
 
 test('float16 feature packing uses IEEE-754 round-to-nearest-even values', () => {
-  assert.equal(runtime.float32ToFloat16(0), 0x0000);
-  assert.equal(runtime.float32ToFloat16(1), 0x3c00);
-  assert.equal(runtime.float32ToFloat16(-2), 0xc000);
-  assert.equal(runtime.float32ToFloat16(65_504), 0x7bff);
-  assert.equal(runtime.float32ToFloat16(2 ** -14), 0x0400);
-  assert.equal(runtime.float32ToFloat16(2 ** -24), 0x0001);
-  assert.equal(runtime.float16ToFloat32(0x3c00), 1);
-  assert.equal(runtime.float16ToFloat32(0xc000), -2);
+  assert.equal(float32ToFloat16(0), 0x0000);
+  assert.equal(float32ToFloat16(1), 0x3c00);
+  assert.equal(float32ToFloat16(-2), 0xc000);
+  assert.equal(float32ToFloat16(65_504), 0x7bff);
+  assert.equal(float32ToFloat16(2 ** -14), 0x0400);
+  assert.equal(float32ToFloat16(2 ** -24), 0x0001);
+  assert.equal(float16ToFloat32(0x3c00), 1);
+  assert.equal(float16ToFloat32(0xc000), -2);
 });
-
-test('float16 tensor output decodes Uint16 bits but preserves native decoded values', () => {
-  assert.equal(runtime.readFloat16Value(Uint16Array.of(0x3e00)), 1.5);
-
-  const NativeFloat16Array = Reflect.get(globalThis, 'Float16Array') as
-    | { from(values: ArrayLike<number>): ArrayLike<number> }
-    | undefined;
-  const decodedValues = NativeFloat16Array
-    ? NativeFloat16Array.from([1.5])
-    : new Float32Array([1.5]);
-  assert.equal(runtime.readFloat16Value(decodedValues), 1.5);
-});
-
 
 test('draft rows retain the service UUID for identical prepared PCM and boundaries', async () => {
-  const rowId = await runtime.draftRowId(
-    'parity-RU-tx-gold-bg-noise',
-    'track-2',
-    'fec29e8d1bb38a0018d20a1633b2840c1fccdd4c415b87ab5ae5bfc914cd6fec',
-    4_000,
-    505_600
-  );
+  const rowId = await runtime.draftRowId('parity-RU-tx-gold-bg-noise', 'track-2',
+    'fec29e8d1bb38a0018d20a1633b2840c1fccdd4c415b87ab5ae5bfc914cd6fec', 4_000, 505_600);
   assert.equal(rowId, '2263f035-ecb5-5d9e-9df2-280bcb91adbc');
-  assert.notEqual(
-    await runtime.draftRowId(
-      'parity-RU-tx-gold-bg-noise',
-      'track-2',
-      'fec29e8d1bb38a0018d20a1633b2840c1fccdd4c415b87ab5ae5bfc914cd6fec',
-      4_000,
-      505_760
-    ),
-    rowId
-  );
-});
-
-test('runtime rows own all words and cut at gap, span and count boundaries', () => {
-  const words = Array.from({ length: 33 }, (_, index) => ({ text: `w${index}`, startSeconds: index * 0.2, endSeconds: index * 0.2 + 0.1 }));
-  assert.deepEqual(denoise.buildRows(words), [{ wordStart: 0, wordEnd: 32 }, { wordStart: 32, wordEnd: 33 }]);
-  assert.deepEqual(denoise.buildRows([
-    { text: 'а', startSeconds: 0, endSeconds: 1 },
-    { text: 'б', startSeconds: 1.8, endSeconds: 2 },
-    { text: 'в', startSeconds: 2.1, endSeconds: 13.8 },
-    { text: 'г', startSeconds: 13.8, endSeconds: 13.8001 }
-  ]), [{ wordStart: 0, wordEnd: 1 }, { wordStart: 1, wordEnd: 3 }, { wordStart: 3, wordEnd: 4 }]);
-  assert.deepEqual(denoise.buildRows([
-    { text: 'а', startSeconds: 0, endSeconds: 1 },
-    { text: 'б', startSeconds: -1, endSeconds: -1 },
-    { text: 'в', startSeconds: 1.9, endSeconds: 2 }
-  ], Uint8Array.of(1, 0, 1)), [{ wordStart: 0, wordEnd: 3 }]);
-});
-
-test('context budget reduces farther context first, preserves intact words, and owns every center exactly once', () => {
-  const windows = denoise.buildWindows([{ wordStart: 0, wordEnd: 70 }], new Array(70).fill(8));
-  assert.deepEqual(windows, [
-    { left: 0, coreLeft: 0, coreRight: 31, right: 31 },
-    { left: 31, coreLeft: 31, coreRight: 62, right: 62 },
-    { left: 39, coreLeft: 62, coreRight: 70, right: 70 }
-  ]);
-  assert.throws(() => denoise.buildWindows([{ wordStart: 0, wordEnd: 1 }], [255]), /fit intact/);
-  const context = denoise.buildWindows([{ wordStart: 0, wordEnd: 32 }, { wordStart: 32, wordEnd: 64 }, { wordStart: 64, wordEnd: 96 }], new Array(96).fill(3));
-  assert.deepEqual(context[1], { left: 6, coreLeft: 32, coreRight: 64, right: 90 });
-});
-
-test('denoise keeps frozen candidates, stable equal-confidence ranks, masked padding and four exact levels', async () => {
-  const observed: Array<{ noisy: bigint[]; level: number }> = [];
-  const result = await denoise.refineLabels(Uint8Array.of(1, 1, 1, 1, 0), async (noisy, level, step) => {
-    observed.push({ noisy: Array.from(noisy), level });
-    const output = new Float32Array(5 * 7);
-    for (let word = 0; word < 5; word += 1) output[word * 7 + (step + 1)] = 1;
-    return output;
-  });
-  assert.deepEqual(observed, [
-    { noisy: [7n, 7n, 7n, 7n, 7n], level: 1 },
-    { noisy: [7n, 7n, 7n, 1n, 7n], level: 0.75 },
-    { noisy: [7n, 7n, 2n, 1n, 7n], level: 0.5 },
-    { noisy: [7n, 3n, 2n, 1n, 7n], level: 0.25 }
-  ]);
-  assert.deepEqual(Array.from(result), [4, 3, 2, 1, 0]);
-  await assert.rejects(denoise.refineLabels(Uint8Array.of(1), async () => new Float32Array(7).fill(NaN)), /nonfinite/);
-});
-
-test('context feeds preserve token ownership using GPU-compatible int32 masks and word indices', () => {
-  const tokenizer = { cls_token_id: 101, sep_token_id: 102 } as unknown as Parameters<typeof denoise.encodeWindow>[0];
-  const feeds = denoise.encodeWindow(tokenizer, [[5, 6], [7]], { left: 0, coreLeft: 0, coreRight: 2, right: 2 });
-  try {
-    assert.equal(feeds.input_ids.type, 'int64');
-    assert.deepEqual(Array.from(feeds.input_ids.data as BigInt64Array), [101n, 5n, 6n, 7n, 102n]);
-    assert.equal(feeds.attention_mask.type, 'int32');
-    assert.deepEqual(Array.from(feeds.attention_mask.data as Int32Array), [1, 1, 1, 1, 1]);
-    assert.equal(feeds.first_subtoken.type, 'int32');
-    assert.deepEqual(Array.from(feeds.first_subtoken.data as Int32Array), [1, 3]);
-  } finally { for (const tensor of Object.values(feeds)) tensor.dispose(); }
-});
-
-test('cached ensemble intervals keep half-open original word ownership and full-context decisions', () => {
-  const tokens = [
-    { id: '0', text: 'до', startSeconds: 0, endSeconds: 1 },
-    { id: '1', text: 'внутри', startSeconds: 1, endSeconds: 2 },
-    { id: '2', text: 'после', startSeconds: 2, endSeconds: 3 }
-  ];
-  const original = structuredClone(tokens);
-  const source = { id: 'range', lane: 'A', startSeconds: 0, endSeconds: 3, text: 'До, внутри? После.' };
-  const surface = (casing: number[]) => ({ case: casing, yo: [1, 0], qopen: [1, 0], qclose: [1, 0], cont: [1, 0] });
-  const resources: EnsembleRenderingResources = {
-    text: { schema: 'babel-local-ensemble-resources-v1', numeralValues: {}, casefold: {},
-      morphology: { lookup: () => ({ lemma: '', yoForms: [], dateWord: false }) } },
-    lexical: null, policy: { mode: 'model', number: 0.7, case: 0.7, structuralCase: true }
-  };
-  const lane = hydratePunctuatedTiming({ taskId: 'interval', summary: {},
-    models: { release: INFERENCE_RELEASE.id, execution: { bundleIdentity: TEST_BUNDLE_IDENTITY, runtimeBuildSha256: TEST_RUNTIME_BUILD_SHA256 } }, tracks: [{
-    lane: 'A', tokens, punctuationLabels: [1, 3, 2], pcmSha256: 'a'.repeat(64), sampleRate: 16000,
-    segments: [{ id: 'range', startSeconds: 0, endSeconds: 3, startSample: 0, endSample: 48000, sampleRate: 16000 }],
-    ensemble: { releaseId: INFERENCE_RELEASE.id, bundleIdentity: TEST_BUNDLE_IDENTITY, runtimeBuildSha256: TEST_RUNTIME_BUILD_SHA256,
-      originalSha256: 'b'.repeat(64), originalSampleRate: 16000, originalSampleCount: 48000,
-      sourceRows: [source], rows: [{ ...source, text: 'ДО, внутри? ПОСЛЕ.' }], eventTexts: [],
-      answers: encodeEnsembleAnswers({ punct: [[0, 1, 0, 0, 0, 0, 0, 0], [0, 0, 0, 1, 0, 0, 0, 0], [0, 0, 1, 0, 0, 0, 0, 0]],
-        number: [], aux: [surface([0, 0, 1]), surface([1, 0, 0]), surface([0, 0, 1])] }) }
-  }] }).get('A')!;
-  assert.equal(runtime.renderCachedInterval(lane, 1.5, 2.5, resources), 'внутри?');
-  assert.equal(runtime.renderCachedInterval(lane, 2.5, 3.5, resources), 'ПОСЛЕ.');
-  assert.deepEqual(tokens, original);
-  assert.throws(() => runtime.renderCachedInterval(lane, 0.8, 1.2, resources), Error);
-});
-
-test('local acoustic sampling uses real frames, earlier nearest ties, half-open coverage and zero masked gaps', () => {
-  const times = Float64Array.of(0.02, 0.06, 0.1), features = new Uint16Array(3 * 768), prosody = new Uint16Array(12);
-  features.fill(runtime.float32ToFloat16(1), 0, 768);
-  features.fill(runtime.float32ToFloat16(2), 768, 1536);
-  features.fill(runtime.float32ToFloat16(3), 1536);
-  const offsets = Array.from({ length: 24 }, (_, index) => (index - 1) * 0.04);
-  const sampled = acoustic.sampleLocalAudio(Float64Array.of(0.02), [{ times, features, prosody, startSeconds: 0, endSeconds: 0.12 }], 0.04, offsets);
-  assert.deepEqual(Array.from(sampled.mask), [0, 1, 1, 1, ...new Array(20).fill(0)]);
-  assert.equal(runtime.float16ToFloat32(sampled.data[772]), 1);
-  assert.equal(runtime.float16ToFloat32(sampled.data[2 * 772]), 2);
-  assert.equal(sampled.data[4 * 772], 0);
-  const tied = acoustic.sampleLocalAudio(Float64Array.of(0.02), [{ times: Float64Array.of(0, 0.04), features: features.subarray(0, 1536), prosody: prosody.subarray(0, 8), startSeconds: 0, endSeconds: 0.08 }], 0.04, offsets);
-  assert.equal(runtime.float16ToFloat32(tied.data[772]), 1);
-});
-
-test('prosody measures original waveform pitch and energy and resets energy deltas across encoder gaps', () => {
-  const waveform = Float32Array.from({ length: 8000 }, (_, index) => 0.5 * Math.sin(2 * Math.PI * 200 * index / 8000));
-  const values = acoustic.extractProsody(waveform, 8000, Float64Array.of(0.2, 0.24, 0.4), 0.04);
-  assert.ok(Math.abs(runtime.float16ToFloat32(values[0]) - (Math.log(0.5 / Math.sqrt(2)) + 4) / 2) < 0.002);
-  assert.ok(Math.abs(runtime.float16ToFloat32(values[1]) - Math.log(200 / 180) / 0.6) < 0.002);
-  assert.equal(values[11], 0);
-  const silence = acoustic.extractProsody(new Float32Array(8000), 8000, Float64Array.of(0, 0.04), 0.04);
-  assert.equal(runtime.float16ToFloat32(silence[0]), -4);
-  assert.equal(runtime.float16ToFloat32(silence[1]), 0);
-  assert.equal(runtime.float16ToFloat32(silence[2]), -1);
+  assert.notEqual(await runtime.draftRowId('parity-RU-tx-gold-bg-noise', 'track-2',
+    'fec29e8d1bb38a0018d20a1633b2840c1fccdd4c415b87ab5ae5bfc914cd6fec', 4_000, 505_760), rowId);
 });

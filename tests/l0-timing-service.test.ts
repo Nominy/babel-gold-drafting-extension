@@ -341,7 +341,7 @@ for (const interruption of ['selected-source', 'pending-source', 'abort'] as con
 
 test('Local timing failures retain the cause in the popup and Draft rejection', async () => {
   const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, mode: 'local' };
-  const failure = new Error('Local WebGPU C-denoise bundle has not been tested.');
+  const failure = new Error('Local WebGPU e2e-tag bundle has not been tested.');
   const service = new L0TimingService(dependencies({
     getSettings: async () => settings,
     requestTiming: async () => { throw failure; }

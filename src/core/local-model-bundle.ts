@@ -1,51 +1,21 @@
-import { INFERENCE_RELEASE, assertReleasedGraphs, assertReleasedResources } from './inference-release';
+import { INFERENCE_RELEASE } from './inference-release';
 import {
   MODEL_CACHE_CHUNK_BYTES, copyModelResponseChunks, isCachedModelFileComplete,
   openCachedModelFile, storeModelFileChunks, verifyModelResponse,
   type ModelCacheProgress
 } from './local-model-file-cache';
 export const LOCAL_MODEL_CACHE_NAME = 'babel-gold-local-models';
-declare const __BABEL_PRIVATE_BUNDLE_EVALUATION__: boolean;
-const PRIVATE_BUNDLE_EVALUATION = typeof __BABEL_PRIVATE_BUNDLE_EVALUATION__ !== 'undefined' && __BABEL_PRIVATE_BUNDLE_EVALUATION__;
-const PINNED_FILES: Readonly<Record<string, string>> = { ...INFERENCE_RELEASE.graphs, ...INFERENCE_RELEASE.resources };
-const isCompactRelease = () => MANIFEST_SCHEMA === 'babel-private-compact-bundle-v1' || MANIFEST_SCHEMA === 'babel-browser-compact-bundle-v1';
-
+const pinnedFiles = (): Readonly<Record<string, string>> => ({ ...INFERENCE_RELEASE.graphs, ...INFERENCE_RELEASE.resources });
+const GRAPH_PATH = Object.keys(INFERENCE_RELEASE.graphs)[0];
+const SIDECAR_PATH = 'e2e/e2e-tag.json';
+const SIDECAR_SCHEMA = 'babel-e2e-tag-webgpu-v1';
 const MANIFEST_SCHEMA = INFERENCE_RELEASE.bundleSchema;
 const MANIFEST_TARGET_BYTES = INFERENCE_RELEASE.bundleTargetBytes;
 const POINTER_STORAGE_KEY = 'babel_gold_local_model_bundle_pointer';
 const STATUS_STORAGE_KEY = 'babel_gold_local_model_bundle_status';
-const POINTER_VERSION = 4;
-const ASR_CHECKPOINT_SHA256 = '02cea9973d0e839f6a3eeca101b83a93f93a066c2da2e3ebfa176d57e61d84d3';
-const C_DENOISE_CHECKPOINT_SHA256 = '0a01c3535fb66627b13f266bc59ab7b95c2aa85f7413a051d1e17294515ded5a';
+const POINTER_VERSION = 5;
 const DOWNLOAD_STALE_AFTER_MS = 30 * 60 * 1000;
 const DOWNLOAD_CHUNK_BYTES = MODEL_CACHE_CHUNK_BYTES;
-const REQUIRED_FILES: Record<string, true> = {
-  'asr/v3_ctc.onnx': true,
-  'asr/v3_ctc.yaml': true,
-  'punctuation/context.fp16.onnx': true,
-  'punctuation/denoise.fp16.onnx': true,
-  'punctuation/c-denoise.json': true,
-  'punctuation/gpu-placement.json': true,
-  'punctuation/config.json': true,
-  'punctuation/tokenizer.json': true,
-  'punctuation/tokenizer_config.json': true,
-  'punctuation/special_tokens_map.json': true,
-  'punctuation/vocab.txt': true,
-  'ensemble/base.onnx': true,
-  'ensemble/surface.onnx': true,
-  'ensemble/events.onnx': true,
-  'ensemble/config.json': true,
-  'ensemble/gpu-placement.json': true,
-  'ensemble/resources.json': true,
-  'ensemble/lexical.json': true,
-  'ensemble/event-frontend.json': true,
-  'ensemble/backbone-config.json': true,
-  'ensemble/tokenizer.json': true,
-  'ensemble/tokenizer_config.json': true,
-  'ensemble/special_tokens_map.json': true,
-  'ensemble/morphology.zip': true,
-  'ensemble/vocab.txt': true
-};
 
 export type LocalModelProgress = {
   completedBytes: number;
@@ -66,15 +36,7 @@ export type LocalModelStatus = {
   source?: ModelSource;
 };
 
-type ModelSource = {
-  asrCheckpointSha256: string;
-  cDenoiseCheckpointSha256: string;
-} & ({
-  ensemble: typeof INFERENCE_RELEASE.ensemble;
-  baseModelFiles: Record<string, string>;
-} | {
-  compact: { inputIdentity: string; privateEvaluation: boolean; graphs: Record<string, string> };
-});
+type ModelSource = { e2e: typeof INFERENCE_RELEASE.e2e };
 
 type ManifestFile = {
   path: string;
@@ -86,7 +48,6 @@ type ModelManifest = {
   releaseId: string;
   files: ManifestFile[];
   totalBytes: number;
-  manifestBytes?: number;
   source: ModelSource;
 };
 
@@ -102,7 +63,6 @@ type ActiveBundlePointer = {
   cacheName: string;
   baseUrl: string;
   totalBytes: number;
-  manifestBytes?: number;
   files: ManifestFile[];
   source: ModelSource;
   webgpuTestedAt?: number;
@@ -177,135 +137,50 @@ function requireRecord(value: unknown, label: string): Record<string, unknown> {
 
 function validateSource(value: unknown): ModelSource {
   const source = requireRecord(value, 'Local model source');
-  if (source.asrCheckpointSha256 !== ASR_CHECKPOINT_SHA256 ||
-      source.cDenoiseCheckpointSha256 !== C_DENOISE_CHECKPOINT_SHA256) {
-    throw new Error('Local C-denoise bundle uses unsupported speech or correction checkpoint provenance');
+  const e2e = requireRecord(source.e2e, 'Local e2e-tag model source'), pinned = pinnedFiles();
+  if (Object.keys(source).length !== 1 || bundleMetadataJson(e2e) !== bundleMetadataJson(INFERENCE_RELEASE.e2e) ||
+      e2e.graphSha256 !== pinned[GRAPH_PATH] || e2e.sidecarSha256 !== pinned[SIDECAR_PATH]) {
+    throw new Error('Local e2e-tag model source does not match this extension release.');
   }
-  if (isCompactRelease()) {
-    const compact = requireRecord(source.compact, 'Compact model source');
-    const graphs = requireRecord(compact.graphs, 'Compact source graph identities');
-    if (typeof compact.inputIdentity !== 'string' || !/^[a-f0-9]{64}$/.test(compact.inputIdentity) ||
-        compact.privateEvaluation !== (MANIFEST_SCHEMA === 'babel-private-compact-bundle-v1') ||
-        compact.privateEvaluation === true && !PRIVATE_BUNDLE_EVALUATION ||
-        Object.keys(graphs).length !== Object.keys(INFERENCE_RELEASE.graphs).length ||
-        Object.entries(INFERENCE_RELEASE.graphs).some(([path, sha]) => graphs[path] !== sha)) {
-      throw new Error('Compact model provenance does not match this trusted release.');
-    }
-    return { asrCheckpointSha256: ASR_CHECKPOINT_SHA256, cDenoiseCheckpointSha256: C_DENOISE_CHECKPOINT_SHA256,
-      compact: { inputIdentity: compact.inputIdentity, privateEvaluation: compact.privateEvaluation as boolean, graphs: graphs as Record<string, string> } };
-  }
-  const baseModelFiles = requireRecord(source.baseModelFiles, 'Local model baseModelFiles');
-  if (Object.keys(baseModelFiles).length === 0 ||
-      Object.values(baseModelFiles).some((sha) => typeof sha !== 'string' || !/^[a-f0-9]{64}$/.test(sha))) {
-    throw new Error('Local C-denoise bundle must identify its base model files by SHA-256');
-  }
-  const ensemble = requireRecord(source.ensemble, 'Local ensemble source checkpoints');
-  if (Object.entries(INFERENCE_RELEASE.ensemble).some(([key, sha]) => ensemble[key] !== sha)) {
-    throw new Error('Local ensemble bundle uses unsupported decision/event checkpoints');
-  }
-  return { asrCheckpointSha256: ASR_CHECKPOINT_SHA256, cDenoiseCheckpointSha256: C_DENOISE_CHECKPOINT_SHA256,
-    baseModelFiles: baseModelFiles as Record<string, string>, ensemble: { ...INFERENCE_RELEASE.ensemble } };
+  return { e2e: { ...INFERENCE_RELEASE.e2e } };
 }
 
-function validateManifestFiles(manifest: Record<string, unknown>, payloadBytes: unknown, compact: boolean): ManifestFile[] {
+function validateManifestFiles(manifest: Record<string, unknown>): ManifestFile[] {
   if (!Number.isSafeInteger(manifest.totalBytes) || (manifest.totalBytes as number) <= 0 ||
-      (manifest.totalBytes as number) > MANIFEST_TARGET_BYTES || !Number.isSafeInteger(payloadBytes) || (payloadBytes as number) <= 0) {
+      (manifest.totalBytes as number) > MANIFEST_TARGET_BYTES) {
     throw new Error('Local model manifest has an invalid or over-budget byte total.');
   }
   if (!Array.isArray(manifest.files) || manifest.files.length === 0) throw new Error('Local model manifest files must be a non-empty array');
-  const paths = new Set<string>(), files: ManifestFile[] = [];
+  const paths = new Set<string>(), files: ManifestFile[] = [], pinned = pinnedFiles();
   let declaredTotal = 0;
   for (const rawFile of manifest.files) {
     const file = requireRecord(rawFile, 'Local model manifest file');
     assertSafeRelativePath(file.path);
     if (paths.has(file.path)) throw new Error(`Duplicate local model file path: ${file.path}`);
+    if (!Object.hasOwn(pinned, file.path)) throw new Error(`Unsupported local model file: ${file.path}`);
     if (!Number.isSafeInteger(file.bytes) || (file.bytes as number) <= 0) throw new Error(`Invalid byte size for local model file: ${file.path}`);
-    if (typeof file.sha256 !== 'string' || !/^[a-fA-F0-9]{64}$/.test(file.sha256)) throw new Error(`Invalid SHA-256 for local model file: ${file.path}`);
-    if (compact ? !Object.hasOwn(PINNED_FILES, file.path) : file.path === 'punctuation/model.fp16.onnx' ||
-        (!Object.hasOwn(REQUIRED_FILES, file.path) && !/^((asr|punctuation|ensemble)\/)[^/]+\.onnx\.data(?:\.\d+)?$/.test(file.path))) {
-      throw new Error(`Unsupported local model file: ${file.path}`);
+    if (file.sha256 !== pinned[file.path]) {
+      throw new Error(`Local e2e-tag model file ${file.path} does not match this extension release. Download the matching model in Gold Options.`);
     }
     paths.add(file.path);
     declaredTotal += file.bytes as number;
     if (!Number.isSafeInteger(declaredTotal)) throw new Error('Local model manifest byte total is not a safe integer');
-    files.push({ path: file.path, bytes: file.bytes as number, sha256: file.sha256.toLowerCase() });
+    files.push({ path: file.path, bytes: file.bytes as number, sha256: file.sha256 });
   }
-  if (declaredTotal !== payloadBytes) throw new Error('Local model manifest totalBytes does not equal its file byte total');
-  const required = compact ? Object.keys(PINNED_FILES) : Object.keys(REQUIRED_FILES);
-  for (const path of required) if (!paths.has(path)) throw new Error(`Local model manifest is missing required file: ${path}`);
-  assertReleasedGraphs(files);
-  assertReleasedResources(files);
+  for (const path of Object.keys(pinned)) if (!paths.has(path)) throw new Error(`Local model manifest is missing required file: ${path}`);
+  if (declaredTotal !== manifest.totalBytes) throw new Error('Local model manifest totalBytes does not equal its file byte total');
   return files;
-}
-
-function validateCompactManifest(manifest: Record<string, unknown>, receivedBytes: number | undefined): ModelManifest {
-  const privateEvaluation = MANIFEST_SCHEMA === 'babel-private-compact-bundle-v1';
-  if (manifest.schema !== MANIFEST_SCHEMA || manifest.bundleId !== INFERENCE_RELEASE.id ||
-      manifest.targetBytes !== MANIFEST_TARGET_BYTES || MANIFEST_TARGET_BYTES !== 1_000_000_000 ||
-      manifest.private !== privateEvaluation || privateEvaluation && !PRIVATE_BUNDLE_EVALUATION ||
-      manifest.pass !== !privateEvaluation || manifest.installable !== !privateEvaluation ||
-      manifest.publicReleaseAdmission !== !privateEvaluation) {
-    throw new Error('This compact bundle is not admitted by the executing release.');
-  }
-  if (!Number.isSafeInteger(receivedBytes) || receivedBytes! < 1 || manifest.manifestBytes !== receivedBytes ||
-      !Number.isSafeInteger(manifest.payloadBytes) || (manifest.payloadBytes as number) + receivedBytes! !== manifest.totalBytes ||
-      typeof manifest.inputIdentity !== 'string' || !/^[a-f0-9]{64}$/.test(manifest.inputIdentity)) {
-    throw new Error('Compact whole-folder accounting or input identity is invalid.');
-  }
-  // Container schemas remain stable; compact architecture v1 is not a live
-  // compatibility target. Pinning raw bytes alone must not revive its old gates.
-  const architecture = requireRecord(manifest.architecture, 'Compact shared-prefix architecture');
-  const physicalRoles = ['asr', 'context', 'decision', 'denoise', 'event', 'eventSource', 'source'];
-  if (architecture.modelConfigSchema !== 'babel-local-stitch-n24-v2' ||
-      architecture.sessionPolicy !== 'phase-isolated' || architecture.gpuBudgetBytes !== 2_147_483_648 ||
-      architecture.eventSource !== 'original-clip-context0-prefix12' ||
-      !Array.isArray(architecture.physicalGraphRoles) ||
-      JSON.stringify([...architecture.physicalGraphRoles].sort()) !== JSON.stringify(physicalRoles)) {
-    throw new Error('Compact bundle requires the seven-graph shared-prefix phase-isolated architecture.');
-  }
-  const gates = requireRecord(manifest.gates, 'Compact release gates');
-  const size = requireRecord(gates.wholeFolderBytes, 'Compact whole-folder gate');
-  const quality = requireRecord(gates.reviewedGtQualityRetention, 'Compact quality gate');
-  const hardware = requireRecord(gates.freshTrainedWholeHardware, 'Compact hardware gate');
-  if (size.pass !== true || quality.minimum !== 0.98) throw new Error('Compact size/quality contract differs from this release.');
-  if (privateEvaluation) {
-    if (quality.pass !== false || !['prototype-quality-unapproved', 'trained-quality-unapproved'].includes(String(manifest.qualityStatus))) throw new Error('Private evaluation must not claim quality approval.');
-  } else if (quality.pass !== true || quality.measured !== true || hardware.pass !== true ||
-      quality.metricContractSha256 !== 'fe5474012790adce6a6dc213909748adb7ba1aa044ee4c1ec5ae6af9c99ab68c' ||
-      quality.referenceIdentity !== '2410141e194b838c764a1fa1d64044a79949b1776e893acafd4e29635c27913f' ||
-      quality.measuredChecks !== 31 || quality.measuredLanes !== 196 ||
-      typeof quality.reportSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(quality.reportSha256) ||
-      hardware.physicalGraphCount !== 7 || hardware.prefixGpuNodes !== 827 || hardware.eventGpuNodes !== 390 ||
-      hardware.sessionPolicy !== 'phase-isolated' || hardware.gpuBudgetBytes !== 2_147_483_648 ||
-      hardware.prefixNumericContract !== 'original-asr-gpu-equivalence-v1' || hardware.prefixCpuWebGpuGuardPassed !== false ||
-      ['reportSha256', 'phaseWorkingSetSha256', 'offscreenSha256', 'normalizationSha256', 'prefixEquivalenceSha256'].some(
-        key => typeof hardware[key] !== 'string' || !/^[a-f0-9]{64}$/.test(hardware[key] as string))) {
-    throw new Error('Compact release requires complete reviewed quality and fresh hardware approval.');
-  }
-  const files = validateManifestFiles(manifest, manifest.payloadBytes, true);
-  if (files.find(file => file.path === 'asr/v3_ctc.onnx')?.sha256 !== '9b961f294a2018453e5c60b4550c70a3ca7ba02a800d2ada195865e05b82a82a' ||
-      !files.some(file => file.sha256 === '97c98541ba6a558acd3ce9f8b343aeef266a4b67ca772288a5b5d264ba2737b9')) {
-    throw new Error('Compact speech/core weights differ from the accepted unchanged models.');
-  }
-  const source = validateSource({ asrCheckpointSha256: ASR_CHECKPOINT_SHA256, cDenoiseCheckpointSha256: C_DENOISE_CHECKPOINT_SHA256,
-    compact: { inputIdentity: manifest.inputIdentity, privateEvaluation, graphs: { ...INFERENCE_RELEASE.graphs } } });
-  return { releaseId: INFERENCE_RELEASE.id, files, totalBytes: manifest.totalBytes as number, manifestBytes: receivedBytes, source };
 }
 
 async function readManifestResponse(response: Response): Promise<{ manifest: ModelManifest; bytes: ArrayBuffer }> {
   const bytes = await response.arrayBuffer();
-  if (isCompactRelease()) {
-    const expected = 'manifestSha256' in INFERENCE_RELEASE ? INFERENCE_RELEASE.manifestSha256 : undefined;
-    if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected) || await sha256Hex(bytes) !== expected) throw new Error('Compact manifest does not match the trusted release digest.');
-  }
-  return { manifest: validateManifest(JSON.parse(new TextDecoder().decode(bytes)), bytes.byteLength), bytes };
+  return { manifest: validateManifest(JSON.parse(new TextDecoder().decode(bytes))), bytes };
 }
 
-function validateManifest(value: unknown, receivedBytes?: number): ModelManifest {
+function validateManifest(value: unknown): ModelManifest {
   const manifest = requireRecord(value, 'Local model manifest');
-  if (isCompactRelease()) return validateCompactManifest(manifest, receivedBytes);
   if (manifest.releaseId !== INFERENCE_RELEASE.id) {
-    throw new Error('This model bundle is outdated. Download the current C-denoise release.');
+    throw new Error('This model bundle is outdated. Download the current e2e-tag model release.');
   }
   if (manifest.schema !== MANIFEST_SCHEMA) {
     throw new Error(`Local model manifest schema must be ${MANIFEST_SCHEMA}`);
@@ -313,70 +188,20 @@ function validateManifest(value: unknown, receivedBytes?: number): ModelManifest
   if (manifest.targetBytes !== MANIFEST_TARGET_BYTES) {
     throw new Error(`Local model manifest targetBytes must be ${MANIFEST_TARGET_BYTES}`);
   }
-  if (manifest.pass !== true) {
-    throw new Error('Local model manifest has not passed bundle validation');
-  }
   const source = validateSource(manifest.source);
-  const validation = requireRecord(manifest.validation, 'Local model validation');
-  const numeric = requireRecord(validation.numericExport, 'Local model numeric export validation');
-  if (numeric.pass !== true || typeof numeric.reportSha256 !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(numeric.reportSha256) ||
-      !Array.isArray(numeric.cases) || numeric.cases.length === 0 ||
-      !Array.isArray(numeric.asr) || numeric.asr.length === 0 ||
-      Object.keys(requireRecord(numeric.limits, 'Numeric export limits')).length === 0) {
-    throw new Error('Local C-denoise bundle requires successful numeric export parity evidence');
-  }
-  for (const result of [...numeric.cases, ...numeric.asr]) {
-    const row = requireRecord(result, 'Numeric export case');
-    const comparisons = requireRecord(row.comparisons, 'Numeric export comparisons');
-    if (row.pass !== true || typeof row.id !== 'string' || !row.id ||
-        Object.keys(comparisons).length === 0) {
-      throw new Error('Local C-denoise numeric export contains a failed or empty case');
-    }
-    for (const comparison of Object.values(comparisons)) {
-      const metric = requireRecord(comparison, 'Numeric export metric');
-      if (metric.pass !== true || metric.finite !== true ||
-          typeof metric.maxAbs !== 'number' || !Number.isFinite(metric.maxAbs) || metric.maxAbs < 0 ||
-          typeof metric.rmse !== 'number' || !Number.isFinite(metric.rmse) || metric.rmse < 0) {
-        throw new Error('Local C-denoise numeric export contains failed or non-finite parity metrics');
-      }
-    }
-  }
-  const ensembleValidation = requireRecord(validation.localEnsemble, 'Local ensemble validation');
-  if (ensembleValidation.pass !== true ||
-      ensembleValidation.schema !== 'babel-local-ensemble-browser-fp32-validation-v1' ||
-      ensembleValidation.numericalContract !== INFERENCE_RELEASE.numerics.contract) {
-    throw new Error('Local ensemble bundle lacks accepted browser-FP32 numerical validation');
-  }
-  const expectedLanes = INFERENCE_RELEASE.numerics.legacyComparison.totalLanes;
-  for (const name of ['textParity', 'browserParity', 'freshAudio']) {
-    const proof = requireRecord(ensembleValidation[name], `Local ensemble ${name}`);
-    if (proof.pass !== true || proof.exactRows !== true ||
-        typeof proof.reportSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(proof.reportSha256) ||
-        !Number.isSafeInteger(proof.cases) ||
-        (proof.cases as number) < (name === 'freshAudio' ? 1 : expectedLanes)) {
-      throw new Error(`Local ensemble ${name} lacks complete, source-bound row validation`);
-    }
-    if (name === 'browserParity' && proof.referenceRuntime !== INFERENCE_RELEASE.numerics.contract) {
-      throw new Error('Local ensemble browser parity uses a different numerical reference');
-    }
-  }
-  const legacy = requireRecord(ensembleValidation.legacyCudaComparison, 'Local ensemble legacy CUDA comparison');
-  if (legacy.exactRows !== false || legacy.referenceOnly !== true ||
-      legacy.reportSha256 !== INFERENCE_RELEASE.numerics.legacyReportSha256 ||
-      legacy.totalLanes !== expectedLanes ||
-      legacy.exactLanes !== INFERENCE_RELEASE.numerics.legacyComparison.exactLanes ||
-      legacy.punctuationDifferences !== INFERENCE_RELEASE.numerics.legacyComparison.punctuationDifferences) {
-    throw new Error('Local ensemble must preserve the approved legacy CUDA diagnostic without claiming exact parity');
-  }
-  const events = requireRecord(ensembleValidation.eventParity, 'Local ensemble event validation');
-  if (events.pass !== true || events.exactTags !== true ||
-      events.tasks !== expectedLanes / 2 || events.lanes !== expectedLanes ||
-      typeof events.reportSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(events.reportSha256)) {
-    throw new Error('Local ensemble lacks complete original-audio event validation');
-  }
-  const files = validateManifestFiles(manifest, manifest.totalBytes, false);
+  const files = validateManifestFiles(manifest);
   return { releaseId: INFERENCE_RELEASE.id, files, totalBytes: manifest.totalBytes as number, source };
+}
+
+// The sidecar's own sha is pinned; this binds its declared graph to the downloaded graph bytes.
+async function assertSidecarIdentity(cache: Cache, baseUrl: string, files: readonly ManifestFile[]): Promise<void> {
+  const graph = files.find(file => file.path === GRAPH_PATH), sidecarFile = files.find(file => file.path === SIDECAR_PATH);
+  const response = sidecarFile && await openCachedModelFile(cache, fileUrl(baseUrl, SIDECAR_PATH), sidecarFile);
+  let sidecar: Record<string, unknown> | null = null;
+  try { sidecar = response ? requireRecord(JSON.parse(await response.text()), 'Local e2e-tag sidecar') : null; } catch { sidecar = null; }
+  if (!graph || !sidecar || sidecar.schema !== SIDECAR_SCHEMA || sidecar.graphSha256 !== graph.sha256 || sidecar.graphBytes !== graph.bytes) {
+    throw new Error('Local e2e-tag sidecar identity does not match the downloaded graph; no bundle was activated');
+  }
 }
 
 function isActiveBundlePointer(value: unknown): value is ActiveBundlePointer {
@@ -418,10 +243,8 @@ function isActiveBundlePointer(value: unknown): value is ActiveBundlePointer {
       paths.add(file.path);
       total += file.bytes;
     }
-    const manifestBytes = pointer.manifestBytes ?? 0;
-    if (!Number.isSafeInteger(manifestBytes) || manifestBytes < 0 || (isCompactRelease() ? manifestBytes === 0 : manifestBytes !== 0)) return false;
-    const required = isCompactRelease() ? Object.keys(PINNED_FILES) : Object.keys(REQUIRED_FILES);
-    return total + manifestBytes === pointer.totalBytes && required.every(path => paths.has(path));
+    const required = Object.keys(pinnedFiles());
+    return total === pointer.totalBytes && paths.size === required.length && required.every(path => paths.has(path));
   } catch {
     return false;
   }
@@ -472,7 +295,6 @@ async function cacheIsComplete(pointer: ActiveBundlePointer): Promise<boolean> {
   try {
     const { manifest } = await readManifestResponse(manifestResponse);
     if (manifest.totalBytes !== pointer.totalBytes ||
-        manifest.manifestBytes !== pointer.manifestBytes ||
         bundleMetadataJson(manifest.source) !== bundleMetadataJson(pointer.source) ||
         bundleMetadataJson(manifest.files) !== bundleMetadataJson(pointer.files)) return false;
   } catch {
@@ -578,7 +400,7 @@ export async function getCachedBundleDescriptor(baseUrl: string): Promise<Cached
   if (!bundle) return null;
   const { pointer, generation, tested } = bundle;
   return { identity: generation.identity, releaseId: pointer.releaseId, baseUrl: pointer.baseUrl, files: generation.files,
-    source: pointer.source, totalBytes: pointer.totalBytes, manifestBytes: pointer.manifestBytes, tested };
+    source: pointer.source, totalBytes: pointer.totalBytes, tested };
 }
 
 function makeOperationId(): string {
@@ -715,7 +537,7 @@ async function readBundleState(normalizedBaseUrl: string): Promise<{ status: Loc
   if (storedPointer && typeof storedPointer === 'object' &&
       'version' in storedPointer && storedPointer.version !== POINTER_VERSION) {
     return { status: { state: 'error', completedBytes: 0, totalBytes: 0,
-      error: 'The cached legacy model bundle is not C-denoise v3. Click Download to install the verified new bundle; old files remain until installation succeeds or you remove them.' } };
+      error: 'The cached model bundle is the old local ensemble. Click Download to install the new e2e-tag model; old files remain until installation succeeds or you remove them.' } };
   }
 
   return { status: { state: 'not-installed', completedBytes: 0, totalBytes: 0 } };
@@ -739,7 +561,7 @@ export async function getLocalModelStatus(baseUrl: string): Promise<LocalModelSt
 export async function markLocalModelWebGpuTested(baseUrl: string, expectedIdentity: string): Promise<void> {
   const bundle = await resolveReadyBundle(normalizeBaseUrl(baseUrl));
   if (!bundle || bundle.generation.identity !== expectedIdentity) {
-    throw new Error('The verified C-denoise bundle changed during its test. Test the current bundle again.');
+    throw new Error('The verified e2e-tag model bundle changed during its test. Test the current bundle again.');
   }
   const { pointer } = bundle;
   const testedPointer = { ...pointer, webgpuTestedAt: Date.now() };
@@ -774,7 +596,7 @@ export async function setupLocalModels(
     if (!manifestResponse.ok) throw new Error(`Failed to download local model manifest: HTTP ${manifestResponse.status}`);
     const { manifest, bytes: manifestBytes } = await readManifestResponse(manifestResponse);
     totalBytes = manifest.totalBytes;
-    completedBytes = manifest.manifestBytes ?? 0;
+    completedBytes = 0;
     // An explicit install always rescans the active bundle; it never trusts this realm's memo.
     validatedGenerations.clear();
     const active = await readPointer();
@@ -843,8 +665,10 @@ export async function setupLocalModels(
     throwIfInstallStopped(signal);
     if (completedBytes !== totalBytes) throw new Error('Downloaded local model byte total does not match the manifest');
     const pointer: ActiveBundlePointer = { version: POINTER_VERSION, releaseId: INFERENCE_RELEASE.id, cacheName,
-      baseUrl: normalizedBaseUrl, totalBytes, manifestBytes: manifest.manifestBytes, files: manifest.files, source: manifest.source };
+      baseUrl: normalizedBaseUrl, totalBytes, files: manifest.files, source: manifest.source };
     if (!(await cacheIsComplete(pointer))) throw new Error('Verified model cache is incomplete; no partial bundle was activated');
+    currentPath = SIDECAR_PATH;
+    await assertSidecarIdentity(stageCache, normalizedBaseUrl, manifest.files);
     await stageCache.put(fileUrl(normalizedBaseUrl, '__bundle-pointer.json'),
       new Response(JSON.stringify(pointer), { headers: { 'content-type': 'application/json' } }));
     await storage.set({ [POINTER_STORAGE_KEY]: pointer });

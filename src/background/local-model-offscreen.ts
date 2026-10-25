@@ -1,4 +1,4 @@
-import { IS_DEV_C_DENOISE, isBrowserLocalMode, SETTINGS_STORAGE_KEY, loadSettings } from '../core/settings';
+import { IS_DEV_LOCAL_MODEL, isBrowserLocalMode, SETTINGS_STORAGE_KEY, loadSettings } from '../core/settings';
 import { isVolunteerMessage, type VolunteerMessage, type VolunteerStatus } from '../core/volunteer-protocol';
 import {
   createLocalModelFailure,
@@ -193,10 +193,10 @@ export function createVolunteerLifecycle(dependencies: VolunteerLifecycleDepende
     const work = tail.then(async () => {
       try {
         const settings = await dependencies.loadSettings();
-        enabled = !IS_DEV_C_DENOISE && isBrowserLocalMode(settings) && settings.volunteerInferenceEnabled;
+        enabled = !IS_DEV_LOCAL_MODEL && isBrowserLocalMode(settings) && settings.volunteerInferenceEnabled;
         if (!enabled) {
-          state = { state: 'disabled', detail: IS_DEV_C_DENOISE
-            ? 'Own-task C-denoise WebGPU trial; the shared coordinator is not enabled.'
+          state = { state: 'disabled', detail: IS_DEV_LOCAL_MODEL
+            ? 'Own-task e2e-tag WebGPU trial; the shared coordinator is not enabled.'
             : settings.mode === 'simple'
               ? 'Simple mode uses MAI cloud transcription; local volunteering is off.'
             : isBrowserLocalMode(settings) && !settings.volunteerInferenceEnabled

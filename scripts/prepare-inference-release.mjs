@@ -24,15 +24,24 @@ try { if ((await readdir(output)).length) throw new Error('Release destination m
 catch (error) { if (error.code !== 'ENOENT') throw error; }
 if (output === bundle || output.startsWith(`${bundle}${path.sep}`)) throw new Error('Release output must be separate from source model files.');
 const manifest = JSON.parse(await readFile(path.join(bundle, 'manifest.json'), 'utf8'));
-if (manifest.schema !== release.bundleSchema || !manifest.pass || !manifest.validation?.actualWebGPU?.pass) throw new Error('Only a numerically and hardware-validated v3 bundle can be prepared.');
+const pinned = { ...release.graphs, ...release.resources };
+const sourceKeys = ['checkpointConfigSha256', 'checkpointSha256', 'graphSha256', 'sidecarSha256'];
+if (manifest.schema !== release.bundleSchema || manifest.releaseId !== release.id || manifest.targetBytes !== release.bundleTargetBytes ||
+    !Array.isArray(manifest.files) || manifest.files.length !== Object.keys(pinned).length ||
+    !Number.isSafeInteger(manifest.totalBytes) || manifest.totalBytes <= 0 || manifest.totalBytes > manifest.targetBytes ||
+    manifest.files.reduce((sum, file) => sum + file.bytes, 0) !== manifest.totalBytes ||
+    manifest.files.some(file => !Object.hasOwn(pinned, file.path) || file.sha256 !== pinned[file.path] || !Number.isSafeInteger(file.bytes) || file.bytes <= 0) ||
+    new Set(manifest.files.map(file => file.path)).size !== manifest.files.length ||
+    !manifest.source?.e2e || Object.keys(manifest.source).length !== 1 ||
+    JSON.stringify(Object.keys(manifest.source.e2e).sort()) !== JSON.stringify(sourceKeys) ||
+    sourceKeys.some(key => manifest.source.e2e[key] !== release.e2e[key])) {
+  throw new Error('Only the exact pinned e2e-tag bundle closure can be prepared.');
+}
 const backendEvidence = JSON.parse(await readFile(argumentsMap.get('--evidence'), 'utf8'));
 if (!backendEvidence.pass || !backendEvidence.labelsSurviveRestart || backendEvidence.health?.release !== release.id || backendEvidence.health?.provider !== 'webgpu') throw new Error('A successful actual backend/restart report is required.');
 if (!backendEvidence.health?.ok || backendEvidence.health?.enhancement?.provider !== 'webgpu') throw new Error('A successful ZipEnhancer WebGPU backend preflight is required.');
 const coordinatorEvidence = JSON.parse(await readFile(argumentsMap.get('--coordinator-evidence'), 'utf8'));
 if (!coordinatorEvidence.pass || coordinatorEvidence.release !== release.id || coordinatorEvidence.oldClientStatus !== 426 || !coordinatorEvidence.trustedFallback || !coordinatorEvidence.labelsSurviveCoordinatorRestart) throw new Error('A successful coordinator release-gate and restart report is required.');
-for (const [name, expected] of Object.entries(release.graphs)) {
-  if (manifest.files.find(file => file.path === name)?.sha256 !== expected) throw new Error(`Wrong released graph: ${name}`);
-}
 async function hash(filename) {
   const digest = createHash('sha256');
   for await (const bytes of createReadStream(filename)) digest.update(bytes);
@@ -44,7 +53,7 @@ for (const file of manifest.files) {
   if (!source.startsWith(`${bundle}${path.sep}`) || (await stat(source)).size !== file.bytes || await hash(source) !== file.sha256) throw new Error(`Bundle integrity failed: ${file.path}`);
 }
 const environment = { ...process.env };
-delete environment.BABEL_DEV_C_DENOISE_MODEL_URL;
+delete environment.BABEL_DEV_LOCAL_MODEL_URL;
 function run(script, args = []) { execFileSync(process.execPath, [path.join(root, script), ...args], { cwd: root, env: environment, stdio: 'inherit' }); }
 run('esbuild.config.mjs');
 run('scripts/pack.mjs', ['--no-build']);
@@ -60,25 +69,13 @@ for (const file of manifest.files) {
   await mkdir(path.dirname(destination), { recursive: true });
   await copyFile(path.join(bundle, file.path), destination);
 }
-// Private corpus sequences stay in local validation artifacts, not public model metadata.
-function publicCase(row) {
-  return { id: row.id, pass: row.pass, comparisons: row.comparisons,
-    ...(row.ctcTokenAgreement === undefined ? {} : { ctcTokenAgreement: row.ctcTokenAgreement }),
-    ...(row.encodedLengthsEqual === undefined ? {} : { encodedLengthsEqual: row.encodedLengthsEqual }) };
-}
-manifest.releaseId = release.id;
-manifest.validation.numericExport.cases = manifest.validation.numericExport.cases.map(publicCase);
-manifest.validation.numericExport.asr = manifest.validation.numericExport.asr.map(publicCase);
-for (const key of ['asrCases', 'punctuationCases']) {
-  if (Array.isArray(manifest.validation.actualWebGPU[key])) manifest.validation.actualWebGPU[key] = manifest.validation.actualWebGPU[key].map(publicCase);
-}
-await writeFile(path.join(models, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+await copyFile(path.join(bundle, 'manifest.json'), path.join(models, 'manifest.json'));
 for (const name of ['sample-russian-15s.wav', 'sample-russian-15s-license.txt']) await copyFile(path.join(sample, name), path.join(models, name));
 await copyFile(path.join(root, 'model-release.json'), path.join(output, 'release.json'));
 await copyFile(path.join(root, '.artifacts', `babel-gold-drafting-extension-${version}.zip`), path.join(output, `babel-gold-drafting-extension-${version}.zip`));
 const backend = path.join(output, 'backend');
 await cp(path.join(root, '.artifacts/inference-backend'), backend, { recursive: true });
-await writeFile(path.join(backend, 'package.json'), JSON.stringify({ name: 'babel-c-denoise-trusted-backend', version, private: true, type: 'module', dependencies: { playwright: '1.63.0' } }, null, 2));
+await writeFile(path.join(backend, 'package.json'), JSON.stringify({ name: 'babel-e2e-tag-trusted-backend', version, private: true, type: 'module', dependencies: { playwright: '1.63.0' } }, null, 2));
 const npmCli = process.env.npm_execpath;
 if (!npmCli) throw new Error('Run this preparation command through npm so the backend dependency lock can be generated.');
 execFileSync(process.execPath, [npmCli, 'install', '--package-lock-only', '--ignore-scripts'], { cwd: backend, env: environment, stdio: 'inherit' });

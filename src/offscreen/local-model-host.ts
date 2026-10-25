@@ -1,7 +1,7 @@
 import { enhanceAudioTracks, type AudioEnhancementRunOptions } from '../core/audio-enhancement-runtime';
 import type { PreparedL0Track } from '../core/l0-client';
 import type { L0TimingRequestCallbacks } from '../core/l0-timing-client';
-import { IS_DEV_C_DENOISE, isBrowserLocalMode } from '../core/settings';
+import { IS_DEV_LOCAL_MODEL, isBrowserLocalMode } from '../core/settings';
 import { buildCanonicalTaskIdentity } from '../core/transcript';
 import {
   generateLocalL0DraftFromTiming,
@@ -263,10 +263,6 @@ export function createLocalModelHost(
         `Audio transfer ${track.audioTransferId} is missing or incomplete for track ${track.trackId}.`
       );
     }
-    const original = track.originalAudioTransferId ? transfers.get(track.originalAudioTransferId) : undefined;
-    if (track.originalAudioTransferId && (!original || original.state !== 'complete')) {
-      throw new InvalidAudioTransferError(`Original audio transfer ${track.originalAudioTransferId} is missing or incomplete for track ${track.trackId}.`);
-    }
     return {
       trackId: track.trackId,
       ...(track.speakerKey === undefined ? {} : { speakerKey: track.speakerKey }),
@@ -274,7 +270,7 @@ export function createLocalModelHost(
       source: track.source,
       blob: transfer.blob,
       mimeType: track.mimeType,
-      ...(original?.state === 'complete' ? { originalBlob: original.blob, originalSource: track.originalSource } : {})
+      ...(track.originalSource === undefined ? {} : { originalBlob: transfer.blob, originalSource: track.originalSource })
     };
   }
 
@@ -446,11 +442,9 @@ export function createLocalModelHost(
       return createLocalModelFailure(request, code, error);
     } finally {
       if (request.operation === 'timing' || request.operation === 'enhanceAudio') {
-        consumeTransfers(request.audioTracks.flatMap(track =>
-          track.originalAudioTransferId ? [track.audioTransferId, track.originalAudioTransferId] : [track.audioTransferId]));
+        consumeTransfers(request.audioTracks.map(track => track.audioTransferId));
       }
-      if (request.operation === 'segment') consumeTransfers(request.tracks.flatMap(({ audio }) =>
-        audio.originalAudioTransferId ? [audio.audioTransferId, audio.originalAudioTransferId] : [audio.audioTransferId]));
+      if (request.operation === 'segment') consumeTransfers(request.tracks.map(({ audio }) => audio.audioTransferId));
       if (request.operation === 'sampleTest') consumeTransfers([request.audioTrack.audioTransferId]);
     }
   }
@@ -522,7 +516,7 @@ if (runtimeMessages && typeof runtimeMessages.addListener === 'function') {
   const volunteer = createVolunteer({ ...defaultVolunteerDependencies, runExclusive: host.runExclusive });
   // A recovered document must resume polling even if the service worker did not restart.
   void loadVolunteerSettings().then((settings) => {
-    if (!IS_DEV_C_DENOISE && isBrowserLocalMode(settings) && settings.volunteerInferenceEnabled) volunteer.start();
+    if (!IS_DEV_LOCAL_MODEL && isBrowserLocalMode(settings) && settings.volunteerInferenceEnabled) volunteer.start();
   }).catch(() => {
     // The background lifecycle reports setup failures to Options.
   });

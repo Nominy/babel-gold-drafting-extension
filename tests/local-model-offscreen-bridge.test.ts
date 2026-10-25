@@ -553,7 +553,7 @@ test('Local cache lookup validates the model and returns only a compact timing r
     (error: unknown) => error instanceof LocalModelBridgeError && error.code === 'timing-unavailable');
 });
 
-test('content refuses a full ensemble snapshot in place of the compact Local receipt', async () => {
+test('content refuses a full e2e timing record in place of the compact Local receipt', async () => {
   const client = createLocalModelClient(async request => request.operation === 'lookup'
     ? { type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
       requestId: request.requestId, operation: 'lookup', ok: true, result: timingResult }

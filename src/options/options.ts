@@ -2,7 +2,7 @@ import { ensureUiStyles, confirmDialog } from '@nominy/babel-extension-frontend'
 import {
   LOCAL_MODEL_BASE_URL,
   LOCAL_MODEL_SAMPLE_URL,
-  IS_DEV_C_DENOISE,
+  IS_DEV_LOCAL_MODEL,
   isBrowserLocalMode,
   loadSettings,
   normalizeL0CustomBaseUrl,
@@ -29,11 +29,16 @@ export function assertLocalModelTestEvidence(
   descriptor: CachedBundleDescriptor
 ): void {
   const releasedPaths = Object.keys(INFERENCE_RELEASE.graphs);
+  const source = descriptor.source.e2e, release = INFERENCE_RELEASE.e2e;
   if (!execution || execution.provider !== 'webgpu' || execution.shaderF16 !== true ||
-      execution.denoiseSteps !== 4 || execution.observedNeuralCpuFallback !== false ||
+      execution.observedNeuralCpuFallback !== false ||
       execution.bundleIdentity !== descriptor.identity ||
-      execution.asrCheckpointSha256 !== descriptor.source.asrCheckpointSha256 ||
-      execution.cDenoiseCheckpointSha256 !== descriptor.source.cDenoiseCheckpointSha256 ||
+      typeof execution.runtimeBuildSha256 !== 'string' || !execution.runtimeBuildSha256 ||
+      !execution.model || execution.model.architecture !== 'babel-e2e-tag-webgpu-v1' ||
+      execution.model.releaseId !== INFERENCE_RELEASE.id || descriptor.releaseId !== INFERENCE_RELEASE.id ||
+      execution.model.checkpointSha256 !== source.checkpointSha256 || source.checkpointSha256 !== release.checkpointSha256 ||
+      execution.model.graphSha256 !== source.graphSha256 || source.graphSha256 !== release.graphSha256 ||
+      execution.model.sidecarSha256 !== source.sidecarSha256 || source.sidecarSha256 !== release.sidecarSha256 ||
       !execution.adapter || execution.adapter.isFallbackAdapter !== false ||
       execution.adapter.shaderF16 !== true ||
       execution.placementAudit?.method !== 'sha256-bound-source-nodes-and-webgpu-dispatch-profile' ||
@@ -41,6 +46,7 @@ export function assertLocalModelTestEvidence(
       execution.placementAudit.subsequentRuns !== 'not-profiled' ||
       execution.placementAudit.graphOptimizations !== 'disabled' ||
       execution.placementAudit.hostMetadataAllowed !== true ||
+      execution.placementAudit.cpuAttemptsPrevented !== false ||
       execution.placementAudit.graphs.length !== releasedPaths.length ||
       releasedPaths.some((path) => {
         const graph = execution.placementAudit.graphs.find((candidate) => candidate.path === path);
@@ -52,7 +58,7 @@ export function assertLocalModelTestEvidence(
           !Number.isSafeInteger(graph.gpuPrograms) || graph.gpuPrograms < graph.requiredGpuNodes ||
           !Number.isSafeInteger(graph.verifiedRuns) || graph.verifiedRuns < 1;
       })) {
-    throw new Error('The test did not prove complete local ensemble WebGPU execution with the current checkpoint bundle. No local activation or cloud fallback occurred.');
+    throw new Error('The test did not prove complete local e2e-tag model WebGPU execution with the current bundle. No local activation or cloud fallback occurred.');
   }
 }
 
@@ -150,7 +156,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     const hasAudioFile = Boolean(localModelTestAudioInput.files?.[0]);
     const localModelCanEnable = localModelStatus.state === 'ready' && localModelTestSucceeded;
     localModelsEnabledInput.disabled = !isAdvanced() || localModelOperationRunning || !localModelCanEnable;
-    volunteerInferenceEnabledInput.disabled = IS_DEV_C_DENOISE || localModelOperationRunning;
+    volunteerInferenceEnabledInput.disabled = IS_DEV_LOCAL_MODEL || localModelOperationRunning;
     localModelTestAudioInput.disabled = localModelOperationRunning || localModelStatus.state !== 'ready';
     localModelDownloadButton.disabled = localModelOperationRunning;
     localModelStopButton.hidden = !localModelDownloadController;
@@ -171,13 +177,11 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     if (localModelNotice) {
       localModelStatusElement.textContent = localModelNotice;
     } else if (localModelStatus.state === 'ready') {
-      const compact = localModelStatus.source && 'compact' in localModelStatus.source ? localModelStatus.source.compact : undefined;
+      const e2e = localModelStatus.source?.e2e;
       localModelStatusElement.textContent =
-        (compact?.privateEvaluation ? 'Private evaluation only — the quality gate has not passed. ' : '') +
-        `Local ASR + ${compact ? 'shared-trunk' : 'C-denoise + ensemble'} bundle — ${formatByteCount(localModelStatus.totalBytes)} verified and cached. ` +
-        (localModelStatus.tested ? 'WebGPU audio test passed for this bundle.' : 'Run the complete WebGPU audio test before use.') +
-        ` ASR ${localModelStatus.source?.asrCheckpointSha256 ?? 'unknown'}; ` +
-        `C-denoise ${localModelStatus.source?.cDenoiseCheckpointSha256 ?? 'unknown'}.`;
+        `Local e2e-tag model ${INFERENCE_RELEASE.id} — ${formatByteCount(localModelStatus.totalBytes)} verified and cached. ` +
+        (localModelStatus.tested ? 'WebGPU audio test passed for this bundle.' : 'Run the WebGPU audio test before use.') +
+        ` Checkpoint ${e2e?.checkpointSha256 ?? 'unknown'}; graph ${e2e?.graphSha256 ?? 'unknown'}.`;
     } else if (localModelStatus.state === 'downloading') {
       const currentPath = localModelStatus.currentPath ? ` (${localModelStatus.currentPath})` : '';
       localModelStatusElement.textContent =
@@ -190,7 +194,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
       localModelStatusElement.textContent =
         localModelStatus.error || 'Local model setup failed. Click Download models to retry.';
     } else {
-      localModelStatusElement.textContent = 'Not installed. Download the complete model bundle once, then pass its complete-ensemble WebGPU audio test. Subsequent drafting is fully local; no LLM or API key is required. Hardware WebGPU is required.';
+      localModelStatusElement.textContent = 'Not installed. Download the e2e-tag model once (about 470 MB), then pass its WebGPU audio test. Subsequent drafting is fully local; no LLM or API key is required. Hardware WebGPU is required.';
     }
   };
   const refreshLocalModelStatus = async (): Promise<void> => {
@@ -230,7 +234,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
   let persistedSettings = await loadSettings();
   const refreshVolunteerStatus = async (): Promise<void> => {
     if (!showsLocalModels()) return;
-    if (IS_DEV_C_DENOISE) {
+    if (IS_DEV_LOCAL_MODEL) {
       volunteerStatusElement.textContent = 'Own-task WebGPU trial; shared coordinator not enabled. Your stored volunteer preference is preserved, but no shared jobs run in this dev build.';
       volunteerStatusElement.setAttribute('role', 'status');
       return;
@@ -306,7 +310,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     renderLocalModelControls();
     if (!showsLocalModels()) return;
     await refreshVolunteerStatus();
-    if (IS_DEV_C_DENOISE || !showsLocalModels() || volunteerStatusRunning) return;
+    if (IS_DEV_LOCAL_MODEL || !showsLocalModels() || volunteerStatusRunning) return;
     const volunteerStatusTimer = setInterval(() => { void refreshVolunteerStatus(); }, 3_000);
     volunteerStatusRunning = true;
     stopVolunteerStatus = (): void => {
@@ -360,7 +364,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
         localModelStatus = readyStatus;
         localModelTestSucceeded = readyStatus.tested === true;
         localModelNotice = localModelTestSucceeded
-          ? 'Installation verified. The complete-ensemble WebGPU audio test has already passed for this bundle. Subsequent drafting is fully local; no LLM or API key is required.'
+          ? 'Installation verified. The e2e-tag model WebGPU audio test has already passed for this bundle. Subsequent drafting is fully local; no LLM or API key is required.'
           : 'Installation complete and verified; audio test not yet run. Run a short audio test of every released graph on hardware WebGPU before use. Subsequent drafting is fully local; no LLM or API key is required.';
         localModelNoticeIsError = false;
       })
@@ -429,10 +433,10 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     if (file.size === 0 || (!file.type.startsWith('audio/') && !file.name.toLowerCase().endsWith('.wav'))) {
       throw new Error('Choose a non-empty WAV or another supported audio file.');
     }
-    localModelNotice = 'Decoding this sample and testing local ASR + C-denoise and the approved ensemble on WebGPU…';
+    localModelNotice = 'Decoding this sample and testing the local e2e-tag model on WebGPU…';
     renderLocalModelControls();
     const descriptor = await getCachedBundleDescriptor(LOCAL_MODEL_BASE_URL);
-    if (!descriptor) throw new Error('Download and verify the complete local ensemble bundle before testing.');
+    if (!descriptor) throw new Error('Download and verify the local e2e-tag model bundle before testing.');
     const result = await dependencies.transcribeAudio(file, { maxDurationSeconds: MAX_TEST_AUDIO_SECONDS });
     assertLocalModelTestEvidence(result.execution, descriptor);
     const transcript = result.text.trim() || '[No speech recognized]';
@@ -514,7 +518,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
           audioInputEnabled: audioInputEnabledInput.checked,
           audioEnhancementBackend: audioEnhancementBackendSelect.value,
           localModelsEnabled: localModelsEnabledInput.checked,
-          volunteerInferenceEnabled: IS_DEV_C_DENOISE
+          volunteerInferenceEnabled: IS_DEV_LOCAL_MODEL
             ? persistedSettings.volunteerInferenceEnabled
             : volunteerInferenceEnabledInput.checked
         }
@@ -523,7 +527,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
           mode: modeSelect.value === 'local' ? 'local' : 'simple',
           audioEnhancementBackend: modeSelect.value === 'local' ? persistedSettings.audioEnhancementBackend : audioEnhancementBackendSelect.value,
           ...(modeSelect.value === 'local'
-            ? { volunteerInferenceEnabled: IS_DEV_C_DENOISE
+            ? { volunteerInferenceEnabled: IS_DEV_LOCAL_MODEL
                 ? persistedSettings.volunteerInferenceEnabled
                 : volunteerInferenceEnabledInput.checked }
             : { openRouterApiKey: openRouterApiKeyInput.value })

@@ -5,11 +5,11 @@ import type { ExtensionSettings } from './types';
 export const SETTINGS_STORAGE_KEY = 'babel_gold_drafting_settings';
 export const PUBLIC_L0_BASE_URL =
   'https://reviewgen.ovh/a3f73d6cf25fa138be653daaf2d7cd0702c0b2d69c40fb9eaee4e07d4b067dd5';
-declare const __BABEL_DEV_C_DENOISE_MODEL_URL__: string | undefined;
-const DEV_C_DENOISE_MODEL_URL =
-  typeof __BABEL_DEV_C_DENOISE_MODEL_URL__ === 'string' ? __BABEL_DEV_C_DENOISE_MODEL_URL__ : '';
-export const IS_DEV_C_DENOISE = Boolean(DEV_C_DENOISE_MODEL_URL);
-export const LOCAL_MODEL_BASE_URL = DEV_C_DENOISE_MODEL_URL || INFERENCE_RELEASE.modelBaseUrl;
+declare const __BABEL_DEV_LOCAL_MODEL_URL__: string | undefined;
+const DEV_LOCAL_MODEL_URL =
+  typeof __BABEL_DEV_LOCAL_MODEL_URL__ === 'string' ? __BABEL_DEV_LOCAL_MODEL_URL__ : '';
+export const IS_DEV_LOCAL_MODEL = Boolean(DEV_LOCAL_MODEL_URL);
+export const LOCAL_MODEL_BASE_URL = DEV_LOCAL_MODEL_URL || INFERENCE_RELEASE.modelBaseUrl;
 export const LOCAL_MODEL_SAMPLE_URL = `${LOCAL_MODEL_BASE_URL}/sample-russian-15s.wav`;
 
 
@@ -24,7 +24,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   aiBrokerProvider: 'auto',
   l0ReplacementPreviewEnabled: true,
   l0CustomBaseUrl: PUBLIC_L0_BASE_URL,
-  // Advanced-only preference. Local always finishes with the offline ensemble,
+  // Advanced-only preference. Local always finishes with the offline e2e-tag model,
   // including when an existing profile retains a key and this preference is false.
   l0DontRunLlm: false,
   audioInputEnabled: true,

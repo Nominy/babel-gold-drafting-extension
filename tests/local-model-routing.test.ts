@@ -271,8 +271,8 @@ test('saved Local settings with a key and LLM enabled migrate without provider c
   assert.equal(providerCalls, 1, 'Explicit Advanced still reaches the real Gold stream transport');
 });
 
-test('Local ensemble failure stops drafting without remote or MAI fallback', async () => {
-  const failure = new Error('Complete ensemble bundle is not ready');
+test('Local e2e-tag failure stops drafting without remote or MAI fallback', async () => {
+  const failure = new Error('Local e2e-tag bundle is not ready');
   let remoteCalls = 0;
   await assert.rejects(generateConfiguredL0Draft({
     ...DEFAULT_SETTINGS, mode: 'local', openRouterApiKey: 'saved-key',

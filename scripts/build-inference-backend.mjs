@@ -11,7 +11,7 @@ await mkdir(destination, { recursive: true });
 await prepareZipWebGpuArtifact(root);
 await build({ ...ortJsepBuildOptions, entryPoints: [path.join(root, 'src/backend/inference-page.ts')], outfile: path.join(destination, 'inference.js'),
   bundle: true, platform: 'browser', format: 'esm', target: 'chrome114', conditions: ['onnxruntime-web-use-extern-wasm'],
-  define: { ...ortJsepBuildOptions.define, __BABEL_DEV_C_DENOISE_MODEL_URL__: JSON.stringify(process.env.BABEL_DEV_C_DENOISE_MODEL_URL || '') }
+  define: { ...ortJsepBuildOptions.define, __BABEL_DEV_LOCAL_MODEL_URL__: JSON.stringify(process.env.BABEL_DEV_LOCAL_MODEL_URL || '') }
 });
 await build({ entryPoints: [path.join(root, 'src/workers/audio-enhancement.ts')],
   outfile: path.join(destination, 'dist/workers/audio-enhancement.js'), bundle: true,
@@ -21,7 +21,7 @@ await mkdir(path.join(destination, 'dist/models'), { recursive: true });
 for (const name of zipWebGpuAssets) {
   await copyFile(path.join(root, 'models', name), path.join(destination, 'dist/models', name));
 }
-await writeFile(path.join(destination, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'Babel trusted C-denoise runtime', version,
+await writeFile(path.join(destination, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'Babel trusted e2e-tag runtime', version,
   permissions: ['storage', 'unlimitedStorage'], host_permissions: ['https://reviewgen.ovh/*', 'http://127.0.0.1/*', 'http://localhost/*'],
   background: { service_worker: 'background.js' },
   content_security_policy: { extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; connect-src 'self' https://reviewgen.ovh http://127.0.0.1:* http://localhost:*" }

@@ -112,33 +112,3 @@ test('fully consumed feature lookahead preserves order without cancellation', as
   for await (const features of runtime.prepareAsrChunks([Float32Array.of(1), Float32Array.of(2)], async samples => ({ data: Uint16Array.of(samples[0]), frames: 1 }), () => { cancelled++; })) values.push(features.data[0]);
   assert.deepEqual(values, [1, 2]); assert.equal(cancelled, 0);
 });
-
-test('compact residency uses bundle bytes and explicit activation bounds, never adapter buffer limits', () => {
-  const compact = { runtime: { max_batch_activation_bytes: 512 * 1024 ** 2 } };
-  assert.equal(runtime.localSessionResidency(900 * 1024 ** 2, compact).mode, 'retained');
-  assert.equal(runtime.localSessionResidency(900 * 1024 ** 2, {}).mode, 'staged');
-  assert.equal(runtime.localSessionResidency(5_636_694_617, compact).mode, 'staged');
-  assert.equal(runtime.localSessionResidency(1100 * 1024 ** 2, compact).mode, 'staged');
-  assert.equal(runtime.localSessionResidency(900 * 1024 ** 2, { ...compact, runtime: { max_batch_activation_bytes: 1536 * 1024 ** 2 } }).mode, 'staged');
-  assert.equal(runtime.localSessionResidency(1_000_000_001, compact).mode, 'staged');
-});
-
-test('resident graph sessions share creation, survive task boundaries and release on eviction', async () => {
-  let created = 0, released = 0;
-  const create = async () => { created++; return { release: async () => { released++; } } as unknown as ort.InferenceSession; };
-  try {
-    const first = runtime.getResidentEnsembleSession('fixture-resident', create);
-    assert.equal(runtime.getResidentEnsembleSession('fixture-resident', create), first);
-    await first;
-    assert.equal(await runtime.getResidentEnsembleSession('fixture-resident', create), await first);
-    assert.equal(created, 1); assert.equal(released, 0);
-    await runtime.releaseResidentEnsembleSessions();
-    assert.equal(released, 1);
-    await runtime.getResidentEnsembleSession('fixture-resident', create);
-    assert.equal(created, 2);
-    await assert.rejects(runtime.getResidentEnsembleSession('fixture-resident-retry', async () => { throw new Error('allocation failed'); }), /allocation failed/);
-    await runtime.getResidentEnsembleSession('fixture-resident-retry', create);
-    assert.equal(created, 3);
-  } finally { await runtime.releaseResidentEnsembleSessions(); }
-  assert.equal(released, 3);
-});

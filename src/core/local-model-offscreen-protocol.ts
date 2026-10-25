@@ -21,7 +21,7 @@ export type LocalModelOperation = 'upload' | 'timing' | 'lookup' | 'draft' | 'se
 
 /**
  * The content-facing result of Local timing: ownership identity and the lane
- * words content publishes. Model, ensemble and audio provenance stay in the
+ * words content publishes. Model, e2e decode and audio provenance stay in the
  * offscreen host, which drafts from its own cached timing.
  */
 export interface L0TimingReceipt {
@@ -38,8 +38,7 @@ export interface WireCapturedAudioTrack {
   source: string;
   audioTransferId: string;
   mimeType: string;
-  originalAudioTransferId?: string;
-  originalMimeType?: string;
+  /** Present when the transferred audio is the original (unenhanced) lane recording that Local timing decodes. */
   originalSource?: string;
 }
 
@@ -347,10 +346,7 @@ function isWireCapturedAudioTrack(value: unknown): value is WireCapturedAudioTra
     typeof value.audioTransferId === 'string' &&
     value.audioTransferId.length > 0 &&
     typeof value.mimeType === 'string' &&
-    (value.originalAudioTransferId === undefined
-      ? value.originalMimeType === undefined && value.originalSource === undefined
-      : typeof value.originalAudioTransferId === 'string' && value.originalAudioTransferId.length > 0 &&
-        typeof value.originalMimeType === 'string' && typeof value.originalSource === 'string')
+    (value.originalSource === undefined || typeof value.originalSource === 'string' && value.originalSource.length > 0)
   );
 }
 
@@ -431,7 +427,7 @@ export function isLocalModelOffscreenRequest(
     new Set(value.audioTracks.map((track) => track.trackId)).size === value.audioTracks.length;
   if (value.operation === 'lookup') return typeof value.taskId === 'string' && value.taskId.length > 0;
   if (value.operation === 'sampleTest') return isWireCapturedAudioTrack(value.audioTrack) &&
-    value.audioTrack.originalAudioTransferId === undefined &&
+    value.audioTrack.originalSource === undefined &&
     typeof value.maxDurationSeconds === 'number' && Number.isFinite(value.maxDurationSeconds) &&
     value.maxDurationSeconds > 0 && value.maxDurationSeconds <= 15;
   if (!isSettings(value.settings)) return false;

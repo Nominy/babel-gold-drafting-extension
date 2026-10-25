@@ -40,13 +40,13 @@ async function transcribe(payload: { taskId: string; tracks: Array<{ lane: strin
     jobId: payload.taskId,
     rows: payload.tracks.map((track, index) => ({ rowId: `backend:${index}`, speakerKey: track.lane, index, text: '', startSeconds: null, endSeconds: null }))
   };
+  // Local e2e timing decodes only the original lane recording; the selected mix field is not used.
   const tracks = payload.tracks.map(track => {
-    if (!track.originalFieldName || typeof audio[track.originalFieldName] !== 'string') throw new Error(`Original event audio is missing for ${track.lane}.`);
+    if (!track.originalFieldName || typeof audio[track.originalFieldName] !== 'string') throw new Error(`Original lane audio is missing for ${track.lane}.`);
+    const original = new Blob([Uint8Array.from(atob(audio[track.originalFieldName]), char => char.charCodeAt(0))], { type: 'audio/wav' });
     return {
       trackId: track.fieldName, speakerKey: track.lane, trackLabel: track.lane, source: 'trusted-backend', mimeType: 'audio/wav',
-      blob: new Blob([Uint8Array.from(atob(audio[track.fieldName]), char => char.charCodeAt(0))], { type: 'audio/wav' }),
-      originalBlob: new Blob([Uint8Array.from(atob(audio[track.originalFieldName]), char => char.charCodeAt(0))], { type: 'audio/wav' }),
-      originalSource: 'trusted-backend-original'
+      blob: original, originalBlob: original, originalSource: 'trusted-backend-original'
     };
   });
   return generateLocalL0Timing(DEFAULT_SETTINGS, job, tracks, undefined, payload.taskId);

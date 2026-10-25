@@ -196,7 +196,7 @@ test.describe('Gold enabled browser models with real Helper replacement', () => 
   test('tests an installed sample and recreates offscreen inference for native replacement on a subsequent task', { tag: '@browser-models' }, async ({ page, babel }) => {
     test.setTimeout(360_000);
     if (babel.browserModels === 'real') {
-      // This lane proves C-denoise on the supplied Original speech. Enhancement
+      // This lane proves the e2e-tag model on the supplied Original speech. Enhancement
       // has its own paired-buffer coverage and must not alter this input.
       await babel.setExtensionSettings('helper', { features: { audioEnhancement: false } });
       expect(babel.hasSpeechFixtures,

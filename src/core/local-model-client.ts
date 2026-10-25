@@ -197,23 +197,17 @@ export function createLocalModelClient(
   ): Promise<WireCapturedAudioTrack[]> {
     const wireTracks: WireCapturedAudioTrack[] = [];
     for (const track of tracks) {
-      const audioTransferId = await uploadAudioBlob(track.blob, operation, transferIds);
+      // Local timing decodes only the original lane recording; the selected/enhanced mix is never transferred for it.
       const original = operation === 'timing' ? track.originalBlob : undefined;
-      const originalAudioTransferId = original
-        ? original === track.blob ? audioTransferId : await uploadAudioBlob(original, operation, transferIds)
-        : undefined;
+      const audioTransferId = await uploadAudioBlob(original ?? track.blob, operation, transferIds);
       wireTracks.push({
         trackId: track.trackId,
         ...(track.speakerKey === undefined ? {} : { speakerKey: track.speakerKey }),
         ...(track.trackLabel === undefined ? {} : { trackLabel: track.trackLabel }),
         source: track.source,
         audioTransferId,
-        mimeType: track.mimeType,
-        ...(originalAudioTransferId === undefined ? {} : {
-          originalAudioTransferId,
-          originalMimeType: original!.type || track.mimeType,
-          originalSource: track.originalSource ?? `original:${track.trackId}`
-        })
+        mimeType: original ? original.type || track.mimeType : track.mimeType,
+        ...(original ? { originalSource: track.originalSource ?? `original:${track.trackId}` } : {})
       });
     }
     return wireTracks;
@@ -355,7 +349,7 @@ export function createLocalModelClient(
         emitQueueStatus(callbacks, { requestId, status: 'completed', position: 0, queuedCount: 0 });
         return result;
       } catch (error) {
-        // A failure halfway through paired selected/original upload must not retain large orphaned buffers.
+        // A failure halfway through a multi-lane upload must not retain large orphaned buffers.
         if (transferIds.length) await request({
           type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION, target: 'background',
           requestId: nextRequestId('release'), operation: 'release', transferIds
