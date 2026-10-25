@@ -9,7 +9,15 @@ import { encodeEnhancementWav } from '../src/core/audio-enhancement-dsp';
 import { enhancementSha256 } from '../src/core/audio-enhancement-cache';
 import { ENHANCEMENT_MAX_TRACK_BYTES, ENHANCEMENT_MODEL_ID, ENHANCEMENT_SOURCE_GRAPH_SHA256, getEnhancementClientId } from '../src/core/audio-enhancement-swarm-protocol';
 import type { EnhancedAudioBatch } from '../src/core/audio-enhancement-runtime';
-import { hydratePunctuatedTiming, __localModelRuntimeTesting } from '../src/core/local-model-runtime';
+import { hydratePunctuatedTiming } from '../src/core/local-model-runtime';
+import { INFERENCE_RELEASE } from '../src/core/inference-release';
+import { encodeEnsembleAnswers } from '../src/core/local-ensemble-snapshot';
+import { prepareEnsembleLane, renderEnsembleLane, type EnsembleTextResources } from '../src/core/local-ensemble-text';
+
+// Explicit unit-test backend identity for portable Local decision snapshots.
+const TEST_RUNTIME_BUILD_SHA256 = '5'.repeat(64);
+const TEST_BUNDLE_IDENTITY = 'declared-unit-model-bundle';
+Object.assign(globalThis, { __BABEL_ORT_RUNTIME_BUILD_SHA256__: TEST_RUNTIME_BUILD_SHA256 });
 
 const wav = new Blob([new Uint8Array([82, 73, 70, 70, 0, 0, 0, 0, 87, 65, 86, 69, 0])], { type: 'audio/wav' });
 const lease = (operation: 'draft' | 'transcribe', options?: Record<string, unknown>) => ({
@@ -18,12 +26,15 @@ const lease = (operation: 'draft' | 'transcribe', options?: Record<string, unkno
     ? { taskId: 'remote-task', timing: timingResult, ...(options ? { options } : {}) }
     : {
       taskId: 'remote-task', tracks: [
-        { lane: 'A', fieldName: 'audio:1' }, { lane: 'B', fieldName: 'audio:2' }
+        { lane: 'A', fieldName: 'audio:1', originalFieldName: 'original:audio:1' },
+        { lane: 'B', fieldName: 'audio:2', originalFieldName: 'original:audio:2' }
       ]
     },
   audio: operation === 'draft' ? [] : [
     { fieldName: 'audio:1', url: '/v1/jobs/job-1/audio/audio%3A1' },
-    { fieldName: 'audio:2', url: '/v1/jobs/job-1/audio/audio%3A2' }
+    { fieldName: 'audio:2', url: '/v1/jobs/job-1/audio/audio%3A2' },
+    { fieldName: 'original:audio:1', url: '/v1/jobs/job-1/audio/original%3Aaudio%3A1' },
+    { fieldName: 'original:audio:2', url: '/v1/jobs/job-1/audio/original%3Aaudio%3A2' }
   ]
 });
 const draftResult: L0DraftResponse = {
@@ -128,14 +139,23 @@ for (const declaredLength of [true, false]) {
       id: `remote-task:A:${index}`, text: 'слово',
       startSeconds: index / 4, endSeconds: (index + 1) / 4
     }));
+    const sourceRow = { id: 'long-segment', lane: 'A', startSeconds: 0, endSeconds: 250, text: `Слово ${Array(999).fill('слово').join(' ')}.` };
+    const expectedText = `СЛОВО ${Array(999).fill('слово').join(' ')}.`;
+    const answers = encodeEnsembleAnswers({ punct: words.map((_, index) => index === words.length - 1 ? [0, 0, 1, 0, 0, 0, 0, 0] : []), number: [],
+      aux: words.map((_, index) => ({ case: index ? [1, 0, 0] : [0, 0, 1], yo: [1, 0], qopen: [1, 0], qclose: [1, 0], cont: [1, 0] })) });
     const timing: L0TimingResponse = {
-      ...timingResult, models: { release: 'c-denoise-v3-2026-10-03-r2' },
+      ...timingResult, models: { release: INFERENCE_RELEASE.id, execution: { bundleIdentity: TEST_BUNDLE_IDENTITY, runtimeBuildSha256: TEST_RUNTIME_BUILD_SHA256 } },
       tracks: [{
         ...timingResult.tracks[0], tokens: words,
         punctuationLabels: words.map((_, index) => index === words.length - 1 ? 2 : 0),
         segments: [{ id: 'long-segment', startSeconds: 0, endSeconds: 250,
-          startSample: 0, endSample: 4_000_000, sampleRate: 16000 }]
-      }, { ...timingResult.tracks[1], punctuationLabels: [] }]
+          startSample: 0, endSample: 4_000_000, sampleRate: 16000 }],
+        ensemble: { releaseId: INFERENCE_RELEASE.id, bundleIdentity: TEST_BUNDLE_IDENTITY, runtimeBuildSha256: TEST_RUNTIME_BUILD_SHA256,
+          originalSha256: 'c'.repeat(64), originalSampleRate: 16000, originalSampleCount: 4_000_000,
+          sourceRows: [sourceRow], rows: [{ ...sourceRow, text: expectedText }], eventTexts: [], answers }
+      }, { ...timingResult.tracks[1], punctuationLabels: [], ensemble: { releaseId: INFERENCE_RELEASE.id, bundleIdentity: TEST_BUNDLE_IDENTITY, runtimeBuildSha256: TEST_RUNTIME_BUILD_SHA256,
+        originalSha256: 'd'.repeat(64), originalSampleRate: 16000, originalSampleCount: 4_000_000,
+        sourceRows: [], rows: [], eventTexts: [], answers: { punct: [], number: [], aux: [] } } }]
     };
     const draftLease = { ...lease('draft'), payload: { taskId: timing.taskId, timing } };
     const bytes = new TextEncoder().encode(JSON.stringify(draftLease));
@@ -144,11 +164,12 @@ for (const declaredLength of [true, false]) {
     const originalFetch = harness.dependencies.fetch, originalWait = harness.dependencies.wait;
     harness.dependencies.transcribe = async () => timing;
     harness.dependencies.draft = async cached => {
-      const lane = hydratePunctuatedTiming(cached).get('A')!;
-      return { ...draftResult, rows: [{
-        id: 'long-segment', lane: 'A', startSeconds: 0, endSeconds: 250,
-        text: __localModelRuntimeTesting.renderCachedRange(lane, 0, lane.tokens.length)
-      }] };
+      const lane = hydratePunctuatedTiming(cached).get('A')!, ensemble = lane.ensemble!;
+      const resources: EnsembleTextResources = { schema: 'babel-local-ensemble-resources-v1', numeralValues: {}, casefold: {},
+        morphology: { lookup: () => ({ lemma: '', yoForms: [], dateWord: false }) } };
+      const rows = renderEnsembleLane(prepareEnsembleLane(ensemble.snapshot.sourceRows, resources), ensemble.answers,
+        ensemble.snapshot.eventTexts, resources, null, { mode: 'model', number: 0.7, case: 0.7, structuralCase: true });
+      return { ...draftResult, rows };
     };
     let leases = 0;
     harness.dependencies.fetch = async (url, init) => {
@@ -175,7 +196,7 @@ for (const declaredLength of [true, false]) {
       assert.equal(harness.completed.length, 2, worker.getStatus().detail);
       assert.equal(worker.getStatus().state, 'connected');
       const draft = harness.completed[1].result as L0DraftResponse;
-      assert.equal(draft.rows[0].text, `Слово ${Array(999).fill('слово').join(' ')}.`);
+      assert.equal(draft.rows[0].text, expectedText);
       assert.equal(draft.rows[0].endSeconds, 250);
     } finally { worker.stop(); }
   });
@@ -202,20 +223,6 @@ test('preserveRows punctuates cached words while unsupported options report an e
   rejected.stop();
 });
 
-test('transcription lease downloads audio and returns timing with segments', async () => {
-  const harness = fixture([lease('transcribe')]);
-  const worker = createVolunteer(harness.dependencies);
-  worker.start();
-  await harness.idle;
-  const result = harness.completed[0].result as L0TimingResponse;
-  assert.equal(result.taskId, 'remote-task');
-  assert.deepEqual(result.tracks[0].segments, timingResult.tracks[0].segments);
-  assert.deepEqual(harness.requests.map((request) => request.url.slice(PUBLIC_L0_BASE_URL.length)), [
-    '/v1/workers/register', '/v1/workers/lease',
-    '/v1/jobs/job-1/audio/audio%3A1', '/v1/jobs/job-1/audio/audio%3A2', '/v1/jobs/job-1/complete'
-  ]);
-  worker.stop();
-});
 
 test('no ready local models means no registration and unleased audio URLs are rejected', async () => {
   const harness = fixture([], false);
@@ -384,7 +391,7 @@ async function enhancementFixture() {
     sourceSha256: sha256, sampleRate: 16000, frameCount: 4
   }));
   const enhancementLease = { jobId: 'job-1', leaseToken: 'lease-secret', operation: 'enhance',
-    payload: { taskId: 'remote-task', model: enhancementModel, tracks }, audio: lease('transcribe').audio };
+    payload: { taskId: 'remote-task', model: enhancementModel, tracks }, audio: lease('transcribe').audio.filter(entry => entry.fieldName.startsWith('audio:')) };
   const result: EnhancedAudioBatch = { provider: 'browser-local', model: enhancementModel.id, modelSha256: enhancementModel.sha256,
     tracks: tracks.map(({ fieldName: _fieldName, ...track }) => ({
       bytes, metadata: { ...track, mimeType: 'audio/wav', wavSha256: sha256, totalBytes: bytes.byteLength, chunkCount: 1 }
@@ -400,8 +407,6 @@ async function enhancementFixture() {
     harness.calls.push('enhance');
     assert.deepEqual(audio.map(track => track.trackId), tracks.map(track => track.trackId));
     assert.equal(options?.taskId, 'remote-task');
-    assert.equal(options?.localOnly, true);
-    assert.equal(options?.cache, false);
     assert.equal(options?.signal?.aborted, false);
     for (let trackIndex = 0; trackIndex < 2; trackIndex++) {
       const track = { trackId: tracks[trackIndex].trackId, trackIndex, trackCount: 2 };

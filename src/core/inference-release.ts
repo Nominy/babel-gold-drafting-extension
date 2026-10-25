@@ -5,7 +5,7 @@ export const INFERENCE_HEADERS = Object.freeze({ 'X-Babel-Inference-Release': re
 export function assertReleasedGraphs(files: readonly { path: string; sha256: string }[]): void {
   for (const [path, sha] of Object.entries(release.graphs)) {
     if (files.find(file => file.path === path)?.sha256 !== sha) {
-      throw new Error('A model update is required. Import and test the matching local ensemble model folder in Options.');
+      throw new Error('A model update is required. Download and test the matching local ensemble models in Gold Options.');
     }
   }
 }
@@ -13,7 +13,7 @@ export function assertReleasedGraphs(files: readonly { path: string; sha256: str
 export function assertReleasedResources(files: readonly { path: string; sha256: string }[]): void {
   for (const [path, sha] of Object.entries(release.resources)) {
     if (files.find(file => file.path === path)?.sha256 !== sha) {
-      throw new Error(`Local ensemble resource ${path} does not match this extension release. Import the matching model folder.`);
+      throw new Error(`Local ensemble resource ${path} does not match this extension release. Download the matching models in Gold Options.`);
     }
   }
 }

@@ -1,7 +1,9 @@
 import { readBabelEditorState } from '@nominy/babel-babel-runtime';
 import { registerTranscriptBridge } from './transcript-bridge';
+import { registerErrorTaskNativeBridge } from './error-task-native';
 import {
   AUDIO_ENABLE_CAPTURE_MESSAGE_TYPE,
+  AUDIO_FLUSH_COMPLETE_MESSAGE_TYPE,
   AUDIO_FLUSH_REQUEST_MESSAGE_TYPE,
   AUDIO_RESPONSE_MESSAGE_TYPE,
   AUDIO_SOURCE_MESSAGE_TYPE,
@@ -18,6 +20,7 @@ import {
 import { isLikelyAudioSource } from '../core/audio-url';
 
 registerTranscriptBridge();
+registerErrorTaskNativeBridge();
 
 declare global {
   interface Window {
@@ -32,6 +35,8 @@ type StoredAudioResponse = Omit<AudioResponseMessage, 'type'>;
 type TrackMapping = Pick<AudioResponseMessage, 'trackId' | 'speakerKey' | 'trackLabel' | 'mappingSource'>;
 
 const storedResponses: StoredAudioResponse[] = [];
+// Response bodies still being read; a flush completes only after they post.
+const pendingCaptures = new Set<Promise<void>>();
 
 function isAudioResponse(url: string, mimeType: string): boolean {
   return isLikelyAudioSource(url, mimeType);
@@ -109,6 +114,8 @@ function enrichAudioRecord(record: StoredAudioResponse, mappings = collectEditor
   return mapping ? { ...record, ...mapping } : record;
 }
 
+// Stored buffers are owned by this script and never mutated. postMessage's
+// structured clone already isolates every receiver, so no pre-copy is needed.
 function rememberAndPost(record: StoredAudioResponse): void {
   const enriched = enrichAudioRecord(record);
   storedResponses.push(enriched);
@@ -116,22 +123,17 @@ function rememberAndPost(record: StoredAudioResponse): void {
     storedResponses.shift();
   }
 
-  window.postMessage(
-    {
-      type: AUDIO_RESPONSE_MESSAGE_TYPE,
-      ...enriched,
-      bytes: enriched.bytes.slice(0)
-    } satisfies AudioResponseMessage,
-    '*'
-  );
+  window.postMessage({ type: AUDIO_RESPONSE_MESSAGE_TYPE, ...enriched } satisfies AudioResponseMessage, '*');
 }
 
-async function captureArrayBuffer(args: {
+function captureArrayBuffer(args: {
   url: string;
   mimeType: string;
   source: AudioInterceptSource;
   bytes: ArrayBuffer;
-}): Promise<void> {
+  /** The page owns and may mutate or transfer this buffer, so keep a private copy. */
+  pageOwned?: boolean;
+}): void {
   if (!args.bytes.byteLength || args.bytes.byteLength > MAX_CAPTURE_BYTES) {
     return;
   }
@@ -141,8 +143,13 @@ async function captureArrayBuffer(args: {
     mimeType: args.mimeType || 'application/octet-stream',
     source: args.source,
     capturedAt: Date.now(),
-    bytes: args.bytes.slice(0)
+    bytes: args.pageOwned ? args.bytes.slice(0) : args.bytes
   });
+}
+
+function trackCapture(read: Promise<void>): void {
+  const pending = read.catch(() => undefined).finally(() => pendingCaptures.delete(pending));
+  pendingCaptures.add(pending);
 }
 
 function captureFetchResponse(response: Response, requestUrl: string): void {
@@ -157,11 +164,10 @@ function captureFetchResponse(response: Response, requestUrl: string): void {
     return;
   }
 
-  void response
+  trackCapture(response
     .clone()
     .arrayBuffer()
-    .then((bytes) => captureArrayBuffer({ url, mimeType, source: 'fetch', bytes }))
-    .catch(() => undefined);
+    .then((bytes) => captureArrayBuffer({ url, mimeType, source: 'fetch', bytes })));
 }
 
 function installFetchInterceptor(): void {
@@ -216,16 +222,15 @@ function installXhrInterceptor(): void {
         }
 
         if (this.response instanceof Blob) {
-          void this.response
+          trackCapture(this.response
             .arrayBuffer()
-            .then((bytes) => captureArrayBuffer({ url, mimeType, source: 'xhr', bytes }))
-            .catch(() => undefined);
+            .then((bytes) => captureArrayBuffer({ url, mimeType, source: 'xhr', bytes })));
           return;
         }
 
         const bytes = responseToArrayBuffer(this.response);
         if (bytes) {
-          void captureArrayBuffer({ url, mimeType, source: 'xhr', bytes });
+          captureArrayBuffer({ url, mimeType, source: 'xhr', bytes, pageOwned: true });
         }
       },
       { once: true }
@@ -256,15 +261,13 @@ function installFlushHandler(): void {
     for (let index = 0; index < storedResponses.length; index += 1) {
       const record = enrichAudioRecord(storedResponses[index]!, mappings);
       storedResponses[index] = record;
-      window.postMessage(
-        {
-          type: AUDIO_RESPONSE_MESSAGE_TYPE,
-          ...record,
-          bytes: record.bytes.slice(0)
-        } satisfies AudioResponseMessage,
-        '*'
-      );
+      window.postMessage({ type: AUDIO_RESPONSE_MESSAGE_TYPE, ...record } satisfies AudioResponseMessage, '*');
     }
+    const requestId = event.data.requestId;
+    if (typeof requestId !== 'string') return;
+    const complete = () => window.postMessage({ type: AUDIO_FLUSH_COMPLETE_MESSAGE_TYPE, requestId }, '*');
+    if (pendingCaptures.size) void Promise.allSettled(pendingCaptures).then(complete);
+    else complete();
   });
 }
 

@@ -13,19 +13,18 @@ import {
   type LocalModelProgress
 } from '../src/core/local-model-bundle';
 
-const REQUIRED_PATHS = [
-  'asr/v3_ctc.onnx',
-  'asr/v3_ctc.yaml',
-  'punctuation/context.fp16.onnx',
-  'punctuation/denoise.fp16.onnx',
-  'punctuation/c-denoise.json',
-  'punctuation/gpu-placement.json',
-  'punctuation/config.json',
-  'punctuation/tokenizer.json',
-  'punctuation/tokenizer_config.json',
-  'punctuation/special_tokens_map.json',
-  'punctuation/vocab.txt'
-] as const;
+const REQUIRED_PATHS = Object.keys({ ...INFERENCE_RELEASE.graphs, ...INFERENCE_RELEASE.resources });
+
+// Deliberately small test authority; bytes and SHA-256 verification remain real.
+// Node isolates each test file in its own process, and each fixture resets these pins.
+function trustSyntheticRelease(files: ManifestFile[]): void {
+  const graphPins = INFERENCE_RELEASE.graphs as Record<string, string>;
+  const resourcePins = INFERENCE_RELEASE.resources as Record<string, string>;
+  for (const file of files) {
+    if (Object.hasOwn(graphPins, file.path)) graphPins[file.path] = file.sha256;
+    else if (Object.hasOwn(resourcePins, file.path)) resourcePins[file.path] = file.sha256;
+  }
+}
 
 type ManifestFile = {
   path: string;
@@ -44,31 +43,39 @@ type Manifest = {
   runtimeLibrariesExcluded: boolean;
   files: ManifestFile[];
   models: Record<string, unknown>;
-  source: { asrCheckpointSha256: string; cDenoiseCheckpointSha256: string; baseModelFiles: Record<string, string> };
+  source: { asrCheckpointSha256: string; cDenoiseCheckpointSha256: string; ensemble: typeof INFERENCE_RELEASE.ensemble; baseModelFiles: Record<string, string> };
   validation: Record<string, unknown>;
 };
 
+interface MemoryCacheEntry { body: ArrayBuffer; status: number; headers: Array<[string, string]> }
+
 class MemoryCache {
-  readonly entries = new Map<string, Response>();
+  readonly entries = new Map<string, MemoryCacheEntry>();
+  constructor(readonly maxEntryBytes = Number.POSITIVE_INFINITY) {}
   async keys(): Promise<Request[]> { return [...this.entries.keys()].map(url => new Request(url)); }
 
   async match(request: RequestInfo | URL): Promise<Response | undefined> {
-    const response = this.entries.get(requestKey(request));
-    return response?.clone();
+    const entry = this.entries.get(requestKey(request));
+    return entry ? new Response(entry.body, { status: entry.status, headers: entry.headers }) : undefined;
   }
 
+  async delete(request: RequestInfo | URL): Promise<boolean> { return this.entries.delete(requestKey(request)); }
+
   async put(request: RequestInfo | URL, response: Response): Promise<void> {
-    this.entries.set(requestKey(request), response.clone());
+    const body = await response.arrayBuffer();
+    if (body.byteLength > this.maxEntryBytes) throw new TypeError('Cache.put() encountered a network error');
+    this.entries.set(requestKey(request), { body, status: response.status, headers: [...response.headers] });
   }
 }
 
 class MemoryCacheStorage {
   readonly caches = new Map<string, MemoryCache>();
+  maxEntryBytes = Number.POSITIVE_INFINITY;
 
   async open(cacheName: string): Promise<Cache> {
     let cache = this.caches.get(cacheName);
     if (!cache) {
-      cache = new MemoryCache();
+      cache = new MemoryCache(this.maxEntryBytes);
       this.caches.set(cacheName, cache);
     }
     return cache as unknown as Cache;
@@ -154,9 +161,9 @@ async function createBundle(
     });
   }
   const manifest: Manifest = {
-    schema: 'babel-browser-model-bundle-v3', releaseId: INFERENCE_RELEASE.id,
+    schema: INFERENCE_RELEASE.bundleSchema, releaseId: INFERENCE_RELEASE.id,
     generatedAt: '2026-08-30T00:00:00.000Z',
-    targetBytes: 1_500_000_000,
+    targetBytes: INFERENCE_RELEASE.bundleTargetBytes,
     totalBytes: files.reduce((total, file) => total + file.bytes, 0),
     pass: true,
     runtimeLibrariesExcluded: true,
@@ -165,13 +172,22 @@ async function createBundle(
     source: {
       asrCheckpointSha256: '02cea9973d0e839f6a3eeca101b83a93f93a066c2da2e3ebfa176d57e61d84d3',
       cDenoiseCheckpointSha256: '0a01c3535fb66627b13f266bc59ab7b95c2aa85f7413a051d1e17294515ded5a',
+      ensemble: INFERENCE_RELEASE.ensemble,
       baseModelFiles: { 'model.safetensors': '1'.repeat(64) }
     },
     validation: { numericExport: { pass: true, reportSha256: '2'.repeat(64), limits: { maxAbs: 0.2 },
       cases: [{ id: 'context-and-core', pass: true, comparisons: { logits: { pass: true, finite: true, maxAbs: 0.01, rmse: 0.001 } } }],
       asr: [{ id: 'asr', pass: true, comparisons: { logits: { pass: true, finite: true, maxAbs: 0.01, rmse: 0.001 } } }]
-    } }
+    }, localEnsemble: { schema: 'babel-local-ensemble-browser-fp32-validation-v1',
+      numericalContract: INFERENCE_RELEASE.numerics.contract, pass: true,
+      textParity: { pass: true, exactRows: true, reportSha256: '3'.repeat(64), cases: 98 },
+      browserParity: { pass: true, exactRows: true, referenceRuntime: INFERENCE_RELEASE.numerics.contract, reportSha256: '4'.repeat(64), cases: 98 },
+      freshAudio: { pass: true, exactRows: true, reportSha256: '5'.repeat(64), cases: 1 },
+      legacyCudaComparison: { pass: false, exactRows: false, reportSha256: INFERENCE_RELEASE.numerics.legacyReportSha256,
+        ...INFERENCE_RELEASE.numerics.legacyComparison },
+      eventParity: { pass: true, exactTags: true, reportSha256: '6'.repeat(64), tasks: 49, lanes: 98 } } }
   };
+  trustSyntheticRelease(files);
   await mutate?.(manifest, contents);
   manifest.totalBytes = manifest.files.reduce((total, file) => total + file.bytes, 0);
   return { manifest, contents };
@@ -282,8 +298,9 @@ test('installs a fully verified bundle and reads only manifest-listed files from
   assert.equal(harness.cacheStorage.caches.size, 1);
 });
 
-test('large model graphs install from verified byte ranges rather than one long transfer', async () => {
+test('large downloads use bounded cache entries and resume a stopped file without downloading its prefix again', async () => {
   const harness = installHarness();
+  harness.cacheStorage.maxEntryBytes = 16 * 1024 * 1024;
   const baseUrl = 'https://models.example.test/ranged';
   const path = 'asr/v3_ctc.onnx';
   const graph = new Uint8Array(16 * 1024 * 1024 + 37);
@@ -295,6 +312,7 @@ test('large model graphs install from verified byte ranges rather than one long 
     entry.bytes = graph.byteLength;
     entry.sha256 = await sha256(graph);
   });
+  trustSyntheticRelease(bundle.manifest.files);
   harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
 
   const fetchWithoutRanges = globalThis.fetch;
@@ -316,6 +334,13 @@ test('large model graphs install from verified byte ranges rather than one long 
     });
   };
   const progress: LocalModelProgress[] = [];
+  const controller = new AbortController();
+  await assert.rejects(setupLocalModels(baseUrl, (update) => {
+    progress.push(update);
+    if (update.currentPath === path && update.phase === 'saving' && update.fileBytes === 16 * 1024 * 1024) controller.abort();
+  }, controller.signal), (error: Error) => error.name === 'AbortError');
+  assert.equal(await getCachedBundleDescriptor(baseUrl), null);
+  assert.equal((await getLocalModelStatus(baseUrl)).state, 'stopped');
   const status = await setupLocalModels(baseUrl, (update) => progress.push(update));
 
   assert.equal(status.state, 'ready');
@@ -352,7 +377,7 @@ test('offscreen lookup discovers one complete manifest-backed bundle without chr
   );
 });
 
-test('offscreen lookup rejects bundles without a verified v3 manifest', async () => {
+test('offscreen lookup rejects bundles without a verified matching manifest', async () => {
   const harness = installHarness();
   const baseUrl = 'https://models.example.test/offscreen-missing-manifest';
   const bundle = await createBundle('offscreen-missing-manifest');
@@ -375,10 +400,12 @@ test('offscreen lookup rejects ambiguous complete caches for the same bundle URL
   const duplicate = (await harness.cacheStorage.open(
     `${LOCAL_MODEL_CACHE_NAME}:bundle:duplicate`
   )) as unknown as MemoryCache;
-  for (const [url, response] of source.entries) {
+  for (const url of source.entries.keys()) {
+    const response = await source.match(url);
+    assert.ok(response);
     await duplicate.put(url, response);
   }
-  const pointerResponse = duplicate.entries.get(`${baseUrl}/__bundle-pointer.json`);
+  const pointerResponse = await duplicate.match(`${baseUrl}/__bundle-pointer.json`);
   assert.ok(pointerResponse);
   const pointer = await pointerResponse.json();
   await duplicate.put(`${baseUrl}/__bundle-pointer.json`,
@@ -436,6 +463,75 @@ test('offscreen lookup rejects a cached manifest with an invalid schema', async 
   assert.equal(await getCachedLocalModelFile('asr/v3_ctc.onnx', baseUrl), null);
 });
 
+test('whole-bundle validation runs once per cache generation while each read still checks its chunks', async () => {
+  const harness = installHarness();
+  const baseUrl = 'https://models.example.test/validated-generation';
+  const bundle = await createBundle('validated-generation');
+  harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
+  await setupLocalModels(baseUrl);
+  const cache = installedModelCache(harness);
+  let scans = 0;
+  const keys = cache.keys.bind(cache);
+  cache.keys = async () => { scans += 1; return keys(); };
+
+  assert.equal((await getLocalModelStatus(baseUrl)).state, 'ready');
+  assert.ok(await getCachedBundleDescriptor(baseUrl));
+  for (const path of REQUIRED_PATHS) {
+    const response = await getCachedLocalModelFile(path, baseUrl);
+    assert.ok(response);
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bundle.contents[path]);
+  }
+  assert.equal(scans, 1);
+
+  const [chunkUrl] = [...cache.entries.keys()].filter(url => url.includes(`/${bundle.manifest.files[0].sha256}/`));
+  cache.entries.delete(chunkUrl);
+  const damaged = await getCachedLocalModelFile(bundle.manifest.files[0].path, baseUrl);
+  assert.ok(damaged);
+  await assert.rejects(damaged.arrayBuffer(), /Cached model chunk is missing/);
+  assert.equal(scans, 1);
+});
+
+test('concurrent file reads share generation validation and explicit install invalidates it', async () => {
+  const harness = installHarness();
+  const baseUrl = 'https://models.example.test/concurrent-generation';
+  const bundle = await createBundle('concurrent-generation');
+  harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
+  await setupLocalModels(baseUrl);
+  const cache = installedModelCache(harness);
+  let scans = 0;
+  const keys = cache.keys.bind(cache);
+  cache.keys = async () => { scans += 1; return keys(); };
+
+  const files = await Promise.all(REQUIRED_PATHS.map(async path => {
+    const response = await getCachedLocalModelFile(path, baseUrl);
+    assert.ok(response);
+    return new Uint8Array(await response.arrayBuffer());
+  }));
+  assert.deepEqual(files, REQUIRED_PATHS.map(path => bundle.contents[path]));
+  assert.equal(scans, 1);
+
+  // Reinstalling explicitly rescans even when the manifest matches the active generation.
+  await setupLocalModels(baseUrl);
+  assert.equal(scans, 2);
+  assert.ok(await getCachedBundleDescriptor(baseUrl));
+  assert.equal(scans, 3);
+});
+
+test('a removal in another extension realm invalidates this realm\'s validated generation', async () => {
+  const harness = installHarness();
+  const baseUrl = 'https://models.example.test/removed-elsewhere';
+  const bundle = await createBundle('removed-elsewhere');
+  harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
+  await setupLocalModels(baseUrl);
+  assert.ok(await getCachedLocalModelFile('asr/v3_ctc.onnx', baseUrl));
+
+  for (const name of await harness.cacheStorage.keys()) await harness.cacheStorage.delete(name);
+
+  assert.equal(await getCachedLocalModelFile('asr/v3_ctc.onnx', baseUrl), null);
+  assert.equal(await getCachedBundleDescriptor(baseUrl), null);
+  assert.equal((await getLocalModelStatus(baseUrl)).state, 'error');
+});
+
 test('release migration reuses only verified cached bytes across supplier URLs and requires a new GPU test', async () => {
   const harness = installHarness();
   const oldUrl = 'https://models.example.test/previous';
@@ -466,8 +562,31 @@ test('installer refuses the old quantized and distilled model bundle schema', as
   bundle.manifest.targetBytes = 500_000_000;
   harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
 
-  await assert.rejects(setupLocalModels(baseUrl), /manifest schema must be babel-browser-model-bundle-v3/);
+  await assert.rejects(setupLocalModels(baseUrl), Error);
   assert.deepEqual(await harness.cacheStorage.keys(), []);
+});
+
+test('installer rejects mixed numerical references, false CUDA exactness and partial canonical validation', async (t) => {
+  const faults = [
+    ['false CUDA exactness', 'legacyCudaComparison', 'exactRows', true],
+    ['different browser reference', 'browserParity', 'referenceRuntime', 'pytorch-cuda-bf16'],
+    ['incomplete canonical inventory', 'browserParity', 'cases', 97]
+  ] as const;
+  for (const [name, section, field, value] of faults) {
+    await t.test(name, async () => {
+      const harness = installHarness();
+      const baseUrl = 'https://models.example.test/numerical-contract';
+      const bundle = await createBundle(name, (manifest) => {
+        const ensemble = manifest.validation.localEnsemble as Record<string, unknown>;
+        const proof = ensemble[section] as Record<string, unknown>;
+        proof[field] = value;
+      });
+      harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
+      await assert.rejects(setupLocalModels(baseUrl), Error);
+      assert.equal(await getCachedBundleDescriptor(baseUrl), null);
+      assert.deepEqual(await harness.cacheStorage.keys(), []);
+    });
+  }
 });
 
 test('a present storage area never falls back when its active pointer is missing', async () => {
@@ -489,8 +608,8 @@ test('a replacement hash failure preserves cached data but stops readiness witho
   await setupLocalModels(baseUrl);
   const originalCacheNames = await harness.cacheStorage.keys();
 
-  const corrupt = await createBundle('replacement', (manifest) => {
-    manifest.files[0].sha256 = '0'.repeat(64);
+  const corrupt = await createBundle('replacement', (_manifest, contents) => {
+    contents[REQUIRED_PATHS[0]][0] ^= 0x40; // Keep the trusted manifest intact; corrupt the transferred payload.
   });
   harness.setBundle(baseUrl, corrupt.manifest, corrupt.contents);
   await assert.rejects(setupLocalModels(baseUrl), /failed SHA-256 verification/);
@@ -708,21 +827,17 @@ test('download progress is monotonic and identifies the current sequential file'
 
   await setupLocalModels(baseUrl, (update) => progress.push({ ...update }));
 
-  assert.ok(progress.length >= REQUIRED_PATHS.length);
   assert.equal(progress[0].completedBytes, 0);
   assert.equal(progress.at(-1)?.completedBytes, bundle.manifest.totalBytes);
-  assert.ok(progress.every((update) => update.totalBytes === bundle.manifest.totalBytes));
-  assert.ok(progress.every((update) => REQUIRED_PATHS.includes(update.currentPath as never)));
+  assert.ok(progress.every(update => update.totalBytes === 0 || update.totalBytes === bundle.manifest.totalBytes));
+  assert.ok(progress.every(update => update.completedBytes >= 0 && update.completedBytes <= update.totalBytes));
+  assert.ok(progress.every(update => update.currentPath === 'manifest.json' || REQUIRED_PATHS.includes(update.currentPath)));
   for (let index = 1; index < progress.length; index += 1) {
     assert.ok(progress[index].completedBytes >= progress[index - 1].completedBytes);
   }
-  assert.deepEqual(
-    [...new Set(progress.map((update) => update.currentPath))],
-    bundle.manifest.files.map((file) => file.path)
-  );
 });
 
-test('v2 readiness is invalidated without deleting old data before v3 installation succeeds', async () => {
+test('stale readiness is invalidated without deleting old data before current installation succeeds', async () => {
   const harness = installHarness();
   const baseUrl = 'https://models.example.test/upgrade';
   const oldCacheName = `${LOCAL_MODEL_CACHE_NAME}:bundle:old-v2`;

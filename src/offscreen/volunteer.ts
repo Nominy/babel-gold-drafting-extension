@@ -213,7 +213,7 @@ async function executeLease(lease: Lease, settings: ExtensionSettings, readiness
         await response.body?.cancel();
         if (!response.ok) throw new Error(`Enhancement lease progress rejected: HTTP ${response.status}`);
         previous = next;
-      }, { localOnly: true, cache: false, taskId: lease.payload.taskId, signal });
+      }, { allowRemote: false, cache: false, taskId: lease.payload.taskId, signal });
     });
   }
   if (!readiness[lease.operation]) throw new Error('The verified ASR bundle is unavailable for this lease.');

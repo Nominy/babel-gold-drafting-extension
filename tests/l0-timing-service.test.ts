@@ -53,7 +53,6 @@ function dependencies(overrides: Partial<L0TimingServiceDependencies> = {}): L0T
     captureAudio: async () => tracks,
     getSettings: async () => ({ ...DEFAULT_SETTINGS, mode: 'advanced' }),
     lookupTiming: async () => null,
-    localModelStatus: async () => ({ state: 'ready', completedBytes: 1, totalBytes: 1, tested: true }),
     requestLocalDraft: async () => ({ rows: [], summary: {}, models: {} }),
     requestTiming: async () => response,
     publish: () => undefined,
@@ -62,6 +61,79 @@ function dependencies(overrides: Partial<L0TimingServiceDependencies> = {}): L0T
     ...overrides
   };
 }
+
+test('error-labeling tasks never start full-recording automatic timing', async () => {
+  let errorTask = true, captured = 0, requested = 0;
+  const service = new L0TimingService(dependencies({
+    isErrorTask: () => errorTask,
+    captureAudio: async () => { captured++; return tracks; },
+    requestTiming: async () => { requested++; return response; }
+  }));
+  service.onLifecycleOpportunity();
+  await flushAsyncWork();
+  assert.equal(captured, 0);
+  assert.equal(requested, 0);
+  errorTask = false;
+  service.onLifecycleOpportunity();
+  await flushAsyncWork();
+  assert.equal(captured, 1);
+  assert.equal(requested, 1);
+});
+
+test('Local timing validates model readiness in the worker, never the task-origin cache', async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'caches');
+  Object.defineProperty(globalThis, 'caches', {
+    configurable: true,
+    get: () => { throw new Error('Task-origin CacheStorage must not determine extension model readiness'); }
+  });
+  try {
+    const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, mode: 'local' };
+    const service = new L0TimingService(dependencies({ getSettings: async () => settings }));
+    await service.waitForTiming(job, settings, { publishPlayback: true });
+    assert.deepEqual(getL0TimingAvailability(), { taskId, status: 'available' });
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'caches', previous);
+    else Reflect.deleteProperty(globalThis, 'caches');
+  }
+});
+
+test('Local Draft joins completed automatic timing without a second lookup, capture, or upload', async () => {
+  const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, mode: 'local' };
+  const pending = Promise.withResolvers<L0TimingResponse>();
+  let lookups = 0, captures = 0, requests = 0;
+  const service = new L0TimingService(dependencies({
+    getSettings: async () => settings,
+    lookupTiming: async () => { lookups++; return null; },
+    captureAudio: async () => { captures++; return tracks; },
+    requestTiming: async () => { requests++; return pending.promise; }
+  }));
+  service.onLifecycleOpportunity();
+  await flushAsyncWork();
+  assert.equal(requests, 1);
+  const draft = service.waitForTiming(job, settings);
+  await flushAsyncWork();
+  pending.resolve(response);
+  await draft;
+  assert.equal(lookups, 1);
+  assert.equal(captures, 1);
+  assert.equal(requests, 1);
+});
+
+test('Local validates its exact task cache before any audio capture or upload', async () => {
+  const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, mode: 'local' };
+  let lookups = 0;
+  const published: unknown[] = [];
+  const service = new L0TimingService(dependencies({
+    getSettings: async () => settings,
+    lookupTiming: async (_settings, key) => { lookups++; assert.equal(key, taskId); return response; },
+    captureAudio: async () => { assert.fail('cache hit must not capture audio'); },
+    requestTiming: async () => { assert.fail('cache hit must not upload audio or infer'); },
+    publish: message => published.push(message)
+  }));
+  await service.waitForTiming(job, settings);
+  assert.equal(lookups, 1);
+  assert.equal(published.length, 1);
+});
 
 test('startup Original timing survives Generate and mix commits without inferring another source', async () => {
   let currentJob = job;
@@ -158,7 +230,6 @@ for (const engine of ['remote', 'advanced-local', 'local', 'mai'] as const) {
     const selectedJob = { ...job, audioVariantKey: 'c'.repeat(64) };
     const selectedId = buildCanonicalTaskIdentity(selectedJob);
     const cache = new Map<string, L0TimingResponse>([[taskId, response]]);
-    const captures: string[] = [];
     const requested: string[] = [];
     const published: string[] = [];
     const selectedTracks = tracks.map(track => ({ ...track, source: `selected:${track.source}`, blob: new Blob(['selected']) }));
@@ -166,10 +237,7 @@ for (const engine of ['remote', 'advanced-local', 'local', 'mai'] as const) {
       captureTranscript: () => currentJob,
       currentTaskId: () => buildCanonicalTaskIdentity(currentJob),
       getSettings: async () => settings,
-      captureAudio: async selection => {
-        captures.push(selection);
-        return selection === 'original' ? tracks : selectedTracks;
-      },
+      captureAudio: async selection => selection === 'original' ? tracks : selectedTracks,
       lookupTiming: async (_settings, key) => cache.get(key) ?? null,
       requestTiming: async (_settings, captured, audio) => {
         const key = buildCanonicalTaskIdentity(captured);
@@ -190,7 +258,6 @@ for (const engine of ['remote', 'advanced-local', 'local', 'mai'] as const) {
     assert.equal(requested.length, initialRequests, 'changing the selected mix is not a transcription request');
     await service.waitForTiming(selectedJob, settings);
     assert.deepEqual(requested.slice(initialRequests), [selectedId]);
-    assert.equal(captures.at(-1), 'active');
     assert.ok(!published.includes(selectedId), 'Draft preparation must not overwrite Original playback pins');
     await service.waitForTiming(selectedJob, settings);
     assert.equal(requested.length, initialRequests + 1, 'repeat Draft reuses only its exact source cache');
@@ -408,6 +475,31 @@ test('an audio readiness timer cannot start timing after navigation', async () =
   scheduled.shift()!();
   await flushAsyncWork();
   assert.equal(captures, 1);
+});
+
+test('audio arrival wakes readiness immediately and the bounded fallback cannot repeat successful timing', async () => {
+  const scheduled: Array<() => void> = [];
+  let available = false, captures = 0, requests = 0;
+  const service = new L0TimingService(dependencies({
+    captureAudio: async () => { captures++; return available ? tracks : []; },
+    requestTiming: async () => { requests++; return response; },
+    schedule: callback => scheduled.push(callback)
+  }));
+  service.onLifecycleOpportunity();
+  await flushAsyncWork();
+  assert.equal(captures, 1);
+  assert.equal(requests, 0);
+  assert.equal(scheduled.length, 1);
+  available = true;
+  service.onAudioArrival();
+  await flushAsyncWork();
+  assert.equal(captures, 2);
+  assert.equal(requests, 1);
+  scheduled[0]!();
+  service.onAudioArrival();
+  await flushAsyncWork();
+  assert.equal(captures, 2);
+  assert.equal(requests, 1);
 });
 
 test('timing lifecycle deduplicates in-flight and successful tasks and publishes only the exact contract', async () => {

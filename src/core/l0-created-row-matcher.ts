@@ -1,3 +1,4 @@
+import type { L0CreatedRowMapping } from './l0-replacement-bridge';
 import type { L0DraftRow, TranscriptRow } from './types';
 
 /**
@@ -42,97 +43,50 @@ function describeCapturedRow(row: TranscriptRow): string {
   return `${row.rowId} (${row.speakerKey} ${start}-${end})`;
 }
 
-function findPerfectMatching(candidates: number[][], capturedCount: number): {
-  expectedToCaptured: number[];
-  capturedToExpected: number[];
-} | null {
-  const capturedToExpected = Array<number>(capturedCount).fill(-1);
-
-  const assign = (expectedIndex: number, visited: boolean[]): boolean => {
-    for (const capturedIndex of candidates[expectedIndex]) {
-      if (visited[capturedIndex]) {
-        continue;
-      }
-      visited[capturedIndex] = true;
-      const currentExpected = capturedToExpected[capturedIndex];
-      if (currentExpected === -1 || assign(currentExpected, visited)) {
-        capturedToExpected[capturedIndex] = expectedIndex;
-        return true;
-      }
-    }
-    return false;
-  };
-
-  for (let expectedIndex = 0; expectedIndex < candidates.length; expectedIndex += 1) {
-    if (!assign(expectedIndex, Array<boolean>(capturedCount).fill(false))) {
-      return null;
-    }
-  }
-
-  const expectedToCaptured = Array<number>(candidates.length).fill(-1);
-  for (let capturedIndex = 0; capturedIndex < capturedToExpected.length; capturedIndex += 1) {
-    const expectedIndex = capturedToExpected[capturedIndex];
-    if (expectedIndex >= 0) {
-      expectedToCaptured[expectedIndex] = capturedIndex;
-    }
-  }
-  return { expectedToCaptured, capturedToExpected };
-}
-
-function hasAlternativeMatchingCycle(
-  candidates: number[][],
-  expectedToCaptured: number[],
-  capturedToExpected: number[]
-): boolean {
-  const edges = candidates.map((capturedCandidates, expectedIndex) =>
-    capturedCandidates
-      .filter((capturedIndex) => capturedIndex !== expectedToCaptured[expectedIndex])
-      .map((capturedIndex) => capturedToExpected[capturedIndex])
-      .filter((otherExpected) => otherExpected >= 0)
-  );
-  const states = Array<number>(candidates.length).fill(0);
-
-  const visitsCycle = (expectedIndex: number): boolean => {
-    if (states[expectedIndex] === 1) {
-      return true;
-    }
-    if (states[expectedIndex] === 2) {
-      return false;
-    }
-    states[expectedIndex] = 1;
-    for (const nextExpected of edges[expectedIndex]) {
-      if (visitsCycle(nextExpected)) {
-        return true;
-      }
-    }
-    states[expectedIndex] = 2;
-    return false;
-  };
-
-  return states.some((_, expectedIndex) => visitsCycle(expectedIndex));
-}
-
 /**
- * Associates each engine row with exactly one row recaptured from the visible
- * transcript. Annotation IDs are deliberately not inputs: content scripts
- * cannot observe page-world React annotation expandos.
+ * Joins each engine row to the visible row whose native annotation ID Helper
+ * returned for it, then verifies the recaptured transcript independently:
+ * exactly the created rows are visible, once each, on the engine lane, at the
+ * engine timestamps, with the engine's final text. Receipts are never trusted
+ * on their own.
  */
-export function matchL0CreatedRows(
+export function joinL0CreatedRows(
   engineRows: L0DraftRow[],
+  created: L0CreatedRowMapping[],
   capturedRows: TranscriptRow[]
 ): MatchedL0CreatedRow[] {
-  if (!engineRows.length && !capturedRows.length) {
-    return [];
+  const fail = (problems: string[]): never => {
+    throw new Error(`Could not verify Helper-created L0 rows without rewriting the transcript. ${problems.join(' ')}`);
+  };
+
+  const engineIds = new Set(engineRows.map(row => row.id));
+  if (engineIds.size !== engineRows.length || engineRows.some(row => !row.id.trim())) {
+    fail(['L0 rows contain duplicate or empty engine identities.']);
+  }
+  const annotationByEngineId = new Map<string, string>();
+  const claimedAnnotations = new Set<string>();
+  for (const mapping of created) {
+    if (!engineIds.has(mapping.id) || !mapping.annotationId.trim()) {
+      fail([`Unknown or empty Helper receipt identity: ${mapping.id} -> ${mapping.annotationId}.`]);
+    }
+    if (annotationByEngineId.has(mapping.id) || claimedAnnotations.has(mapping.annotationId)) {
+      fail([`Duplicate Helper receipt: ${mapping.id} -> ${mapping.annotationId}.`]);
+    }
+    annotationByEngineId.set(mapping.id, mapping.annotationId);
+    claimedAnnotations.add(mapping.annotationId);
+  }
+  const unmapped = engineRows.filter((row) => !annotationByEngineId.has(row.id));
+  if (unmapped.length || created.length !== engineRows.length) {
+    fail([`Helper returned ${created.length} receipt(s) for ${engineRows.length} L0 row(s).`,
+      ...(unmapped.length ? [`Unmapped: ${unmapped.map(describeEngineRow).join(', ')}.`] : [])]);
   }
 
-  const structuralCandidates = engineRows.map((engineRow) =>
-    capturedRows.flatMap((capturedRow, capturedIndex) =>
-      rowShapeMatches(engineRow, capturedRow) ? [capturedIndex] : []
-    )
-  );
-  const textCandidates = structuralCandidates.map((candidates, engineIndex) =>
-    candidates.filter((capturedIndex) => capturedRows[capturedIndex].text === engineRows[engineIndex].text)
-  );
+  const capturedById = new Map<string, TranscriptRow>();
+  const duplicateCaptured = new Set<string>();
+  for (const row of capturedRows) {
+    if (capturedById.has(row.rowId)) duplicateCaptured.add(row.rowId);
+    capturedById.set(row.rowId, row);
+  }
 
   const problems: string[] = [];
   if (capturedRows.length < engineRows.length) {
@@ -140,44 +94,28 @@ export function matchL0CreatedRows(
   } else if (capturedRows.length > engineRows.length) {
     problems.push(`${capturedRows.length - engineRows.length} unexpected visible transcript row(s) remain after replacement.`);
   }
-
-  const missingRows = engineRows.filter((_, index) => structuralCandidates[index].length === 0);
-  if (missingRows.length) {
-    problems.push(`Missing: ${missingRows.map(describeEngineRow).join(', ')}.`);
+  if (duplicateCaptured.size) {
+    problems.push(`Duplicated visible rows: ${[...duplicateCaptured].join(', ')}.`);
   }
 
-  const textMismatchRows = engineRows.filter(
-    (_, index) => structuralCandidates[index].length > 0 && textCandidates[index].length === 0
-  );
-  if (textMismatchRows.length) {
-    problems.push(`Final text mismatch: ${textMismatchRows.map(describeEngineRow).join(', ')}.`);
+  const matched: MatchedL0CreatedRow[] = [];
+  const missing: L0DraftRow[] = [];
+  const shapeMismatch: L0DraftRow[] = [];
+  const textMismatch: L0DraftRow[] = [];
+  for (const engineRow of engineRows) {
+    const capturedRow = capturedById.get(annotationByEngineId.get(engineRow.id)!);
+    if (!capturedRow) missing.push(engineRow);
+    else if (!rowShapeMatches(engineRow, capturedRow)) shapeMismatch.push(engineRow);
+    else if (capturedRow.text !== engineRow.text) textMismatch.push(engineRow);
+    else matched.push({ engineRow, capturedRow });
   }
+  if (missing.length) problems.push(`Missing: ${missing.map(describeEngineRow).join(', ')}.`);
+  if (shapeMismatch.length) problems.push(`Lane or timestamp mismatch: ${shapeMismatch.map(describeEngineRow).join(', ')}.`);
+  if (textMismatch.length) problems.push(`Final text mismatch: ${textMismatch.map(describeEngineRow).join(', ')}.`);
 
-  const unexpectedRows = capturedRows.filter((_, capturedIndex) =>
-    structuralCandidates.every((candidates) => !candidates.includes(capturedIndex))
-  );
-  if (unexpectedRows.length) {
-    problems.push(`Unexpected: ${unexpectedRows.map(describeCapturedRow).join(', ')}.`);
-  }
+  const unexpected = [...capturedById.values()].filter((row) => !claimedAnnotations.has(row.rowId));
+  if (unexpected.length) problems.push(`Unexpected: ${unexpected.map(describeCapturedRow).join(', ')}.`);
 
-  if (problems.length) {
-    throw new Error(`Could not verify Helper-created L0 rows without rewriting the transcript. ${problems.join(' ')}`);
-  }
-
-  const matching = findPerfectMatching(textCandidates, capturedRows.length);
-  if (!matching || matching.expectedToCaptured.some((capturedIndex) => capturedIndex < 0)) {
-    throw new Error(
-      'Could not bijectively match Helper-created L0 rows; visible rows are missing, duplicated, or conflict within the timestamp tolerance.'
-    );
-  }
-  if (hasAlternativeMatchingCycle(textCandidates, matching.expectedToCaptured, matching.capturedToExpected)) {
-    throw new Error(
-      'Ambiguous duplicate Helper-created L0 rows: more than one lane/timestamp/text bijection matches the visible transcript.'
-    );
-  }
-
-  return engineRows.map((engineRow, expectedIndex) => ({
-    engineRow,
-    capturedRow: capturedRows[matching.expectedToCaptured[expectedIndex]]
-  }));
+  if (problems.length) fail(problems);
+  return matched;
 }

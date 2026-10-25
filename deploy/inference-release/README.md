@@ -7,6 +7,20 @@ The model bundle is about 1.31 GB. Neural inference uses the pinned GigaAM/C-den
 
 The backend package also includes the SHA-bound ZipEnhancer plan, weights, DSP worker and license notices. `/v1/enhance` runs that same GPU-only model on both original lanes, reports actual window progress, and returns the verified pair without using the donor/requester cache. Health advertises enhancement only after real two-lane model execution. The coordinator checks exact capability before uploading audio, tries official services before the swarm, and ranks successful compatible capacity by measured throughput.
 
+## Six-model browser-local static download
+
+The browser-FP32 v4 release is `local-ensemble-fp32-v1-2026-10-23-r1` (54 payload files, 5,636,629,532 bytes, plus the sealed manifest). Its immutable supplier is `https://reviewgen.ovh/browser-model/local-ensemble-fp32-v1-2026-10-23-r1/`. This is static hosting only: it does not change the older C-denoise URLs, coordinator, backend, inference rules, or model numerics described below.
+
+Publish the already sealed source with the experiment repository's `scripts/Start-StaticModelPublish.ps1`. The launcher prints its unique detached psmux attach route and writes `launch.json` containing exact stop/resume controls. It exercises an actual SSH chunk STOP/resume before bulk work, reuses remote files only after full SHA-256 agreement, and persists per-4-MiB chunk receipts. `STOP` drains the current RPC within its 120-second transport deadline; resume reconciles uncertain chunks and never reuploads verified completed files. Preserve `events.jsonl`, `status.json`, `exit.json`, and `remote-sha256-inventory.json` as publication evidence.
+
+The new block in `apache-models.conf` belongs inside the existing TLS vhost before its broad `/browser-model/` alias and frontend proxy. Keep the old include/aliases unchanged. Run `apache2ctl configtest` before a graceful reload. Verify public GET/HEAD/OPTIONS, `Access-Control-Allow-Headers: Range`, exact 206/Content-Range and byte contents, identity encoding, MIME and Content-Length. Do not activate a partial inventory or overwrite this immutable URL.
+
+The experiment controller `python scripts/activate_static_model_route.py --run-dir PUBLICATION_RUN_DIRECTORY --source SEALED_DIRECTORY --config FULL_PATH_TO_APACHE_MODELS_CONF` performs that static-only configtest/reload and public verification under a second detached psmux session. `route-launch.json` records its attach, `ROUTE_STOP`, and `--resume` controls. It waits for the source-bound full SHA inventory, archives chunk receipts outside the public directory, checkpoints each HTTP check in `public-checks.json`, and retains terminal evidence in `route-exit.json`. Its restart unit is the config transaction or one bounded HTTP request; it never starts or changes an inference service.
+
+The public URL also retains the existing authorized 15-second mono 16-kHz PCM16 sample and its LibriVox public-domain license (`sample-russian-15s.wav`, SHA-256 `38aaa62e76a2c81a09a3de1b4f883494cc0807e48f88bf6ef56aec21781c49be`; `sample-russian-15s-license.txt`, SHA-256 `196ca757dcd724059c22b8c80801973118a2e005435216a733a06719a411586a`). The controller SHA-validates and reuses the old server bytes without changing the 54-file model manifest.
+
+For loopback development, `node scripts/serve-dev-cdenoise.mjs --bundle SEALED_DIRECTORY [--port 8798]` serves the same pinned six-model v4 bytes at `/c-denoise/`. The supplier verifies every graph/resource SHA against `model-release.json`; the sample WAV/license pair is optional. If either sample file or `--sample-dir` is supplied, both files and the existing public-domain license/audio constraints remain required. This command exposes no inference or upload API.
+
 ## Stage the model and backend first
 
 1. Verify every file against `checksums.json`. Upload `models/c-denoise-v3-2026-10-03-r2/` to `/opt/babel/models/c-denoise-v3-2026-10-03-r2/` on the public asset host. Add the supplied Apache include to the existing TLS vhost and validate its configuration before reloading. This introduces a new immutable URL without changing the old model URL.

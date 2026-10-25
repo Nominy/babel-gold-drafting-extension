@@ -3,11 +3,11 @@ import { generateDraftStream } from '../core/backend-client';
 import { generateL0Draft } from '../core/l0-client';
 import { generateMaiL0Draft, MaiBridgeError } from '../core/mai-client';
 import { replaceTranscriptWithL0Rows, requireL0ReplacementConsumer } from '../core/l0-replacement-bridge';
-import { matchL0CreatedRows } from '../core/l0-created-row-matcher';
+import { joinL0CreatedRows } from '../core/l0-created-row-matcher';
 import { assessAudioCaptureForDrafting, type AudioCaptureIssue } from '../core/audio-capture-guard';
 import { captureAudioTracksForDrafting, isAudioSelectionReady, waitForAudioSelection } from '../core/audio-cues';
 import { isBrowserLocalMode, loadSettings } from '../core/settings';
-import { applyDraftRows, buildCanonicalTaskIdentity, buildDiffPreviewItems, captureTranscriptJob, restoreCapturedRows } from '../core/transcript';
+import { applyDraftRows, buildCanonicalTaskIdentity, buildDiffPreviewItems, captureTranscriptJob, readTranscriptTaskIdentity, restoreCapturedRows } from '../core/transcript';
 import { generateCurrentLocalL0Draft, getCurrentL0TimingGeneration, waitForCurrentL0Timing } from './l0-timing-service';
 import {
   getL0TimingAvailability,
@@ -16,6 +16,8 @@ import {
   type L0TimingAvailability
 } from './l0-timing-availability';
 import { readPublishedPageTaskId } from './page-task-identity';
+import { readErrorTaskState, subscribeErrorTaskState } from '@nominy/babel-babel-runtime';
+import { runErrorTaskInitialFill } from './error-task-content';
 import type {
   CapturedAudioTrack,
   DraftRowResult,
@@ -111,6 +113,10 @@ function ensureStyles(): void {
     .bgd-toolbar-button[data-state="loading"] .bgd-spinner { display: inline-block; }
     .bgd-toolbar-button[data-state="loading"] .bgd-icon { display: none; }
     .bgd-toolbar-button .bgd-icon { font-size: 16px; line-height: 1; }
+    .bgd-toolbar-button .bgd-error-label { display: none; }
+    .bgd-toolbar-button[data-error-task="true"] { width: auto; padding-inline: 10px; }
+    .bgd-toolbar-button[data-error-task="true"] .bgd-error-label { display: inline; }
+    .bgd-toolbar-button[data-error-task="true"] .bgd-icon { display: none; }
     .bgd-timing-hover-panel { position: fixed; z-index: 2147483647; display: flex; align-items: center;
       opacity: 0; pointer-events: none; }
     .bgd-timing-hover-panel[data-open="true"] { opacity: 1; pointer-events: auto; }
@@ -138,6 +144,7 @@ export class DraftingOverlayController {
   private timingPanel: HTMLDivElement | null = null;
   private timingAvailability: L0TimingAvailability | null = null;
   private timingAvailabilityDispose: (() => void) | null = null;
+  private errorTaskDispose: (() => void) | null = null;
   private timingPanelHideTimer: number | null = null;
   private state: DraftSessionState = {
     capturedJob: null,
@@ -167,6 +174,7 @@ export class DraftingOverlayController {
         this.renderTimingPanel();
       });
     }
+    this.errorTaskDispose ??= subscribeErrorTaskState(() => this.syncErrorTaskButton());
     this.ensureMagicButton();
     this.ensureOverlay();
     this.render();
@@ -183,6 +191,7 @@ export class DraftingOverlayController {
       if (this.timingPanel) this.timingPanel.dataset.open = 'false';
     }
     this.ensureButton();
+    this.syncErrorTaskButton();
   }
 
   unmount(): void {
@@ -191,6 +200,8 @@ export class DraftingOverlayController {
     this.overlay?.remove();
     this.timingPanel?.remove();
     this.timingAvailabilityDispose?.();
+    this.errorTaskDispose?.();
+    this.errorTaskDispose = null;
     if (this.timingPanelHideTimer !== null) window.clearTimeout(this.timingPanelHideTimer);
     this.button = null;
     this.overlay = null;
@@ -206,6 +217,20 @@ export class DraftingOverlayController {
     this.timingPanel = null;
     this.timingAvailabilityDispose = null;
     this.timingPanelHideTimer = null;
+  }
+
+  private syncErrorTaskButton(): void {
+    if (!this.button) return;
+    const state = readErrorTaskState();
+    const wasErrorTask = this.button.dataset.errorTask === 'true';
+    this.button.dataset.errorTask = String(Boolean(state));
+    if (!this.busy) {
+      if (state || wasErrorTask) this.button.dataset.state =
+        state && ['waiting-audio', 'aligning', 'drafting'].includes(state.phase) ? 'loading' : state?.phase === 'error' ? 'error' : 'idle';
+      this.button.disabled = state?.phase === 'waiting-audio' || state?.phase === 'drafting';
+      this.button.setAttribute('aria-label', state ? 'Initial fill questionnaire' : 'Gold Draft');
+      this.button.title = state ? 'Fill only unanswered choices using Clef Omni and the aligned target-speaker clip. Review before Submit.' : '';
+    }
   }
 
   private ensureButton(): void {
@@ -230,13 +255,14 @@ export class DraftingOverlayController {
     button.innerHTML = `
       <span class="bgd-icon">\u{1FA84}</span>
       <span class="bgd-spinner bui-spinner"></span>
+      <span class="bgd-error-label">Initial fill</span>
     `;
     button.addEventListener('click', () => {
       void this.runMagicDraft();
     });
-    button.addEventListener('mouseenter', () => this.showTimingPanel());
+    button.addEventListener('mouseenter', () => { if (!readErrorTaskState()) this.showTimingPanel(); });
     button.addEventListener('mouseleave', () => this.scheduleTimingPanelHide());
-    button.addEventListener('focus', () => this.showTimingPanel());
+    button.addEventListener('focus', () => { if (!readErrorTaskState()) this.showTimingPanel(); });
     button.addEventListener('blur', () => this.scheduleTimingPanelHide());
 
     host.appendChild(button);
@@ -748,6 +774,21 @@ export class DraftingOverlayController {
   }
 
   private async runMagicDraft(): Promise<void> {
+    if (readErrorTaskState()) {
+      this.draftAbort?.abort(new DOMException('Initial fill superseded', 'AbortError'));
+      const controller = new AbortController();
+      this.draftAbort = controller;
+      this.setBusy(true);
+      this.setButtonState('loading', 'Initial fill…');
+      try {
+        if (await runErrorTaskInitialFill(controller.signal)) return;
+      } catch (error) {
+        if (!controller.signal.aborted) this.setButtonState('error', error instanceof Error ? error.message : 'Initial fill failed');
+        return;
+      } finally {
+        if (this.draftAbort === controller) { this.setBusy(false); this.syncErrorTaskButton(); }
+      }
+    }
     this.draftAbort?.abort(new DOMException('Draft superseded', 'AbortError'));
     const controller = new AbortController();
     this.draftAbort = controller;
@@ -841,7 +882,7 @@ export class DraftingOverlayController {
     if (capturedJob !== this.state.capturedJob || this.draftAbort?.signal.aborted) {
       throw new DOMException('Draft cancelled or superseded', 'AbortError');
     }
-    const current = { ...captureTranscriptJob(), audioDependent: capturedJob.audioDependent };
+    const current = { ...readTranscriptTaskIdentity(), audioDependent: capturedJob.audioDependent };
     if (buildCanonicalTaskIdentity(current) !== buildCanonicalTaskIdentity(capturedJob) ||
         (capturedJob.audioDependent !== false && !isAudioSelectionReady(document, capturedJob.jobId))) {
       throw new Error('The task or selected audio changed while drafting. Discard this draft and generate again for the current source.');
@@ -929,12 +970,8 @@ export class DraftingOverlayController {
       this.setBusy(this.busy);
     }
     await this.requireCurrentDraft(capturedJob, settings, timingGeneration);
-    const createdIds = new Set(created.map((mapping) => mapping.id));
-    if (createdIds.size !== response.rows.length || response.rows.some((row) => !createdIds.has(row.id))) {
-      throw new Error('Babel Helper returned incomplete or duplicate L0 row mappings.');
-    }
     const populatedJob = captureTranscriptJob();
-    const matchedRows = matchL0CreatedRows(response.rows, populatedJob.rows);
+    const matchedRows = joinL0CreatedRows(response.rows, created, populatedJob.rows);
     this.state.capturedJob = populatedJob;
     this.state.draftResponse = {
       draftRows: matchedRows.map(({ engineRow, capturedRow }) => ({

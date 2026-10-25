@@ -1,6 +1,7 @@
 import './local-model-offscreen';
 import './l0-timing-token';
 import './mai-broker';
+import './error-task-broker';
 import {
   AI_BROKER_EXTERNAL_MESSAGE_TYPE,
   AI_BROKER_INTERNAL_MESSAGE_TYPE,
@@ -47,7 +48,7 @@ export async function resolveBrokerCapabilities(
   return {
     transcribeSegment: settings.mode === 'local' ? transcribeSegmentL0 : remoteBrokerAvailable,
     transcribeSegmentL0,
-    redistributeText: settings.mode === 'local' ? remoteConfigured : remoteBrokerAvailable,
+    redistributeText: settings.mode !== 'local' && remoteBrokerAvailable,
     enhanceAudio
   };
 }

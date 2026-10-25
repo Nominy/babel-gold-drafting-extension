@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import {
   AUDIO_ENABLE_CAPTURE_MESSAGE_TYPE,
+  AUDIO_FLUSH_COMPLETE_MESSAGE_TYPE,
   AUDIO_FLUSH_REQUEST_MESSAGE_TYPE,
   AUDIO_RESPONSE_MESSAGE_TYPE,
   AUDIO_SOURCE_MESSAGE_TYPE,
@@ -202,16 +203,15 @@ test('intercepted audio keeps its capture-time lane when the registry URL rotate
     data
   }));
   const flush = async () => {
-    const done = new Promise<void>((resolve) => {
-      const onMessage = (event: MessageEvent) => {
-        if (event.data?.type !== 'test:flush-complete') return;
-        dom.window.removeEventListener('message', onMessage);
-        resolve();
-      };
-      dom.window.addEventListener('message', onMessage);
-    });
-    post({ type: AUDIO_FLUSH_REQUEST_MESSAGE_TYPE });
-    dom.window.postMessage({ type: 'test:flush-complete' }, '*');
+    const requestId = crypto.randomUUID();
+    const { promise: done, resolve } = Promise.withResolvers<void>();
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type !== AUDIO_FLUSH_COMPLETE_MESSAGE_TYPE || event.data.requestId !== requestId) return;
+      dom.window.removeEventListener('message', onMessage);
+      resolve();
+    };
+    dom.window.addEventListener('message', onMessage);
+    post({ type: AUDIO_FLUSH_REQUEST_MESSAGE_TYPE, requestId });
     await done;
   };
 
@@ -244,5 +244,46 @@ test('intercepted audio keeps its capture-time lane when the registry URL rotate
   assert.deepEqual(responses.map(({ url, speakerKey, trackLabel }) => ({ url, speakerKey, trackLabel })), [
     { url: signedUrl, speakerKey: 'speaker-1', trackLabel: 'Speaker 2' }
   ]);
+  dom.window.close();
+});
+
+test('flush completes only after the replay and any audio body still being read', async () => {
+  const dom = new JSDOM('<main></main>', { url: 'https://dashboard.babel.audio/transcription/RU-transcription' });
+  const audioUrl = 'https://audio.example.com/job-7/speaker-1.wav';
+  let releaseBody!: () => void;
+  dom.window.fetch = (async () => new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      releaseBody = () => { controller.enqueue(new Uint8Array([5, 6, 7])); controller.close(); };
+    }
+  }), { headers: { 'content-type': 'audio/wav' } })) as typeof fetch;
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, XMLHttpRequest: dom.window.XMLHttpRequest });
+  const moduleUrl = new URL('../src/content/audio-request-interceptor.ts', import.meta.url);
+  moduleUrl.search = '?case=flush-complete';
+  await import(moduleUrl.href);
+  const events: string[] = [];
+  const { promise: completed, resolve } = Promise.withResolvers<void>();
+  const { promise: sentinel, resolve: sentinelSeen } = Promise.withResolvers<void>();
+  dom.window.addEventListener('message', (event) => {
+    if (event.data?.type === AUDIO_RESPONSE_MESSAGE_TYPE) events.push(`audio:${[...new Uint8Array(event.data.bytes)].join(',')}`);
+    if (event.data?.type === 'test:sentinel') sentinelSeen();
+    if (event.data?.type === AUDIO_FLUSH_COMPLETE_MESSAGE_TYPE && event.data.requestId === 'flush-1') {
+      events.push('complete');
+      resolve();
+    }
+  });
+  const post = (data: Record<string, unknown>) => dom.window.dispatchEvent(new dom.window.MessageEvent('message', {
+    source: dom.window as unknown as MessageEventSource, data
+  }));
+
+  post({ type: AUDIO_ENABLE_CAPTURE_MESSAGE_TYPE });
+  await dom.window.fetch(audioUrl);
+  post({ type: AUDIO_FLUSH_REQUEST_MESSAGE_TYPE, requestId: 'flush-1' });
+  // An immediate completion would be queued before this later message.
+  dom.window.postMessage({ type: 'test:sentinel' }, '*');
+  await sentinel;
+  assert.deepEqual(events, [], 'completion waits for the pending body read');
+  releaseBody();
+  await completed;
+  assert.deepEqual(events, ['audio:5,6,7', 'complete']);
   dom.window.close();
 });
