@@ -455,6 +455,34 @@ test('all operations JSON-roundtrip bounded chunks and restore exact Blob bytes,
   assert.equal(runtimeTimingTracks.length, 1, 'a second timing request reuses the offscreen ASR result');
 });
 
+test('Local timing transfers and decodes only the original lane audio, never the selected enhanced mix', async () => {
+  const originalBytes = Uint8Array.from({ length: 1000 }, (_, index) => index % 7);
+  const runtimeTimingTracks: CapturedAudioTrack[][] = [];
+  const received: LocalModelOffscreenRequest[] = [];
+  const host = createLocalModelHost(async () => ({
+    isLocalTimingCurrent: async () => true,
+    generateLocalL0Timing: async (_settings, _job, tracks) => { runtimeTimingTracks.push(tracks); return timingResult; },
+    generateLocalL0DraftFromTiming: async () => draftResult,
+    generateLocalL0SegmentDraft: async () => 'segment'
+  }));
+  const client = createLocalModelClient(async (request) => {
+    received.push(request);
+    return host.handleRequest(JSON.parse(JSON.stringify({ ...request, target: 'offscreen' })) as LocalModelOffscreenRequest);
+  });
+  const enhanced: CapturedAudioTrack = { ...audioTracks[0], originalBlob: new Blob([originalBytes], { type: 'audio/wav' }), originalSource: 'original:track-1' };
+  await client.generateLocalL0Timing(DEFAULT_SETTINGS, job, [enhanced]);
+  const uploads = received.filter((request): request is LocalModelUploadRequest => request.operation === 'upload');
+  assert.equal(uploads.length, 1);
+  assert.equal(uploads[0].totalBytes, originalBytes.byteLength);
+  const timing = received.find((request) => request.operation === 'timing') as Extract<LocalModelOffscreenRequest, { operation: 'timing' }>;
+  assert.deepEqual(timing.audioTracks.map(({ originalSource, mimeType }) => ({ originalSource, mimeType })),
+    [{ originalSource: 'original:track-1', mimeType: 'audio/wav' }]);
+  const [track] = runtimeTimingTracks[0];
+  assert.equal(track.originalBlob, track.blob);
+  assert.equal(track.originalSource, 'original:track-1');
+  assert.deepEqual(new Uint8Array(await track.originalBlob!.arrayBuffer()), originalBytes);
+});
+
 test('pipelined uploads bound in-flight chunks, share readiness, and assemble reversed arrivals exactly', async () => {
   const bytes = new Uint8Array(LOCAL_MODEL_AUDIO_CHUNK_BYTES * 6 + 17);
   for (let index = 0; index < bytes.length; index++) bytes[index] = index % 251;
