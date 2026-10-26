@@ -343,7 +343,10 @@ test('native client streams a persistent hit after host restart using the curren
       generations++;
       return generateFixtureEnhancement(sources);
     }, onProgress).then(batch => ({ ...batch, provider: 'browser-local' as const })),
-    onProgress: (message) => { progress.push(message.progress); }
+    onProgress: (message) => {
+      if (message.event !== 'enhancement-progress') assert.fail('Timing progress reached an enhancement-only request.');
+      progress.push(message.progress);
+    }
   });
   let host = createHost();
   const client = createLocalModelClient((request) => host.handleRequest({ ...request, target: 'offscreen' }));

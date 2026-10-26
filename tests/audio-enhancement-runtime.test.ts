@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test, { type TestContext } from 'node:test';
+import test, { after, type TestContext } from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -46,6 +46,31 @@ function tracks(prefix: string) {
   });
 }
 
+// One bundle per process. Each fixture imports it under its own `?fixture=` URL, which yields a
+// fresh module instance bound to that fixture's artifact metadata and controlled neural boundary.
+const fixtureGlobal = (id: string) => `__zipFp32Fixture${id}`;
+const fixtureLookup = `globalThis[${JSON.stringify(fixtureGlobal(''))} + new URL(import.meta.url).searchParams.get('fixture')]`;
+let runtimeDirectory: string | undefined, runtimeBundle: Promise<string> | undefined;
+after(() => runtimeDirectory && rm(runtimeDirectory, { recursive: true, force: true }));
+function compiledRuntime(): Promise<string> {
+  runtimeBundle ??= (async () => {
+    runtimeDirectory = await mkdtemp(path.join(tmpdir(), 'babel-zip-fp32-'));
+    const outfile = path.join(runtimeDirectory, 'runtime.mjs');
+    await build({ entryPoints: [fileURLToPath(new URL('../src/core/audio-enhancement-runtime.ts', import.meta.url))],
+      outfile, bundle: true, platform: 'node', format: 'esm', target: 'node22', logLevel: 'silent', plugins: [{
+        name: 'controlled-neural-boundary', setup(builder) {
+          builder.onResolve({ filter: /^\.\/zipenhancer-webgpu$/ }, () => ({ path: 'engine', namespace: 'controlled-neural-boundary' }));
+          builder.onLoad({ filter: /.*/, namespace: 'controlled-neural-boundary' }, () => ({
+            contents: `const fixture = ${fixtureLookup};\nexport const createZipWebGpuEngine = (...args) => fixture.createEngine(...args);`, loader: 'js'
+          }));
+          builder.onLoad({ filter: /audio-enhancement-webgpu-model\.json$/ }, () => ({ contents: `export default ${fixtureLookup}.artifact;`, loader: 'js' }));
+        }
+      }] });
+    return pathToFileURL(outfile).href;
+  })();
+  return runtimeBundle;
+}
+
 let fixtureId = 0;
 async function runtimeFixture(t: TestContext, options: {
   artifactPrecision?: string;
@@ -53,8 +78,7 @@ async function runtimeFixture(t: TestContext, options: {
   tensors?: readonly { dataType: number }[];
   nodes?: readonly { op: string; attributes: Readonly<Record<string, unknown>> }[];
 } = {}) {
-  const directory = await mkdtemp(path.join(tmpdir(), 'babel-zip-fp32-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const runtimeUrl = await compiledRuntime();
   const weights = new Uint8Array([1, 2, 3, 4]), weightsSha256 = await enhancementSha256(weights.buffer);
   const plan = {
     checkpointSha256: modelArtifact.checkpointSha256, sourceGraphSha256: modelArtifact.sourceGraphSha256,
@@ -66,17 +90,7 @@ async function runtimeFixture(t: TestContext, options: {
   const artifact = { ...modelArtifact, sha256: 'a'.repeat(64), precision: options.artifactPrecision ?? 'float32',
     planSha256: await enhancementSha256(planBytes.buffer), weightsSha256, weightsByteLength: weights.byteLength
   };
-  const key = `__zipFp32Fixture${++fixtureId}`, outfile = path.join(directory, 'runtime.mjs');
-  await build({ entryPoints: [fileURLToPath(new URL('../src/core/audio-enhancement-runtime.ts', import.meta.url))],
-    outfile, bundle: true, platform: 'node', format: 'esm', target: 'node22', logLevel: 'silent', plugins: [{
-      name: 'controlled-neural-boundary', setup(builder) {
-        builder.onResolve({ filter: /^\.\/zipenhancer-webgpu$/ }, () => ({ path: 'engine', namespace: 'controlled-neural-boundary' }));
-        builder.onLoad({ filter: /.*/, namespace: 'controlled-neural-boundary' }, () => ({
-          contents: `export const createZipWebGpuEngine = (...args) => globalThis[${JSON.stringify(key)}](...args);`, loader: 'js'
-        }));
-        builder.onLoad({ filter: /audio-enhancement-webgpu-model\.json$/ }, () => ({ contents: JSON.stringify(artifact), loader: 'json' }));
-      }
-    }] });
+  const id = String(++fixtureId);
   const events: string[] = [], requests: ZipDspRequest[] = [], fetches: string[] = [];
   const engines: Array<{ disposed: boolean; disposal: PromiseWithResolvers<void> }> = [];
   let idle: (() => void) | undefined;
@@ -85,7 +99,7 @@ async function runtimeFixture(t: TestContext, options: {
     infer: async (magnitude: Float32Array, phase: Float32Array): Promise<Output> => enhanced(magnitude, phase),
     fetch: undefined as ((url: string, signal?: AbortSignal | null) => Promise<Response | undefined>) | undefined
   };
-  installGlobal(t, key, async (plan: { precision: string }, _weights: Uint8Array, options: { adapter: GPUAdapter }) => {
+  installGlobal(t, fixtureGlobal(id), { artifact, createEngine: async (plan: { precision: string }, _weights: Uint8Array, options: { adapter: GPUAdapter }) => {
     assert.equal(plan.precision, 'float32');
     assert.ok(engines.every(engine => engine.disposed), 'only one model/device may be resident');
     await options.adapter.requestDevice();
@@ -110,7 +124,7 @@ async function runtimeFixture(t: TestContext, options: {
         engine.disposal.resolve();
       }
     } as ZipWebGpuEngine;
-  });
+  } });
   class OwnedDspWorker extends EventTarget implements ZipDspWorkerPort {
     closed = false;
     readonly handle = createZipDspWorkerHandler((response, transfer) => {
@@ -155,8 +169,8 @@ async function runtimeFixture(t: TestContext, options: {
     if (url.endsWith('.weights.bin')) return new Response(weights);
     return new Response(planBytes);
   });
-  // Each test imports its independently bundled runtime with a controlled neural boundary.
-  const runtime = await import(pathToFileURL(outfile).href) as typeof EnhancementRuntime;
+  // Each test imports a fresh runtime instance with its own controlled neural boundary.
+  const runtime = await import(`${runtimeUrl}?fixture=${id}`) as typeof EnhancementRuntime;
   const disposeIdle = async () => {
     if (!idle) return;
     const callback = idle; idle = undefined;
@@ -168,7 +182,7 @@ async function runtimeFixture(t: TestContext, options: {
   return { runtime, controls, events, engines, requests, fetches, disposeIdle };
 }
 
-test('owner, cache and localOnly consumers use one FP32 engine and retain exact Original clocks', async t => {
+test('owner, cache and local-only consumers use one FP32 engine and retain exact Original clocks', async t => {
   const fixture = await runtimeFixture(t), originals = tracks('owner'), progress: AudioEnhancementProgress[] = [];
   const request: LocalModelEnhanceAudioRequest = {
     type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
@@ -217,7 +231,7 @@ test('owner, cache and localOnly consumers use one FP32 engine and retain exact 
   assert.equal(cached.cacheStatus, 'hit'); assert.equal(fixture.fetches.length, fetches);
   assert.equal(fixture.events.filter(event => event.startsWith('infer:')).length, runs);
   assert.equal(fixture.events.filter(event => event === 'adapter:acquire').length, probes);
-  await fixture.runtime.enhanceAudioTracks(tracks('volunteer'), undefined, { localOnly: true, cache: false });
+  await fixture.runtime.enhanceAudioTracks(tracks('volunteer'), undefined, { allowRemote: false, cache: false });
   assert.equal(fixture.engines.length, 1, 'the sole engine remains resident across lanes and consumers until idle disposal');
   assert.equal(fixture.events.filter(event => event === 'infer:float32').length, 4);
   await fixture.disposeIdle();

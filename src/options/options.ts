@@ -1,5 +1,4 @@
 import { ensureUiStyles, confirmDialog } from '@nominy/babel-extension-frontend';
-import { INFERENCE_RELEASE } from '../core/inference-release';
 import {
   LOCAL_MODEL_BASE_URL,
   LOCAL_MODEL_SAMPLE_URL,
@@ -12,16 +11,51 @@ import {
 import {
   getLocalModelStatus,
   getCachedBundleDescriptor,
-  importLocalModels,
   markLocalModelWebGpuTested,
   removeLocalModels,
   setupLocalModels,
-  type LocalModelStatus
+  type LocalModelStatus,
+  type LocalModelProgress,
+  type CachedBundleDescriptor
 } from '../core/local-model-bundle';
-import { transcribeLocalAudio } from '../core/local-model-runtime';
+import { testLocalModelSample } from '../core/local-model-client';
+import type { LocalModelSampleTestResult } from '../core/local-model-offscreen-protocol';
 import type { ExtensionSettings } from '../core/types';
 import type { VolunteerStatus } from '../core/volunteer-protocol';
+import { INFERENCE_RELEASE } from '../core/inference-release';
 const MAX_TEST_AUDIO_SECONDS = 15;
+export function assertLocalModelTestEvidence(
+  execution: LocalModelSampleTestResult['execution'],
+  descriptor: CachedBundleDescriptor
+): void {
+  const releasedPaths = Object.keys(INFERENCE_RELEASE.graphs);
+  if (!execution || execution.provider !== 'webgpu' || execution.shaderF16 !== true ||
+      execution.denoiseSteps !== 4 || execution.observedNeuralCpuFallback !== false ||
+      execution.bundleIdentity !== descriptor.identity ||
+      execution.asrCheckpointSha256 !== descriptor.source.asrCheckpointSha256 ||
+      execution.cDenoiseCheckpointSha256 !== descriptor.source.cDenoiseCheckpointSha256 ||
+      !execution.adapter || execution.adapter.isFallbackAdapter !== false ||
+      execution.adapter.shaderF16 !== true ||
+      execution.placementAudit?.method !== 'sha256-bound-source-nodes-and-webgpu-dispatch-profile' ||
+      execution.placementAudit.auditScope !== 'first-run-per-session' ||
+      execution.placementAudit.subsequentRuns !== 'not-profiled' ||
+      execution.placementAudit.graphOptimizations !== 'disabled' ||
+      execution.placementAudit.hostMetadataAllowed !== true ||
+      execution.placementAudit.graphs.length !== releasedPaths.length ||
+      releasedPaths.some((path) => {
+        const graph = execution.placementAudit.graphs.find((candidate) => candidate.path === path);
+        const file = descriptor.files.find((candidate) => candidate.path === path);
+        const releasedSha256 = (INFERENCE_RELEASE.graphs as Record<string, string>)[path];
+        return !graph || !file || graph.sha256 !== file.sha256 || file.sha256 !== releasedSha256 ||
+          !Number.isSafeInteger(graph.requiredGpuNodes) || graph.requiredGpuNodes <= 0 ||
+          graph.verifiedGpuNodes !== graph.requiredGpuNodes ||
+          !Number.isSafeInteger(graph.gpuPrograms) || graph.gpuPrograms < graph.requiredGpuNodes ||
+          !Number.isSafeInteger(graph.verifiedRuns) || graph.verifiedRuns < 1;
+      })) {
+    throw new Error('The test did not prove complete local ensemble WebGPU execution with the current checkpoint bundle. No local activation or cloud fallback occurred.');
+  }
+}
+
 function requireElement<T extends HTMLElement>(selector: string): T {
   const element = document.querySelector(selector);
   if (!(element instanceof HTMLElement)) {
@@ -49,12 +83,13 @@ function formatByteCount(bytes: number): string {
 }
 export interface OptionsDependencies {
   fetchResource: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
-  transcribeAudio: typeof transcribeLocalAudio;
+  /** Runs the sample in the offscreen inference owner, which admits the not-yet-tested bundle. */
+  transcribeAudio: (audio: Blob, options: { maxDurationSeconds: number }) => Promise<LocalModelSampleTestResult>;
   volunteerStatus?: () => Promise<VolunteerStatus>;
 }
 const DEFAULT_OPTIONS_DEPENDENCIES: OptionsDependencies = {
   fetchResource: globalThis.fetch.bind(globalThis),
-  transcribeAudio: transcribeLocalAudio
+  transcribeAudio: testLocalModelSample
 };
 export async function boot(overrides: Partial<OptionsDependencies> = {}): Promise<void> {
   ensureUiStyles();
@@ -87,10 +122,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
   if (volunteerLabel) volunteerLabel.textContent = "Volunteer GPU for other users' ZipEnhancer / L0 audio";
   if (volunteerDescription) volunteerDescription.textContent = 'Off for new installs. This permits downloading other users’ audio and using your GPU/network. ZipEnhancer needs a supported GPU; L0 also needs its verified downloaded bundle. Save Settings to apply.';
   const localModelDownloadButton = requireElement<HTMLButtonElement>('[data-role="local-model-download"]');
-  const localModelFolderInput = requireElement<HTMLInputElement>('#localModelFolder');
   const localModelStopButton = requireElement<HTMLButtonElement>('[data-role="local-model-stop"]');
-  const offlineDistribution = INFERENCE_RELEASE.distribution === 'offline-folder';
-  localModelDownloadButton.textContent = offlineDistribution ? 'Install model folder' : 'Download';
   const localModelRemoveButton = requireElement<HTMLButtonElement>('[data-role="local-model-remove"]');
   const localModelTestAudioInput = requireElement<HTMLInputElement>('#localModelTestAudio');
   const localModelTestButton = requireElement<HTMLButtonElement>('[data-role="local-model-test"]');
@@ -106,7 +138,8 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     totalBytes: 0
   };
   let localModelOperationRunning = false;
-  let localModelImportController: AbortController | undefined;
+  let localModelDownloadController: AbortController | undefined;
+  let localModelPhase: LocalModelProgress['phase'];
   let localModelNotice = '';
   let localModelNoticeIsError = false;
   let localModelTestSucceeded = false;
@@ -120,9 +153,8 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     volunteerInferenceEnabledInput.disabled = IS_DEV_C_DENOISE || localModelOperationRunning;
     localModelTestAudioInput.disabled = localModelOperationRunning || localModelStatus.state !== 'ready';
     localModelDownloadButton.disabled = localModelOperationRunning;
-    localModelFolderInput.disabled = localModelOperationRunning;
-    localModelStopButton.hidden = !localModelImportController;
-    localModelStopButton.disabled = !localModelImportController || localModelImportController.signal.aborted;
+    localModelStopButton.hidden = !localModelDownloadController;
+    localModelStopButton.disabled = !localModelDownloadController || localModelDownloadController.signal.aborted;
     localModelRemoveButton.disabled = localModelOperationRunning;
     localModelTestButton.disabled =
       localModelOperationRunning || localModelStatus.state !== 'ready' || !hasAudioFile;
@@ -139,24 +171,26 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     if (localModelNotice) {
       localModelStatusElement.textContent = localModelNotice;
     } else if (localModelStatus.state === 'ready') {
+      const compact = localModelStatus.source && 'compact' in localModelStatus.source ? localModelStatus.source.compact : undefined;
       localModelStatusElement.textContent =
-        `Local ASR + C-denoise + ensemble bundle — ${formatByteCount(localModelStatus.totalBytes)} verified and cached. ` +
+        (compact?.privateEvaluation ? 'Private evaluation only — the quality gate has not passed. ' : '') +
+        `Local ASR + ${compact ? 'shared-trunk' : 'C-denoise + ensemble'} bundle — ${formatByteCount(localModelStatus.totalBytes)} verified and cached. ` +
         (localModelStatus.tested ? 'WebGPU audio test passed for this bundle.' : 'Run the complete WebGPU audio test before use.') +
         ` ASR ${localModelStatus.source?.asrCheckpointSha256 ?? 'unknown'}; ` +
         `C-denoise ${localModelStatus.source?.cDenoiseCheckpointSha256 ?? 'unknown'}.`;
     } else if (localModelStatus.state === 'downloading') {
       const currentPath = localModelStatus.currentPath ? ` (${localModelStatus.currentPath})` : '';
       localModelStatusElement.textContent =
-        `${offlineDistribution ? 'Importing and verifying' : 'Downloading'} ${formatByteCount(localModelStatus.completedBytes)} of ` +
+        `${localModelPhase === 'verifying' ? 'Verifying' : localModelPhase === 'saving' ? 'Saving' : 'Downloading'} ${formatByteCount(localModelStatus.completedBytes)} of ` +
         `${formatByteCount(localModelStatus.totalBytes)}${currentPath}`;
     } else if (localModelStatus.state === 'stopped') {
       localModelStatusElement.textContent =
-        'Import stopped. Completed checksum-verified files are retained; select the same matching model folder to resume. No partial bundle was activated.';
+        'Download stopped. Verified chunks are retained; click Download models to resume. No partial bundle was activated.';
     } else if (localModelStatus.state === 'error') {
       localModelStatusElement.textContent =
-        localModelStatus.error || 'Local model setup failed. Select the complete matching model folder and try again.';
+        localModelStatus.error || 'Local model setup failed. Click Download models to retry.';
     } else {
-      localModelStatusElement.textContent = 'Not installed. Import the complete model folder once, then pass its six-graph WebGPU audio test. Subsequent drafting is fully local; no LLM or API key is required. Hardware WebGPU is required.';
+      localModelStatusElement.textContent = 'Not installed. Download the complete model bundle once, then pass its complete-ensemble WebGPU audio test. Subsequent drafting is fully local; no LLM or API key is required. Hardware WebGPU is required.';
     }
   };
   const refreshLocalModelStatus = async (): Promise<void> => {
@@ -252,6 +286,8 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     localSettings.hidden = !local;
     cloudKeySettings.hidden = local;
     openRouterApiKeyInput.disabled = local;
+    requireElement<HTMLElement>('[data-role="enhancement-network-settings"]').hidden = local;
+    audioEnhancementBackendSelect.disabled = local;
     const goldLlmSettings = requireElement<HTMLElement>('[data-role="gold-llm-settings"]');
     goldLlmSettings.hidden = !advanced;
     l0DontRunLlmInput.disabled = !advanced;
@@ -287,78 +323,74 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
   localModelTestAudioInput.addEventListener('change', renderLocalModelControls);
   localModelsEnabledInput.addEventListener('change', () => { void refreshVolunteerStatus(); });
   volunteerInferenceEnabledInput.addEventListener('change', () => { void refreshVolunteerStatus(); });
-  const installModels = (selectedFiles?: File[]): void => {
+  const installModels = (): void => {
     if (!showsLocalModels() || localModelOperationRunning) return;
-    if (offlineDistribution && !selectedFiles?.length) return;
     localModelTestSucceeded = false;
     localModelsEnabledInput.checked = false;
     localModelOperationRunning = true;
-    const importController = offlineDistribution ? new AbortController() : undefined;
-    localModelImportController = importController;
+    const controller = new AbortController();
+    localModelDownloadController = controller;
+    localModelPhase = 'downloading';
     localModelNotice = '';
     localModelNoticeIsError = false;
     localModelStatus = { state: 'downloading', completedBytes: 0, totalBytes: 0 };
     renderLocalModelControls();
-    void (offlineDistribution
-      ? Promise.resolve()
-      : requestHostPermission(LOCAL_MODEL_BASE_URL, 'download the model bundle'))
-      .then(() => saveSettings({ ...persistedSettings, localModelsEnabled: false }))
+    const checkStopped = (): void => {
+      if (controller.signal.aborted) throw new DOMException('Download stopped', 'AbortError');
+    };
+    void requestHostPermission(LOCAL_MODEL_BASE_URL, 'download the model bundle')
+      .then(() => {
+        checkStopped();
+        return saveSettings({ ...persistedSettings, localModelsEnabled: false });
+      })
       .then((saved) => {
         persistedSettings = saved;
+        checkStopped();
         void refreshVolunteerStatus();
-        const onProgress = (progress: { completedBytes: number; totalBytes: number; currentPath?: string }): void => {
+        return setupLocalModels(LOCAL_MODEL_BASE_URL, (progress: LocalModelProgress) => {
           localModelStatus = { state: 'downloading', ...progress };
+          localModelPhase = progress.phase;
           renderLocalModelControls();
-        };
-        return offlineDistribution
-          ? importLocalModels(LOCAL_MODEL_BASE_URL, selectedFiles!, onProgress, importController!.signal)
-          : setupLocalModels(LOCAL_MODEL_BASE_URL, onProgress);
+        }, controller.signal);
       })
       .then((readyStatus) => {
+        if (readyStatus.state !== 'ready') {
+          throw new Error(readyStatus.error || 'Download ended without a verified ready bundle.');
+        }
         localModelStatus = readyStatus;
-        localModelNotice = 'Installation complete and verified. Run a short audio test of all six graphs on hardware WebGPU before use. Subsequent drafting is fully local; no LLM or API key is required.';
+        localModelTestSucceeded = readyStatus.tested === true;
+        localModelNotice = localModelTestSucceeded
+          ? 'Installation verified. The complete-ensemble WebGPU audio test has already passed for this bundle. Subsequent drafting is fully local; no LLM or API key is required.'
+          : 'Installation complete and verified; audio test not yet run. Run a short audio test of every released graph on hardware WebGPU before use. Subsequent drafting is fully local; no LLM or API key is required.';
         localModelNoticeIsError = false;
       })
       .catch((error) => {
         if (error instanceof Error && error.name === 'AbortError') {
           localModelStatus = { ...localModelStatus, state: 'stopped' };
-          localModelNotice = 'Import stopped. Completed checksum-verified files are retained; select the same matching model folder to resume. No partial bundle was activated.';
+          localModelNotice = 'Download stopped. Verified chunks are retained; click Download models to resume. No partial bundle was activated.';
           localModelNoticeIsError = false;
           return;
         }
         const message = error instanceof Error ? error.message : String(error);
-        localModelStatus = { state: 'error', completedBytes: 0, totalBytes: 0, error: message };
-        localModelNotice = offlineDistribution
-          ? `Model folder import failed: ${message} Select the complete matching release folder to retry; verified cached files can be reused. No network download was attempted.`
-          : `Model download failed: ${message}`;
+        const context = `${localModelPhase ?? 'downloading'}${localModelStatus.currentPath ? ` ${localModelStatus.currentPath}` : ''}`;
+        localModelStatus = { ...localModelStatus, state: 'error', error: message };
+        localModelNotice = `Model download failed (${context}): ${message}`;
         localModelNoticeIsError = true;
       })
       .finally(() => {
-        localModelImportController = undefined;
+        localModelDownloadController = undefined;
         localModelOperationRunning = false;
         renderLocalModelControls();
       });
   };
   localModelStopButton.addEventListener('click', () => {
-    if (!localModelImportController || localModelImportController.signal.aborted) return;
-    localModelImportController.abort();
-    localModelNotice = 'Stopping import… Waiting for the current read, checksum or cache write to finish. Verified whole files will be retained for resume; no partial bundle will be activated.';
+    if (!localModelDownloadController || localModelDownloadController.signal.aborted) return;
+    localModelDownloadController.abort();
+    localModelNotice = 'Stopping download… Waiting for the current network, checksum or cache operation to drain. Verified chunks will be retained for resume; no partial bundle will be activated.';
     localModelNoticeIsError = false;
     renderLocalModelControls();
   });
-  localModelDownloadButton.addEventListener('click', () => {
-    if (!showsLocalModels() || localModelOperationRunning) return;
-    if (!offlineDistribution) {
-      installModels();
-      return;
-    }
-    localModelFolderInput.value = '';
-    localModelFolderInput.click();
-  });
-  localModelFolderInput.addEventListener('change', () => {
-    const files = Array.from(localModelFolderInput.files ?? []);
-    if (files.length) installModels(files);
-  });
+  localModelDownloadButton.addEventListener('click', installModels);
   localModelRemoveButton.addEventListener('click', async () => {
     if (!showsLocalModels() || localModelOperationRunning) return;
     if (!(await confirmDialog({ accent: 'purple', title: 'Remove local models?', message: 'Remove the downloaded local model bundle and disable local browser models?', confirmLabel: 'Remove models' }))) {
@@ -400,35 +432,9 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     localModelNotice = 'Decoding this sample and testing local ASR + C-denoise and the approved ensemble on WebGPU…';
     renderLocalModelControls();
     const descriptor = await getCachedBundleDescriptor(LOCAL_MODEL_BASE_URL);
-    if (!descriptor) throw new Error('Install and verify the complete local ensemble folder before testing.');
-    const result = await dependencies.transcribeAudio(file, {
-      maxDurationSeconds: MAX_TEST_AUDIO_SECONDS, allowUntestedBundle: true
-    });
-    const execution = result.execution;
-    if (!execution || execution.provider !== 'webgpu' || execution.shaderF16 !== true ||
-        execution.denoiseSteps !== 4 || execution.neuralCpuFallback !== false ||
-        execution.bundleIdentity !== descriptor.identity ||
-        execution.asrCheckpointSha256 !== descriptor.source.asrCheckpointSha256 ||
-        execution.cDenoiseCheckpointSha256 !== descriptor.source.cDenoiseCheckpointSha256 ||
-        !execution.adapter || execution.adapter.isFallbackAdapter !== false ||
-        execution.adapter.shaderF16 !== true ||
-        execution.placementAudit?.method !== 'sha256-bound-source-nodes-and-webgpu-dispatch-profile' ||
-        execution.placementAudit.graphOptimizations !== 'disabled' ||
-        execution.placementAudit.hostMetadataAllowed !== true ||
-        execution.placementAudit.graphs.length !== 6 ||
-        ['asr/v3_ctc.onnx', 'punctuation/context.fp16.onnx', 'punctuation/denoise.fp16.onnx',
-          'ensemble/base.onnx', 'ensemble/surface.onnx', 'ensemble/events.onnx'].some((path) => {
-          const graph = execution.placementAudit.graphs.find((candidate) => candidate.path === path);
-          const file = descriptor.files.find((candidate) => candidate.path === path);
-          return !graph || !file || graph.sha256 !== file.sha256 ||
-            !Number.isSafeInteger(graph.requiredGpuNodes) || graph.requiredGpuNodes <= 0 ||
-            graph.verifiedGpuNodes !== graph.requiredGpuNodes ||
-            !Number.isSafeInteger(graph.gpuPrograms) || graph.gpuPrograms < graph.requiredGpuNodes ||
-            !Number.isSafeInteger(graph.verifiedRuns) ||
-            graph.verifiedRuns < (path === 'punctuation/denoise.fp16.onnx' ? 4 : 1);
-        })) {
-      throw new Error('The test did not prove complete local ensemble WebGPU execution with the current checkpoint bundle. No local activation or cloud fallback occurred.');
-    }
+    if (!descriptor) throw new Error('Download and verify the complete local ensemble bundle before testing.');
+    const result = await dependencies.transcribeAudio(file, { maxDurationSeconds: MAX_TEST_AUDIO_SECONDS });
+    assertLocalModelTestEvidence(result.execution, descriptor);
     const transcript = result.text.trim() || '[No speech recognized]';
     localModelNotice = `Test succeeded (${result.durationSeconds.toFixed(1)}s): ${transcript}`;
     await markLocalModelWebGpuTested(LOCAL_MODEL_BASE_URL, descriptor.identity);
@@ -515,7 +521,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
       : {
           ...persistedSettings,
           mode: modeSelect.value === 'local' ? 'local' : 'simple',
-          audioEnhancementBackend: audioEnhancementBackendSelect.value,
+          audioEnhancementBackend: modeSelect.value === 'local' ? persistedSettings.audioEnhancementBackend : audioEnhancementBackendSelect.value,
           ...(modeSelect.value === 'local'
             ? { volunteerInferenceEnabled: IS_DEV_C_DENOISE
                 ? persistedSettings.volunteerInferenceEnabled
@@ -530,7 +536,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
       localModelStatus = currentStatus;
       renderLocalModelControls();
       if (currentStatus.state !== 'ready') {
-        throw new Error('Install and verify the complete model folder before enabling local browser models.');
+        throw new Error('Download and verify the complete model bundle before enabling local browser models.');
       }
       if (!localModelTestSucceeded || !currentStatus.tested) {
         throw new Error('Test the ready local model bundle with a short audio sample before enabling it.');
@@ -538,7 +544,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     };
     void validateLocalModels()
       .then(() =>
-        settingsToSave.audioEnhancementBackend === 'swarm'
+        settingsToSave.mode !== 'local' && settingsToSave.audioEnhancementBackend === 'swarm'
           ? requestHostPermission(settingsToSave.l0CustomBaseUrl, 'use remote ZipEnhancer inference')
           : advanced && settingsToSave.l0ReplacementPreviewEnabled && !settingsToSave.localModelsEnabled
             ? requestHostPermission(settingsToSave.l0CustomBaseUrl, 'use the custom L0 endpoint')

@@ -1,6 +1,6 @@
 import { readAudioEnhancementState } from '@nominy/babel-babel-runtime';
 import { PAGE_TASK_ID_ATTRIBUTE } from './audio-intercept-protocol';
-import { dispatchTranscriptEvent, parseTranscriptEvent, TRANSCRIPT_REQUEST_EVENT, TRANSCRIPT_RESPONSE_EVENT, type TranscriptRequest, type TranscriptResponse } from './transcript-protocol';
+import { dispatchTranscriptEvent, parseTranscriptEvent, TRANSCRIPT_REQUEST_EVENT, TRANSCRIPT_RESPONSE_EVENT, type TranscriptRequest, type TranscriptResponse, type TranscriptTaskIdentity } from './transcript-protocol';
 import type { ApplyDraftResult, DiffPreviewItem, DraftRowResult, TranscriptJob, TranscriptRow } from './types';
 
 
@@ -15,16 +15,21 @@ export function buildJobId(locationLike: Pick<Location, 'pathname' | 'search'> =
   return explicitId || `${pathname}${search}`;
 }
 
+/** Rows matter only for an unscoped (route-derived) task; native identities are task-scoped. */
 export function buildCanonicalTaskIdentity(
-  job: Pick<TranscriptJob, 'jobId' | 'rows' | 'taskScoped' | 'audioVariantKey' | 'audioDependent'>
+  job: Pick<TranscriptJob, 'jobId' | 'taskScoped' | 'audioVariantKey' | 'audioDependent'> & { rows?: TranscriptRow[] }
 ): string {
-  const processedRecordingIds = job.rows
-    .map((row) => row.processedRecordingId?.trim() || '')
-    .filter(Boolean);
-  const laneValues = processedRecordingIds.length > 0
-    ? processedRecordingIds
-    : job.rows.map((row) => row.speakerKey.trim()).filter(Boolean);
-  const stableLaneIds = job.taskScoped ? [] : Array.from(new Set(laneValues)).sort();
+  let stableLaneIds: string[] = [];
+  if (!job.taskScoped) {
+    const rows = job.rows ?? [];
+    const processedRecordingIds = rows
+      .map((row) => row.processedRecordingId?.trim() || '')
+      .filter(Boolean);
+    const laneValues = processedRecordingIds.length > 0
+      ? processedRecordingIds
+      : rows.map((row) => row.speakerKey.trim()).filter(Boolean);
+    stableLaneIds = Array.from(new Set(laneValues)).sort();
+  }
   return JSON.stringify({
     version: 1,
     baseTaskId: job.jobId.trim(),
@@ -33,10 +38,10 @@ export function buildCanonicalTaskIdentity(
   });
 }
 
-export function captureTranscriptJob(
-  root: ParentNode = document,
-  locationLike: Pick<Location, 'pathname' | 'search'> = window.location
-): TranscriptJob {
+function requestNative(
+  root: ParentNode,
+  operation: 'capture' | 'identity'
+): { documentRef: Document; response: TranscriptResponse | undefined } {
   const documentRef = 'documentElement' in root ? root as Document : (root as Node).ownerDocument;
   if (!documentRef) throw new Error('Native transcript document is unavailable.');
   const requestId = crypto.randomUUID();
@@ -47,25 +52,49 @@ export function captureTranscriptJob(
   };
   documentRef.addEventListener(TRANSCRIPT_RESPONSE_EVENT, receive);
   try {
-    dispatchTranscriptEvent(documentRef, TRANSCRIPT_REQUEST_EVENT, { version: 1, requestId, operation: 'capture' });
+    dispatchTranscriptEvent(documentRef, TRANSCRIPT_REQUEST_EVENT, { version: 1, requestId, operation });
   } finally {
     documentRef.removeEventListener(TRANSCRIPT_RESPONSE_EVENT, receive);
   }
-  const response = pending.response;
-  if (!response) {
-    // Audio identity remains available before transcript mount. This is not an
-    // editable snapshot: apply always requires a live MAIN-world capture.
-    const taskId = documentRef.documentElement?.getAttribute(PAGE_TASK_ID_ATTRIBUTE)?.trim();
-    const audio = readAudioEnhancementState(documentRef);
-    return {
-      jobId: taskId || buildJobId(locationLike), rows: [], readOnly: true,
-      ...(taskId ? { taskScoped: true } : {}),
-      ...(taskId && audio?.taskId === taskId && audio.strength > 0 ? { audioVariantKey: audio.variantKey } : {})
-    };
-  }
-  if (!response.ok) throw new Error(response.error);
+  if (pending.response && !pending.response.ok) throw new Error(pending.response.error);
+  return { documentRef, response: pending.response };
+}
+
+function unmountedTaskIdentity(documentRef: Document, locationLike: Pick<Location, 'pathname' | 'search'>): TranscriptTaskIdentity {
+  // Audio identity remains available before transcript mount. This is not an
+  // editable snapshot: apply always requires a live MAIN-world capture.
+  const taskId = documentRef.documentElement?.getAttribute(PAGE_TASK_ID_ATTRIBUTE)?.trim();
+  const audio = readAudioEnhancementState(documentRef);
+  return {
+    jobId: taskId || buildJobId(locationLike), readOnly: true,
+    ...(taskId ? { taskScoped: true } : {}),
+    ...(taskId && audio?.taskId === taskId && audio.strength > 0 ? { audioVariantKey: audio.variantKey } : {})
+  };
+}
+
+export function captureTranscriptJob(
+  root: ParentNode = document,
+  locationLike: Pick<Location, 'pathname' | 'search'> = window.location
+): TranscriptJob {
+  const { documentRef, response } = requestNative(root, 'capture');
+  if (!response) return { ...unmountedTaskIdentity(documentRef, locationLike), rows: [] };
   if (!('job' in response)) throw new Error('Invalid native transcript capture response.');
   return response.job;
+}
+
+/**
+ * Reads only the native task/source identity for ownership guards. It equals
+ * the identity of a full capture taken at the same moment, without filtering,
+ * sorting, or serializing transcript rows.
+ */
+export function readTranscriptTaskIdentity(
+  root: ParentNode = document,
+  locationLike: Pick<Location, 'pathname' | 'search'> = window.location
+): TranscriptTaskIdentity {
+  const { documentRef, response } = requestNative(root, 'identity');
+  if (!response) return unmountedTaskIdentity(documentRef, locationLike);
+  if (!('identity' in response)) throw new Error('Invalid native transcript identity response.');
+  return response.identity;
 }
 
 export function applyDraftRows(

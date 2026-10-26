@@ -27,7 +27,7 @@ async function prepare() {
   const enhanced = await enhanceAudioTracks([0, 1].map(index => ({
     trackId: `preflight:${index}`, speakerKey: `preflight:${index}`, trackLabel: 'GPU preflight',
     source: 'trusted-backend', mimeType: 'audio/wav', blob: sample
-  })), undefined, { localOnly: true, cache: false, taskId: 'backend-preflight' });
+  })), undefined, { allowRemote: false, cache: false, taskId: 'backend-preflight' });
   if (enhanced.provider !== 'browser-local' || enhanced.tracks.length !== 2 ||
       enhanced.tracks.some(track => track.bytes.byteLength !== track.metadata.totalBytes)) {
     throw new Error('ZipEnhancer GPU preflight did not return a complete pair.');
@@ -67,7 +67,7 @@ async function enhance(value: unknown, audio: Record<string, string>, emit: Back
     const { phase, trackId, trackIndex, trackCount, completedChunks, totalChunks } = progress;
     previous = parseEnhancementWorkerProgress({ phase, trackId, trackIndex, trackCount, completedChunks, totalChunks }, payload, previous);
     await emit({ progress: previous });
-  }, { localOnly: true, cache: false, taskId: payload.taskId });
+  }, { allowRemote: false, cache: false, taskId: payload.taskId });
   if (batch.provider !== 'browser-local' || batch.model !== payload.model.id ||
       batch.modelSha256 !== payload.model.sha256 || batch.tracks.length !== 2) throw new Error('Invalid backend enhancement result.');
   for (let index = 0; index < batch.tracks.length; index++) {

@@ -161,15 +161,17 @@ test('L0 broker capability uses the fixed supplier readiness for opt-in and remo
   });
   assert.equal(failedStatusCapabilities.transcribeSegmentL0, false);
 
-  const ownTaskSettings = { ...DEFAULT_SETTINGS, mode: 'local' as const, openRouterApiKey: '', aiBrokerProvider: 'local-gemini-nano' as const };
-  const untested = await resolveBrokerCapabilities(ownTaskSettings, async () => ({
-    state: 'ready', completedBytes: 1, totalBytes: 1, tested: false
-  }));
-  assert.deepEqual(untested, { transcribeSegment: false, transcribeSegmentL0: false, redistributeText: false, enhanceAudio: true });
-  const tested = await resolveBrokerCapabilities(ownTaskSettings, async () => ({
-    state: 'ready', completedBytes: 1, totalBytes: 1, tested: true
-  }));
-  assert.deepEqual(tested, { transcribeSegment: true, transcribeSegmentL0: true, redistributeText: false, enhanceAudio: true });
+  for (const key of ['', 'saved-cloud-key']) {
+    const ownTaskSettings = { ...DEFAULT_SETTINGS, mode: 'local' as const, openRouterApiKey: key, aiBrokerProvider: 'local-gemini-nano' as const };
+    const untested = await resolveBrokerCapabilities(ownTaskSettings, async () => ({
+      state: 'ready', completedBytes: 1, totalBytes: 1, tested: false
+    }));
+    assert.deepEqual(untested, { transcribeSegment: false, transcribeSegmentL0: false, redistributeText: false, enhanceAudio: true });
+    const tested = await resolveBrokerCapabilities(ownTaskSettings, async () => ({
+      state: 'ready', completedBytes: 1, totalBytes: 1, tested: true
+    }));
+    assert.deepEqual(tested, { transcribeSegment: true, transcribeSegmentL0: true, redistributeText: false, enhanceAudio: true });
+  }
   for (const mode of ['simple', 'advanced', 'local'] as const) {
     const capabilities = await resolveBrokerCapabilities({ ...DEFAULT_SETTINGS, mode, openRouterApiKey: '' }, async () => {
       throw new Error('ASR is not installed');
@@ -214,12 +216,18 @@ test('saved Local settings with a key and LLM enabled migrate without provider c
     } } },
     fetch: async () => { providerCalls += 1; return new Response('{"error":"Provider request observed, not sent"}', { status: 400 }); }
   });
+  // The MAIN bridge always reports native, task-scoped identities.
+  const nativeJob: TranscriptJob = { ...job, taskScoped: true };
   dom.window.document.addEventListener(TRANSCRIPT_REQUEST_EVENT, (event) => {
     const request = parseTranscriptEvent(event) as TranscriptRequest;
-    assert.equal(request.operation, 'capture');
-    dispatchTranscriptEvent(dom.window.document, TRANSCRIPT_RESPONSE_EVENT, {
-      version: 1, requestId: request.requestId, ok: true, job
-    });
+    const { requestId } = request;
+    if (request.operation === 'capture') {
+      dispatchTranscriptEvent(dom.window.document, TRANSCRIPT_RESPONSE_EVENT, { version: 1, requestId, ok: true, job: nativeJob });
+    } else {
+      assert.equal(request.operation, 'identity');
+      const { rows: _rows, ...identity } = nativeJob;
+      dispatchTranscriptEvent(dom.window.document, TRANSCRIPT_RESPONSE_EVENT, { version: 1, requestId, ok: true, identity });
+    }
   });
   const local = await loadSettings();
   assert.equal(local.openRouterApiKey, 'saved-key');

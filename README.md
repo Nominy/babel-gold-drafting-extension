@@ -16,6 +16,8 @@ Load `babel-gold-drafting-extension/` unpacked in `chrome://extensions`. Run `np
 
 `build` preserves the version. Use `npm run version:patch` explicitly when preparing a new release. The manifest includes the official public identity key so the unpacked extension keeps its normal broker identity.
 
+`npm run build` is a development build: it emits source maps, reuses verified hashes and copies for unchanged assets, and incrementally synchronizes the owned unpacked directory (including removal of stale files). `npm run build:watch` watches bundles but does not synchronize the unpacked directory; run `npm run sync:unpacked` after a watch rebuild before reloading it. `npm run build:core` is the release build: it rechecks all asset digests, omits source maps and removes maps left by development builds. Packaging invokes `build:core` without updating the unpacked installation. Only the JSEP ORT loader/WASM pair is shipped. Development input-cache records live in `node_modules/.cache/babel-gold-build/`; removing them forces re-verification on the next development build.
+
 ## Current Babel editor integration
 
 Capture, Apply Draft and Restore Original use the current native turn/Slate
@@ -36,11 +38,25 @@ A native apply already in progress is not interrupted halfway through. L0
 replacement carries the originating review action and complete expected rows to
 Helper, rather than treating whichever task happens to be visible as its target.
 
+Replacement verification joins Helper's returned annotation IDs to a fresh native
+capture, then checks exact row coverage, lane, displayed timing and final text.
+Identical turns are not fuzzy-matched. Ownership guards read only task/source
+identity; full transcript snapshots remain reserved for capture and apply checks.
+
+Local timing checks the worker's model-validated cache before capturing or
+uploading audio, and a Draft joining automatic timing reuses its completed result.
+The host retains full model/ensemble snapshots for drafting; content receives only
+task identity and lane word timings. Audio uploads use at most four concurrent
+512 KiB chunks per transfer, one upload-scoped document-readiness check, and indexed
+host assembly. Page capture flushes acknowledge actual replay/body-read completion;
+audio-arrival events wake missing-audio waits, with bounded fallback timers when
+an event or interceptor is unavailable.
+
 ## Packaged ZipEnhancer runtime
 
-With matching Babel Helper installed, default-enabled **ZipEnhancer audio** automatically enhances both loaded speaker lanes. **Review Grader is not required** for UI, capture, caching, local inference or remote processing. Options → **ZipEnhancer processing** is available in Local, Cloud (Simple), and Advanced modes. **Automatic (prefer local GPU)** uses hardware WebGPU when supported; **Remote inference (official first, then swarm)** uses remote processing even on a capable GPU. Save Settings, then reload the current task to start its next enhancement with that choice. The preference is independent of transcription mode and volunteering. The package contains one optimized FP32 plan and 8.39 MB of original weights, not a mixed model plus a second recovery model. No CPU inference engine or downloaded C-denoise/ASR bundle is required.
+With matching Babel Helper installed, default-enabled **ZipEnhancer audio** automatically enhances both loaded speaker lanes. **Review Grader is not required** for UI, capture, caching, local inference or remote processing. **Local** mode always uses on-device WebGPU enhancement; it hides the remote selector and ignores a previously saved Remote preference without deleting it. In Cloud (Simple) and Advanced, Options → **ZipEnhancer processing** offers **Automatic (prefer local GPU)** or **Remote inference (official first, then swarm)**. Save Settings and reload the task to apply a changed choice. Volunteering is separate. The package contains one optimized FP32 plan and 8.39 MB of original weights, not a mixed model plus a second recovery model. No CPU inference engine or downloaded C-denoise/ASR bundle is required for enhancement.
 
-Gold verifies packaged asset hashes and actual local neural GPU dispatches without changing ASR's ORT environment. Automatic ZipEnhancer admission requires a confirmed hardware adapter, timestamp support and sufficient kernel limits, but not `shader-f16`; C-denoise transcription keeps its separate requirements. Unavailable hardware capabilities select remote inference. Model/allocation/inference errors remain failures rather than silently retrying off-device. An explicit Remote choice bypasses local GPU probing. On a cache miss, remote processing uploads both Originals to the saved L0 coordinator (configured in Advanced for every mode), which tries compatible official services before the swarm. Permission refusal leaves the saved preference unchanged. Every route uses the same model identity, full-context windows, source clocks, overlap and per-lane RMS restoration.
+Gold verifies packaged asset hashes and actual local neural GPU dispatches without changing ASR's ORT environment. Automatic ZipEnhancer admission requires a confirmed hardware adapter, timestamp support and sufficient kernel limits, but not `shader-f16`; ensemble transcription has its separate requirements. Unsupported hardware fails visibly in Local, without uploading audio or falling back to cloud inference. In Cloud/Advanced, unavailable hardware can select remote inference, and an explicit Remote choice bypasses local GPU probing. On a cache miss that route uploads both Originals to the saved L0 coordinator, which tries compatible official services before the swarm. Permission refusal leaves the saved preference unchanged. Model/allocation/inference errors remain failures rather than silently retrying off-device. Every route uses the same model identity, full-context windows, source clocks, overlap and per-lane RMS restoration.
 
 Gold 0.2.48 and Helper 1.0.283 remove the Grader access protocol. New recording pairs default to **90% Enhanced / 10% Original**, installed as real mixed audio in native playback, waveforms and L0 capture. Selecting 100% Enhanced requires a warning and explicit confirmation because full enhancement can suppress speech; cancel keeps the existing source. Helper 1.0.285 remembers confirmed approval per task in the current tab, including reloads, rather than warning on every transition. Cancellation and stale dialogs never grant approval. No extra extension-management permission or Grader update is needed.
 
@@ -101,9 +117,9 @@ The older `profile-zip-kernels.mjs` / `watch-zip-kernel-profile.mjs` tools remai
 
 ### GPU swarm fallback and privacy
 
-GPU-ineligible requesters use the saved custom L0 coordinator URL (the public coordinator by default). They upload both Original WAVs, never transcript text, only after the one-pair cache misses. The UI identifies **Swarm GPU (remote)** before upload. Disable Helper's Automatic Audio Enhancement to prevent these uploads. Swarm processing is not private on-device processing: a participating worker receives the audio and must be trusted; software cannot prevent a malicious volunteer from retaining it.
+In Cloud/Advanced, GPU-ineligible requesters can use the saved custom L0 coordinator URL (the public coordinator by default). They upload both Original WAVs, never transcript text, only after the one-pair cache misses. The UI identifies **Swarm GPU (remote)** before upload. Local never selects this requester route, including with a retained Remote preference. Swarm processing is not private on-device processing: a participating worker receives the audio and must be trusted; software cannot prevent a malicious volunteer from retaining it.
 
-Workers remain explicitly opt-in in Gold's Local/Advanced local-model mode. Enhancement-only workers need the packaged model and admitted hardware GPU, not Review Grader or the 1.31 GB ASR bundle. Registration advertises operation capabilities and an exact enhancement model identity; incompatible workers cannot lease a request. ASR and drafting keep their existing release and trusted-backend behavior.
+Deployment workers remain explicitly opt-in; the development supplier build keeps shared jobs disabled regardless of retained volunteering preferences. Enhancement-only workers need the packaged model and admitted hardware GPU, not Review Grader or the separate ASR/ensemble bundle. Registration advertises operation capabilities and an exact enhancement model identity; incompatible workers cannot lease a request. Volunteering does not enable remote processing of the requester's Local draft.
 
 The coordinator adds `/v1/enhance` to the existing worker/lease queue. Original and result audio travel as bounded binary multipart bodies. Owner capabilities protect status; worker and lease capabilities protect input downloads, progress and completion. Identities, model digests, WAV hashes and clocks are validated on both sides. Enhancement files are request-temporary and deleted after delivery, disconnect, failure or expiry; enhancement results are not persisted on the coordinator. Official workers bypass their local audio-pair cache for leased recordings. A missing/expired worker fails visibly with Originals intact, never falling back to CPU or silently forwarding to an ASR endpoint.
 
@@ -166,22 +182,245 @@ The one-second full-task goal remains unmet. This native CUDA kernel is not bund
 
 **Local** is the default for new installs and always ends with the approved offline ensemble. It never sends the draft to an LLM or cloud inference provider, including for existing profiles with an OpenRouter key and **Don't run the LLM** unchecked. No API key, inference backend or Python server is needed for Local drafting. Saved remote preferences are preserved; explicitly select Cloud for cloud transcription or Advanced for Gold rewriting.
 
-Before use, install Babel Helper for native editor replacement and use extension version **0.2.55 or newer** with its matching released **ASR + C-denoise + ensemble** folder (about **5.6 GB**). This release uses **offline-folder distribution**, not a published public model-hosting URL:
+Before use, install Babel Helper for native editor replacement and use extension version **0.2.56 or newer** with its matching released **ASR + C-denoise + ensemble** bundle (about **5.6 GB**). The current static supplier is `https://reviewgen.ovh/browser-model/local-ensemble-fp32-v1-2026-10-23-r1/`; no model folder import is required.
 
-1. Open Gold Drafting **Options → Local → Install model folder** and select the complete supplied release folder containing `manifest.json`, `asr/`, `punctuation/` and `ensemble/`. Do not select individual graphs or a previous C-denoise-only bundle. The chooser imports local files, without requesting model-host permissions or downloading missing files.
-2. Wait for manifest, size and SHA-256 verification and atomic activation. Progress and errors appear beneath the installation controls. Canceling the chooser leaves the current installation unchanged. **Stop importing** requests a graceful stop: controls remain locked until the current read, checksum or cache write drains; completed checksum-verified whole files are retained, and no partial bundle is activated. Select the same matching folder to resume after a stop or failed import. Already verified cached files are reused; an incomplete current file must be read again. Keep enough browser storage available for the full bundle.
-3. Choose your own speech recording of at most **15 seconds**, then click **Test selected audio**. This path needs no sample-service connection. The optional supplied public-domain sample button requires its separate sample service to be available; it is not needed for offline installation or validation.
+1. Open Gold Drafting **Options → Local → Download models** and grant Chrome permission to reach the model supplier.
+2. Wait for manifest, size and SHA-256 verification and atomic activation. Downloading, verifying and saving progress and errors appear beneath the controls. Model files are stored in verified chunks of at most **16 MiB**, avoiding a single huge `Cache.put()` per graph. **Stop download** drains the active network, checksum or storage operation before unlocking controls. Verified chunks are retained; no partial bundle is activated. Click **Download models** again to resume after a stop or failure. Keep enough browser storage available for the full bundle; chunking does not remove the disk-space requirement.
+3. Click **Test supplied public-domain sample**, or choose your own speech recording of at most **15 seconds** and click **Test selected audio**. The supplied sample downloads from the model server; testing your own audio needs no sample-service connection.
 4. The current-bundle validation gate must prove execution of **all six neural graphs**: ASR, C-denoise context/denoising, ensemble base/surface decisions and event recognition. It requires hardware WebGPU, `shader-f16` and sufficient GPU memory. An older ASR/C-denoise-only test does not establish ensemble readiness. After the test succeeds, save **Local** mode and reload the Babel task. Local does not need an LLM, API key, inference backend or Python server. The separate “Enable installed models” checkbox applies only to Advanced mode.
 
-Selecting Local alone does not install assets. Missing/untested assets or unsupported WebGPU fail visibly, without CPU/WASM neural inference or a cloud/LLM fallback. Installation, testing and removal controls cannot overlap an active local-model operation. A verified import is not evidence that browser execution or release parity has passed; the complete hardware test and integrated release validation remain required.
+Selecting Local alone does not install assets. Missing/untested assets or unsupported WebGPU fail visibly, without intentionally selecting CPU neural inference or a cloud/LLM fallback. Installation, testing and removal controls cannot overlap an active local-model operation. A verified download is not evidence that browser execution or release parity has passed; the complete hardware test and integrated release validation remain required.
 
-ASR and C-denoise retain the selected Original/Enhanced audio and activity-based segmentation path. The approved ensemble adds punctuation, numbers, case, ё, quotes/continuation and laughter decisions; event recognition uses retained original audio rather than substituting the enhanced source. Models execute in-browser on WebGPU, while deterministic text rendering and audio preprocessing run in the browser. Draft replacement and segment actions reuse the current full-lane runtime state; eviction, navigation or offscreen restart can require recapturing the task's audio.
+The extension-origin inference worker verifies the installed/tested bundle before inference. The Babel website does not need access to the extension's CacheStorage; website-origin storage is not a model-readiness authority.
 
-After the one-time folder import and successful current-bundle test, subsequent Local inference uses cached model files fully locally. There is no required public model download service. Runtime and all model assets must be released together; an ordinary extension build does not publish or install them. Do not reuse the previous C-denoise-only bundle as proof that the ensemble is installed or verified.
+Options sends sample audio through the chunked background → offscreen message route; the offscreen document owns inference, so the Options bundle does not embed ONNX Runtime or Transformers. Only this explicit hardware test admits a verified but not-yet-tested bundle. Options checks the returned six-graph WebGPU evidence against the current bundle identity before recording its successful test stamp; a failed or stale test never activates models.
 
-Local drafting itself does not upload task audio. **ZipEnhancer is independent**: its existing Automatic/Remote processing choice can use remote enhancement and upload originals on a cache miss even in Local mode. GPU volunteering is also a separate opt-in. Neither choice enables an LLM rewrite. Enhancement strength, source mixing and segmentation convenience hotkeys are unchanged.
+The offscreen host coalesces repetitive observations for the same request/unit
+before Chrome IPC, at a 250 ms interval. Initial observations, phase/lane/model
+or window/batch/clip changes, counter resets, and completion still pass
+immediately; unknown-total work does not invent a completion. There is no delayed
+flush queue. This bounds DSP progress traffic without changing model execution,
+results, or the locally recorded phase timings.
 
-Gold 0.2.42 uses the immutable release contract in `model-release.json`. The [release cutover guide](deploy/inference-release/README.md) covers staging the model, the shared WebGPU backend, protocol 3 workers, and mandatory client upgrades. `npm run prepare:inference-release -- --bundle DIR --sample-dir DIR --out EMPTY_DIR --evidence BACKEND_SMOKE_JSON --coordinator-evidence COORDINATOR_SMOKE_JSON` verifies the tested model and packages the production store ZIP, model files, backend dependency locks, deployment examples, and SHA-256 inventory. It requires successful real GPU/restart reports and keeps private corpus token sequences out of public metadata.
+Stitched-source release proofs are bound to an independently compiled ORT backend identity (`__BABEL_ORT_RUNTIME_BUILD_SHA256__`), not a candidate configuration's claimed build hash. The canonical identity covers the resolved ORT/JSEP and ORT-common sources and versions, shipped JSEP loader/WASM, kernel transforms and helper sources, and backend build defines. Private entrypoints and candidate metadata are excluded; profiler instrumentation has a separate identity. Watch builds recheck backend inputs and require a process restart if they change, while application-only rebuilds remain incremental. The pinned Q4 MatMulNBits transform converts scalar-word offsets to packed-vector indices; the retained source-model GPU proof is separate from complete ensemble-head/release acceptance.
+
+The pinned backend also submits queued commands before uploading a new dynamic feed, so a recycled GPU buffer cannot overwrite selectors still referenced by an unsubmitted Gather. This is a queue-ordering correction, not a GPU-completion wait or numerical-precision change. It changes the canonical backend identity and can correct previously wrong numeral outputs; proofs from the earlier backend are retained only as forensic evidence and cannot admit the corrected runtime.
+
+Number-selector input proofs additionally match `__BABEL_STITCH_NUMBER_SELECTORS_SHA256__`, derived independently from the current `prepareStitchNumberSelectors` implementation. The shared `stitch-number-selector-identity.mjs` helper normalizes the executable JavaScript AST after type erasure and binds its explicit `Error` / `Math.max` / `Number.isSafeInteger` dependency closure; unrelated module contents, formatting and comments do not attest a different selector. The proof producer hashes the actual tested JavaScript function with the same helper. Selector changes during watch require restart rather than retaining an old compile-time contract.
+
+The C-denoise refinement contract independently injects `__BABEL_C_DENOISE_REFINEMENT_SHA256__` using `cdenoise-refinement-identity.mjs`. Its normalized closure covers the candidate/label refinement loops, stable posterior calculation, Float16 conversion functions and their typed-array bindings, excluding unrelated module contents. Saved-logit refinement receipts must match this compiled contract; a changed closure during watch requires restart.
+
+Whole-bundle manifest/completeness validation is shared once per immutable cache generation, including concurrent graph reads. Installing, activating or removing a bundle invalidates that generation; each actual file read still checks for missing or truncated chunks.
+
+Placement profiling runs **once per graph session**, not on every inference call. The first successful run must cover every SHA-bound neural source node; a recreated session must prove itself again. The Options gate requires every graph declared by the actual released graph list (currently six), not a fixed legacy count, plus the four-step denoising contract. Pinned ORT 1.29 JSEP reads `env.webgpu.profiling.mode` in `onRunStart → setQueryType` on every run: proven runs set it to `off`, detach this runtime's observer, and add no queue-completion drains. GPU admission remains serialized because JSEP owns global session/observer state. Graph optimization remains `disabled`; `basic` has neither accepted source-node mapping nor numerical-parity evidence.
+
+Diagnostics explicitly report `placementAudit.auditScope: 'first-run-per-session'`, `subsequentRuns: 'not-profiled'`, and `observedNeuralCpuFallback: false` for the audited executions. This is **sampled placement evidence**, not a prohibition of ORT's internal WASM kernels and not an all-shapes/per-run guarantee. Missing neural GPU dispatches reject the sampled run, but an unprofiled later dynamic shape could take a shape-dependent backend fallback; `cpuAttemptsPrevented` remains `false`. Retained per-graph `verifiedRuns` count profiled runs, not all executions or four-step denoising iterations.
+
+Runtime SHA-256 proofs are bound to exact materialized graph/external-data buffers, not merely their paths. Small verified source files may reuse immutable host-side Blobs under one **32 MiB total cap**; reads from those Blobs inherit their proof. Fresh storage reads—including nonresident large files—are rehashed, failed proofs are retried, and bundle changes discard all proofs. WebGPU's maximum-buffer/binding limits are **not** available VRAM.
+
+Local timing snapshots and execution diagnostics also persist the **executing**
+`runtimeBuildSha256`, independently of unchanged model/bundle IDs. Both hot-cache
+reuse and cold-host hydration require the matching
+`(bundleIdentity, runtimeBuildSha256)` pair in the execution receipt and every lane
+snapshot. Missing or different identities invalidate old
+decisions—including legacy-model decisions after a backend correctness fix—rather
+than relabelling them as current. An unchanged backend retains ordinary reuse
+without another neural pass. An unbuilt/unknown backend cannot mint a current
+receipt; test fixtures explicitly declare their own test identity.
+
+The currently specified merged-head candidate interface, `babel-local-ensemble-v2`, contains `models.decision` and `models.event`; mixed legacy base/surface aliases are rejected. A decision cohort runs the merged graph **once**, consuming punctuation, number and auxiliary heads together. Required graph inventory comes from the actual release declaration, not a permanent architecture/count: this concrete interface has ASR, context, denoise, merged decision and event, while accepted shared-prefix/task-tail architectures must declare their own real graph/IO contracts rather than duplicate executions to imitate a count. The current served v1 bundle remains operational until real candidate artifacts, numerical/quality gates and release pins are accepted.
+
+The optional `babel-local-stitch-n24-v1` declaration instead names exactly six
+actual roles in `models`: `source`, `context`, `denoise`, `decision`, `event`,
+and `asr`. These are graph roles, not aliases for independent heavy text encoders.
+The existing v1 supplier/release remains selected. No candidate becomes accepted
+merely by supplying this declaration, and the new Local model identity is not
+the legacy hosted/swarm C-denoise capability.
+
+Its acoustic metadata uses `babel-c-denoise-stitch-webgpu-v1`, preserving the
+original waveform/prosody/frame clock and seven-label core provenance while
+declaring the **actual** ASR/context-adapter/core paths. Those paths must match the
+six-role ensemble declaration, and the context signature must describe latent
+`source_states`, not the obsolete independent BERT inputs. Legacy and stitched
+metadata cannot be mixed. The canonical shared tokenizer is loaded from the
+release's `paths.tokenizer`/`paths.tokenizerConfig`, preserving the full vocabulary
+and IDs without requiring obsolete resource-path aliases.
+
+`stitch.planner: 'raw-32-32-256-v1'` uses the immutable RAW word stream, timing-based
+32-word cores/32-word context and the intact-word 256-token planner. Tokenization
+occurs once per lane, never again on the punctuated draft. The source graph takes
+`input_ids:int64[B,T]`, `attention_mask:int32[B,T]`,
+`token_type_ids:int64[B,T]` and returns `source_states:float32[B,T,1024]`.
+The context adapter consumes those same GPU states plus `first_subtoken`,
+`word_mask` and `context_flags`, returning the exported FP16 text features/base
+logits. The unchanged core runs four refinement steps with GPU-resident context
+and immutable acoustic feeds. Stable candidate logits—not the last step's raw
+logits—provide each immutable owner's seven-way posterior.
+
+Morphology/numeral endpoints are preplanned on immutable raw word surfaces; after
+all global owners complete, the independently built student draft must preserve
+those exact candidate identities. Every raw subtoken receives its GLOBAL owner
+posterior followed by `[rowStart, previousOwnerLabelIs6]`.
+The causal double-dash bit also feeds `p_context`; it never comes from a teacher,
+non-owner context prediction or the downstream eight-class head. Joint decisions
+gather punctuation/auxiliary logits from raw LAST subtokens and numeral endpoints
+from FIRST/LAST subtokens. A complete numeral crossing canonical/VAD row ownership
+is never silently dropped: it receives a dedicated span-only source unit when
+necessary, with `stitch.span_max_tokens: 512` matching the frozen positional bound.
+These additional source calls are counted; they never alter canonical denoising
+windows or own duplicate punctuation decisions. A span beyond the actual source
+positional bound fails explicitly. Empty numeral cohorts (or punctuation on a
+span-only unit) use one real dummy gather for source-node placement coverage but
+publish only real questions.
+
+The frozen source executes exactly once per canonical window, plus any explicitly
+planned span-only units, and its session lease survives through joint consumption.
+`stitch.max_source_state_bytes` bounds GPU states. Short recordings retain their
+GPU fast path without disk IO; overflow downloads exact FP32 states with
+`getData(true)` into task-scoped extension CacheStorage and checks a SHA-256 before
+GPU restoration. It never reruns a completed source unit. The independent
+`max_source_cache_bytes` bounds GPU+transient-host working states, not the sum of
+all windows or recording duration, and must fit the validated activation budget.
+Only an individually oversized source unit or real storage/quota failure rejects
+the cache path. Spill writes drain before cancellation cleanup; task scratch is
+deleted on completion/error/cancellation, and stale worker-crash scratch is
+reclaimed on the next spill run. Storage phases report current-window bytes.
+Failure/cancellation releases task-owned tensors and sessions independently of
+optional cross-task session retention. Completed lane snapshots expose actual
+`sourceCalls`, `coreCalls` and `originalEventEncoderCalls`.
+
+`stitch.event_source: 'original-clip-context0-final'` uses the existing Original
+row/20-second clip ownership and the ASR frontend at fixed batch **one**, then
+uses `encoder_features:float16[1,768,F]` and `source_lengths:int64[1]`.
+The event graph's `inputs` must declare its real feature dtype: the measured FP32
+pilot export receives an exact FP16→FP32 interface conversion, while the scaled
+FP16 payload consumes the existing states directly. Neither is a precision retry
+or CPU neural-inference fallback. Its FP32 `[1,F,46]` CTC output must preserve the
+exact encoded frame grid/length. `event.temperature` and `event.event_bias` are explicit
+release-selected policy values. This is one ADDITIONAL ASR call per Original clip,
+not recognition-chunk or context2 acoustic-sweep reuse; selected-mix ASR words and
+preprocessing remain unchanged. Component training does not by itself prove the
+production row/clip, browser frontend or reviewed-quality gates.
+
+Unknown source compute operators remain rejected unless
+`stitch.source_gpu_proof: { path, sha256, runtimeBuildSha256 }` names an authenticated
+release-pinned portable `babel-source-gpu-attestation-v1` receipt. It must pass real
+numerical and dispatch gates and bind source/context/decision assets, every
+external weight, actual fixture hashes, independently compiled guarded JSEP build
+identity and the production number-selector AST/dependency contract.
+
+The attestation's `sessionOptions` must match the same
+`LOCAL_NEURAL_SESSION_POLICY` consumed by actual session creation: exactly one
+WebGPU provider with explicit **NCHW** layout and disabled graph optimization.
+An unspecified/default NHWC layout or a different optimization/provider policy
+is not equivalent evidence. This binds mathematical session choices, not the
+whole session-options object: output placement remains per-role retention policy,
+and the profiling observer is a separate diagnostic. A memory probe may retain
+GPU outputs conservatively while application ASR outputs default to CPU; that
+scope must be stated rather than claimed as identical whole-session residency.
+
+Combined text admission additionally requires
+`inputContract.distinctNumberEndpointsProven: true` and a
+`distinctEndpointFixtureSha256` included in the attested fixture hashes. Numeric
+success on equal-endpoint/dummy-only cases is insufficient: a known upload-order
+alias can make FIRST and LAST gathers read the same buffer. Old combined receipts
+without a corrected-runtime distinct-endpoint proof are rejected even when their
+earlier `numericPassed` and dispatch fields were true.
+
+Private forensic paths/tensor payloads are not publication assets. This operator gate does
+not require or imply reviewed-quality approval. A finite-only probe, a mismatching
+runtime/kernel/helper build, or a failed numerical receipt does
+not admit `MatMulNBits`; there is no CPU neural fallback. Actual complete-bundle
+bytes, browser numerical/placement/memory evidence and the full reviewed-quality
+gate remain prerequisites for changing release pins.
+
+Compact cross-task residency has an architecture-neutral explicit application budget, not an inferred hardware-memory claim: the complete declared bundle must be **≤1,000,000,000 decimal bytes**, and bundle bytes plus the release's validated `runtime.max_batch_activation_bytes` must be **≤2 GiB**. The activation bound must cover the admitted batch shapes and retained runtime storage. Eligible compact sessions remain resident across tasks; missing bounds and over-budget bundles retain staged release-before-ensemble behavior, including the current served bundle. Execution diagnostics expose the admission quantities. Bundle changes and failed tasks evict retained sessions; allocation/device errors remain visible.
+
+C-denoise context `text_features`/`base_logits` outputs and unchanged audio/mask feeds remain GPU-resident across the four learned refinement steps; only per-step logits return to the CPU. Released context/denoise graphs declare a fixed leading batch dimension of **1**, so cross-window batching is not selected. ASR log-mel features use a separate bounded worker, preparing at most one next chunk while the current GPU inference is in flight; input samples, chunk ownership and FP16 rounding are preserved. The 320-point FFT uses an exact 5 × 64 factorization in Float64: retained parity evidence covered 6,105,600 randomized and 31,996,288 real-speech feature values with **zero FP16 differences** versus the previous Bluestein frontend. Those frontend checks do not replace full browser word/label parity.
+
+Batchable candidate C-denoise graphs can opt in through `batching: { max_windows: 4, max_tokens: 256, max_words: 96, parity_receipt: { path, sha256 } }`. The receipt must itself be pinned by the release, match the exact context/denoise graph hashes **and external weight-file hashes**, identify the actual fixture set, and attest four-step final-label equality against batch one; every graph input/output must declare dynamic `B`, including `noise_level[B]`. Without a receipt, execution stays at batch one. Padded windows retain independent masks, noise schedules, confidence ranking and core ownership across all four steps. Windows exceeding 96 context words run alone without truncation. This interface does not assert that an unmeasured candidate has passed parity.
+
+Prepared-core batching is a **separate** explicit strategy:
+`batching: { strategy: 'prepared-core', max_windows: 4, max_tokens: 256, max_words: 96, parity_receipt: { path, sha256 } }`.
+Its release-pinned `babel-c-denoise-prepared-core-parity-v1` receipt binds the
+actual dynamic core, all original initializer/external weight identities, real
+four-step label/noise-schedule evidence through W96, the independently compiled
+backend/NCHW policy, and `__BABEL_C_DENOISE_REFINEMENT_SHA256__` (the qualified
+five-function/two-binding normalized AST closure, not an unrelated module hash).
+It does **not** invent a dynamic context encoder or gate context weights using
+fixture-origin provenance. Missing admission stays B1; an incompatible supplied
+receipt fails visibly. The old non-strategy joint context/core gate is unchanged.
+
+The coordinator computes source/context **individually at B1**, retains at most
+four pending context outputs, and runs the real core four times per admitted
+cohort rather than four times per window. Windows wider than 96 remain intact
+B1 units. Prepared context stays on GPU: `packPreparedCoreContexts` copies rows
+into even padded W, validates aligned copy sizes against actual source buffer
+sizes, and GPU-masks an odd row's rounded trailing half so all PAD is zero.
+PAD word/audio masks are false, noisy labels stay 7, and PAD never enters valid
+noise counts or confidence ranks. Context outputs live through all four steps;
+packed buffers/uniforms release on success/error/cancellation. Source-cache
+ownership/eviction and the one-forward-per-canonical-window contract are unchanged.
+
+Interop ordering relies on the pinned ORT 1.29 JSEP loader's awaited `_OrtRun` and
+`_OrtRunWithBinding` wrapper flushing the backend before return; `flush()` submits
+the producer command encoder. External row-copy submission therefore follows
+already-submitted context work without a host read or an unnecessary queue wait.
+The host-packed qualification receipt does not itself prove the runtime's GPU
+packing: actual changed-runtime B1/B4, odd-width/PAD, residency/spill/abort smoke
+and the full quality/memory gates remain required before public activation.
+
+Every local inference progress event carries monotonic phase observation bounds (`phaseStartedAtMs`, `phaseEndedAtMs`, `phaseCompleted`). Successful execution diagnostics return `stageTimingsMs` (phase → milliseconds), and the runtime logs one task-labelled summary on success or failure. Timings are inclusive wall intervals: nested kernel/frontend/loading stages can overlap their parent phase and must not be summed as a task latency. Worker progress exposes completed/total feature frames rather than hiding CPU preprocessing behind an unchanged inference counter.
+
+ASR and C-denoise retain the selected Original/Enhanced audio and activity-based segmentation path. The approved ensemble adds punctuation, numbers, case, ё, quotes/continuation and laughter decisions; event recognition uses retained original audio rather than substituting the enhanced source. Neural models select in-browser WebGPU with the sampled-placement scope above. Deterministic text rendering—including the original morphology dictionaries in packaged Python/WASM—and audio preprocessing run locally in the browser; packaged morphology WASM is separate from ORT's neural execution. Draft replacement and segment actions reuse immutable ASR words and full-lane ensemble context held inside the offscreen host. Content receives only compact word-timing receipts, not restorable ensemble snapshots. If the host restarts or evicts a task, drafting recaptures the current source and regenerates validated timing; a changed task or stale bundle cannot reuse the old receipt as inference evidence.
+
+After the one-time download and successful current-bundle test, subsequent Local inference uses cached model files fully locally. Runtime and all model assets must be released together; an ordinary extension build does not publish or install them. Do not reuse the previous C-denoise-only bundle as proof that the ensemble is installed or verified.
+
+The unpacked build and extension ZIP both include the complete pinned `dist/vendor/pyodide/` runtime: JavaScript/WASM, `python_stdlib.zip`, lock/package metadata, integrity manifest and licenses. Offline morphology needs those data files as well as the JavaScript; it never fetches a replacement runtime from a CDN.
+
+The candidate TypeScript morphology implementation reads the same frozen binary dictionaries directly, including productive prefix/suffix prediction, hyphen analyzers, probability-ranked numeral parses and е/ё substitution traversal. It has no Python fallback. `loadEnsembleMorphology` selects it only when the release explicitly supplies `typescriptManifestPath` and its accepted, checksum-bound resources; the current released bundle retains its Python/WASM path. The conversion job `../../../babel_experiment/scripts/distill_1gb/convert_morphology_ts.py` stages resources and licenses, then compares observable lookups and ordered parses against the archive's frozen Python implementation. Its acceptance manifest records the tested dictionary/generated populations; sampled parity is not an exhaustive dictionary proof or browser release acceptance.
+
+Ensemble and C-denoise share one frozen, offset-aware WordPiece tokenizer; Transformers is a development-only parity reference, not a production tokenizer. Repeated interval rendering caches full-lane decisions and emitted quote spans by immutable lane, answers, event text, resources, lexical artifact and policy identity. Morphology shares exact-input parses within each lookup; event mel projection skips zero filter tails, activity percentiles select order statistics without sorting, and afftdn caches immutable per-rate FFT/setup plans while keeping noise state recording-local.
+
+Local uses the **`browser-fp32-v1` numerical contract** with frozen weights and rules, without retraining. The shared browser runtime is the production/benchmark reference. The legacy CUDA/BF16 comparison remains a separate diagnostic: its recorded 98-lane comparison has seven near-threshold punctuation differences. This is an explicitly accepted numerical-port difference, not a claim of exact CUDA output or a new ground-truth precision score.
+
+Local does not upload task audio for transcription or enhancement and never sends text to an LLM. It ignores saved cloud/Remote choices while preserving them for an explicit mode change. Unsupported local hardware remains an error, not a cloud fallback. Cloud/Advanced enhancement and separately configured volunteer deployments have their own remote privacy implications. Enhancement strength, source mixing and segmentation convenience hotkeys are unchanged.
+
+Runtime and model identities are pinned together in `model-release.json`; unsealed candidate manifests are not installable releases. The matching static model server is required for installation, not subsequent Local inference. The [coordinated remote-release guide](deploy/inference-release/README.md) and `prepare:inference-release` concern backend/coordinator deployment evidence, not Local inference. An extension build alone neither publishes a model server nor proves model parity.
+
+### Private compact-bundle evaluation
+
+Normal builds keep the released bundle and explicitly compile
+`__BABEL_PRIVATE_BUNDLE_EVALUATION__` to `false`. A dedicated private harness can
+enable it only alongside an exact trusted private release: bundle ID, schema,
+decimal byte ceiling, raw manifest SHA-256, and the complete graph/resource pins.
+A runtime global cannot enable this gate in a normal build. This does not change
+`model-release.json`, the supplier, or public model admission.
+
+The private `babel-private-compact-bundle-v1` format remains `private: true`,
+`pass: false`, `installable: false`, and `publicReleaseAdmission: false`. Options
+labels an installed copy **Private evaluation only — the quality gate has not
+passed**. Cache readiness, a hardware test, and reviewed-quality approval are
+separate facts; private evaluation is not a passing compact release.
+
+Compact `files` list payload assets only. `payloadBytes` is their exact sum;
+`manifestBytes` is the received raw UTF-8 manifest length; `totalBytes` includes
+both and must be at most **1,000,000,000 decimal bytes**. Installation preserves
+the original manifest bytes rather than re-encoding JSON, verifies its trusted
+digest on hydration, and includes those bytes in progress and pointer totals.
+Chunk-boundary stop/resume retains verified payload chunks.
+
+The n24 runtime requires explicit `paths.tokenizer`, `paths.tokenizerConfig`,
+`paths.morphologyManifest`, and `paths.gpuPlacement`. Every asset must belong to
+the release-pinned inventory, including morphology's complete resource closure.
+Its fresh placement policy names all six actual roles; legacy graph/resource
+aliases and copied placement policies do not satisfy this contract. External
+tensor locations retain the actual ONNX basename, and acoustic tensor metadata
+uses canonical ORT dtypes such as `float32`, not ONNX's `float` spelling.
+Existing backend, selector, refinement, source-numerics, and neural-dispatch gates
+remain required. Reviewed-quality and whole-bundle residency evidence are still
+required before public cutover.
+
 
 ## Cloud (Simple) and Advanced modes
 
@@ -190,7 +429,7 @@ Gold 0.2.42 uses the immutable release contract in `model-release.json`. The [re
 - Transcription uses `microsoft/mai-transcribe-2` through OpenRouter's dedicated speech-to-text endpoint: Russian language hint, verbatim style, verbose JSON, and word timestamps.
 - The two captured speaker lanes are transcribed independently; their existing identities are authoritative. Diarization is disabled for isolated lanes. Native words, punctuation, capitalization, and repetitions are retained rather than passed through L2/BERT or a Gold rewrite.
 - Word timing and native draft text are retained together in extension-origin IndexedDB. Reloads, repeated actions, and Helper segment transcription reuse completed results. Only transcript/timing results are cached there, not the API key or audio bytes.
-- Opening a task performs only a free cache lookup. Audio is uploaded and charged only after an explicit transcription or retry action. The key is read by the extension background and sent directly to OpenRouter; Simple requests do not send it to the page or the drafting backend.
+- Opening an ordinary transcription task performs only a free cache lookup. Audio is uploaded and charged only after an explicit transcription or retry action. The project-specific error-categorization clip workflow below is separate. The key is read by the extension background and sent directly to OpenRouter; Simple requests do not send it to the page or the drafting backend.
 - OpenRouter/provider audio processing is cloud-based. At the current approximate $0.10 per audio hour, two one-hour speaker lanes cost about $0.20; provider pricing may change. Long PCM16 WAVs are split into bounded, non-overlapping audio chunks, with offsets retained and a declared text separator between chunk outputs.
 - The same native editor, replacement bridge, playback, word navigation, and preview/apply controls remain in use. Babel Helper must be available before Simple starts a paid transcription. As with existing L0 replacement, generating the draft replaces native rows; inspect the result before saving/submitting.
 - Helper text redistribution is a separate, explicitly requested OpenRouter text-model action using `google/gemini-3.8-flash` and the same key. It reviews whole-sentence allocation moves; MAI is not used as a chat model. No extra text-model pass runs after transcription.
@@ -200,11 +439,77 @@ Gold 0.2.42 uses the immutable release contract in `model-release.json`. The [re
 
 Provider failures are visible and never cause an automatic paid retry or hidden fallback in Simple. An interrupted request whose charge/result is uncertain first shows a warning; another explicit retry may repeat that unfinished chunk, while completed chunks/lanes stay reusable.
 
+## Error-categorization clip alignment and choices
+
+With Babel Helper's native error-focus view, error-categorization tasks use a
+separate, explicitly cloud-based path regardless of the ordinary drafting mode.
+The saved OpenRouter key remains in the background. Full-recording automatic L0
+timing is excluded for these tasks. When native audio is ready, MAI transcribes
+only a target-recording mono PCM16 crop, bounded to ten seconds. Proportional text
+position selects the first sample, not the final timing. If DP proves that the
+required context is missing, the next sample starts/ends at confirmed word
+boundaries. The search admits at most three bounded windows and reuses completed
+ASR results; ambiguous evidence does not authorize another guessed location.
+
+DP compares both native transcripts with the timestamped ASR sequence. It uses
+locally unambiguous monotonic matches and honors explicit empty spans, so a
+selected spoken word cannot steal a tied match to a later context word on the
+empty side. The minimal container gains up to three available ASR words on each
+side. Padding stays within the existing sample and retains whole provider items;
+it neither changes the precise diff timestamps nor requests additional audio.
+The result records the padded window's original UTF-16 bounds, and cropping
+rebases the native highlight without redefining it.
+Alignment matching uses only letters/digits and attached combining marks.
+Punctuation and symbols, including hyphens, commas and underscores, are matching
+boundaries; nonspoken tags are excluded. Displayed text is not rewritten. Every
+part of a hyphenated or multiword ASR item retains that item's original time
+interval; no subword timestamp is synthesized.
+
+**Initial fill** sends that same padded audio window, cropped Human/Machine text,
+and its ASR transcript to `cloudflare/clef-omni` through OpenRouter
+`/api/alpha/decisions`, independently of ordinary Gold model settings.
+Six typed Choice questions separate boundary coverage, semantic equivalence,
+human accuracy, primary category, and the presence/type of a secondary error.
+`errorOutsideHighlight = no` means the native completeness answer is Yes;
+`onlyNonSemanticDifference = no` means the meaning-changed answer is Yes.
+A secondary category is used only when a separate second error type is selected.
+Missing, contradictory or incompatible choices are retained but never applied.
+This is a fast, manually reviewed draft, not a claim of reasoning-model parity.
+Notes and “Other issues” are never requested, sent, or filled.
+
+Each explicit **Initial fill** loads the current native project's complete style
+guide through Babel's own guide endpoint. Missing, invalid, unavailable or
+over-64,000-character guides block the paid decision request rather than silently
+using no guide or truncating it. The selected strings are the comparison;
+surrounding human text supplies context. Both sides' immediate unhighlighted
+neighbors and word fragments remain available for incomplete-highlight checks.
+Positional character-edit evidence is included only for equal token counts.
+The ASR transcript is auxiliary evidence, not ground truth. Native capture must
+confirm the same audio interval used to crop the text before a paid draft request.
+The guide content/revision and complete decision schema participate in cache
+identity. Old probability-schema and reasoning-model drafts are not reused.
+MAI alignment cache identity is unchanged, so this cutover does not repeat
+successful transcription.
+
+The MAIN bridge binds captures to the current review/diff/annotation/recording and
+decoded AudioBuffer identity. It applies through the verified native questionnaire
+state owner only while its captured state is unchanged, fills only unanswered
+choices, and preserves optional text. Manual changes during inference discard the
+pending application. Submit is always the user's native action.
+
+Provider payloads and receipts are retained before adaptation in extension-origin
+IndexedDB, keyed by identity, audio SHA, model and decision schema. Identical
+requests coalesce and completed results are reused. Uncertain paid outcomes are
+not silently repeated. Cancel prevents application and further admission; an
+already-dispatched call may drain into the durable cache for at most 240 seconds.
+Progress reports request phase/elapsed time rather than fabricated streamed tokens.
+
+
 ## Local models without swarm participation
 
-Local mode uses imported, cached models for your own tasks. Advanced also exposes **installed local browser models** and the explicit **Volunteer to process other users' L0 audio** preference. The development supplier build keeps shared jobs disabled regardless of a retained volunteer preference.
+Local mode uses downloaded, cached models for your own tasks. Advanced also exposes **installed local browser models** and the explicit **Volunteer to process other users' L0 audio** preference. The development supplier build keeps shared jobs disabled regardless of a retained volunteer preference.
 
-Local timing captures the complete speaker lanes and retains their acoustic punctuation labels in the offscreen runtime, publishing only lane/word tokens to Babel Helper. Advanced hosted timing retains its task capability and lookup/upload lifecycle. Navigation cancels pending timing waits and releases drafting controls, including while the next route has no transcript.
+Local timing captures complete speaker lanes and publishes a task-bound JSON snapshot containing word timing, acoustic segmentation, ensemble decisions, event evidence and final rendering state to Babel Helper. Cold-worker restoration validates the current bundle identity and the stored rendering before reuse. Segment actions retain full-lane context rather than rerunning ASR on a cropped recording. Advanced hosted timing retains its task capability and lookup/upload lifecycle. Navigation cancels pending timing waits and releases drafting controls, including while the next route has no transcript.
 
 Replacement verification uses task-scoped recording IDs published by the page bridge, including when an initially empty transcript receives its first rows. Display labels alone are not treated as recording IDs; stale task metadata and ambiguous duplicate labels are rejected rather than guessing a lane.
 
@@ -214,6 +519,8 @@ Replacement verification uses task-scoped recording IDs published by the page br
 npm run typecheck
 npm test
 ```
+
+The CPU parity tests include pre-change seeded DSP bitwise fixtures, randomized quote/numeral/percentile comparisons, complete frozen-tokenizer vocabulary coverage and real Python morphology comparisons. Set `BABEL_FROZEN_TOKENIZER_ROOT` to the bundle directory containing `ensemble/` and `punctuation/`. For morphology, set `BABEL_MORPHOLOGY_TS_STAGE` to an accepted conversion run containing `resources/manifest.json` and `frozen-source/`, and `BABEL_MORPHOLOGY_PYTHON` to its Python interpreter. The reference imports the archive's frozen `ru_numerals.py`, not a mutable sibling source file. Tests report an explicit skip when those optional reference assets/interpreter are absent; a skipped parity test is not release-parity evidence.
 
 Browser checks use the [shared browser setup](../../shared/babel-extension-platform/README.md#browser-checks).
 
@@ -227,7 +534,7 @@ python tests/zipenhancer_precision_policy_test.py
 ## Package and publish
 
 ```sh
-npm run build:zip                     # rebuilds and bumps the version
+npm run build:zip                     # rebuilds and packages the current version
 npm run build:zip -- --no-build       # packages existing bundles
 ```
 

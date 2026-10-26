@@ -1,9 +1,96 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { __localModelRuntimeTesting as runtime } from '../src/core/local-model-runtime';
+import { __localModelRuntimeTesting as runtime, hydratePunctuatedTiming, type EnsembleRenderingResources } from '../src/core/local-model-runtime';
+import { INFERENCE_RELEASE } from '../src/core/inference-release';
+import { encodeEnsembleAnswers } from '../src/core/local-ensemble-snapshot';
 import { __cDenoiseRuntimeTesting as denoise } from '../src/core/c-denoise-runtime';
 import { __cDenoiseAcousticTesting as acoustic } from '../src/core/c-denoise-acoustic';
+
+test('compact runtime admits only configured, registered real resource closure without legacy aliases', () => {
+  const hash = 'a'.repeat(64);
+  const roles = {
+    eventSource: 'asr/prefix12.onnx', source: 'stitch/source/model.onnx', context: 'stitch/context.onnx',
+    denoise: 'punctuation/core.prepared.onnx', decision: 'stitch/decisions.onnx', event: 'event/model.onnx'
+  };
+  const paths = {
+    tokenizer: 'text/tokenizer.json', tokenizerConfig: 'text/tokenizer_config.json',
+    resources: 'ensemble/resources.json', lexical: 'ensemble/lexical.json',
+    eventFrontend: 'ensemble/event-frontend.json', morphologyManifest: 'morphology/manifest.json',
+    gpuPlacement: 'proofs/gpu-placement.json'
+  };
+  const config = {
+    schema: 'babel-local-stitch-n24-v2',
+    models: Object.fromEntries(Object.entries(roles).map(([role, path]) => [role, {
+      path, required_gpu_buffer_bytes: 134217728, precision: 'actual-private-quality-unapproved',
+      ...(role === 'source' ? { external_data: [{
+        path: 'stitch/source/model.onnx.data', location: 'model.onnx.data', bytes: 409866240, sha256: hash
+      }] } : role === 'eventSource' ? { external_data: [{
+        path: 'asr/v3_ctc.onnx', location: 'v3_ctc.onnx', bytes: 443875442, sha256: hash
+      }] } : {})
+    }])),
+    paths, stitch: { source_gpu_proof: { path: 'proofs/source-gpu.json' }, event_gpu_proof: { path: 'proofs/event-tail-gpu.json' } }
+  } as unknown as Parameters<typeof runtime.validateRuntimeResourcePaths>[0];
+  const graphs = Object.fromEntries([...Object.values(roles), 'asr/v3_ctc.onnx'].map(path => [path, hash]));
+  const resources = Object.fromEntries([...Object.values(paths), 'proofs/source-gpu.json', 'proofs/event-tail-gpu.json',
+    'stitch/source/model.onnx.data'].map(path => [path, hash]));
+  assert.doesNotThrow(() => runtime.validateRuntimeResourcePaths(config, graphs, resources));
+  const missingAsr = { ...graphs };
+  delete missingAsr['asr/v3_ctc.onnx'];
+  assert.throws(() => runtime.validateRuntimeResourcePaths(config, missingAsr, resources));
+  const wrongSharedPin = structuredClone(config);
+  wrongSharedPin.models.eventSource!.external_data![0].sha256 = 'b'.repeat(64);
+  assert.throws(() => runtime.validateRuntimeResourcePaths(wrongSharedPin, graphs, resources));
+  const missingEventProof = { ...resources };
+  delete missingEventProof['proofs/event-tail-gpu.json'];
+  assert.throws(() => runtime.validateRuntimeResourcePaths(config, graphs, missingEventProof), /Unregistered or unsafe/);
+  const files = Object.entries(graphs).map(([path, sha256]) => ({ path, sha256,
+    bytes: path === 'asr/v3_ctc.onnx' ? 443875442 : 1234 }));
+  const eventAssets = runtime.eventGpuProofResources(config, files, graphs);
+  assert.deepEqual(eventAssets.map(asset => asset.role), ['event', 'eventSource', 'asr']);
+  assert.equal(eventAssets.find(asset => asset.role === 'asr')!.bytes, 443875442);
+  assert.throws(() => runtime.eventGpuProofResources(config, files.filter(file => file.path !== roles.event), graphs), /manifest identity/);
+  assert.throws(() => runtime.eventGpuProofResources(config, [...files, files[0]], graphs), /manifest identity/);
+  const staleFiles = files.map(file => file.path === roles.event ? { ...file, sha256: 'b'.repeat(64) } : file);
+  assert.throws(() => runtime.eventGpuProofResources(config, staleFiles, graphs), /manifest identity/);
+  const wrongAsrBytes = structuredClone(config);
+  wrongAsrBytes.models.eventSource!.external_data![0].bytes--;
+  assert.throws(() => runtime.eventGpuProofResources(wrongAsrBytes, files, graphs), /original-ASR resource bytes/);
+  const foreignPrefix = structuredClone(config);
+  foreignPrefix.models.eventSource!.external_data!.push({
+    path: 'stitch/source/model.onnx.data', location: 'model.onnx.data', bytes: 1, sha256: hash
+  });
+  assert.throws(() => runtime.eventGpuProofResources(foreignPrefix, files, graphs), /resource closure/);
+  for (const key of ['tokenizerConfig', 'morphologyManifest', 'gpuPlacement'] as const) {
+    const invalid = structuredClone(config);
+    delete invalid.paths[key];
+    assert.throws(() => runtime.validateRuntimeResourcePaths(invalid, graphs, resources), /Unregistered or unsafe/);
+  }
+  for (const path of ['../text/tokenizer.json', 'text/../tokenizer.json', '/text/tokenizer.json',
+    'https://example.org/tokenizer.json', 'text/tokenizer.json?x=1', 'text/unknown.json']) {
+    assert.throws(() => runtime.requireRegisteredRuntimePath(path, resources), /Unregistered or unsafe/);
+  }
+  const invalid = structuredClone(config);
+  invalid.models.source!.external_data![0].location = '../model.onnx.data';
+  assert.throws(() => runtime.validateRuntimeResourcePaths(invalid, graphs, resources), /external tensor/);
+  invalid.models.source!.external_data![0].location = 'model.onnx.data';
+  invalid.models.source!.external_data![0].sha256 = 'b'.repeat(64);
+  assert.throws(() => runtime.validateRuntimeResourcePaths(invalid, graphs, resources), /external tensor/);
+});
+
+test('phase-isolated admission exposes its configured cap without claiming retained-bundle qualification', () => {
+  const residency = runtime.localSessionResidency(900_000_000, { runtime: {
+    session_policy: 'phase-isolated', gpu_budget_bytes: 2147483648, max_batch_activation_bytes: 3_000_000_000
+  } });
+  assert.equal(residency.mode, 'phase-isolated');
+  assert.equal(residency.budgetBytes, 2147483648);
+  assert.equal(residency.activationBytes, undefined);
+});
+
+// Explicit unit-test backend identity; production uses the independently compiled build.
+const TEST_RUNTIME_BUILD_SHA256 = '5'.repeat(64);
+const TEST_BUNDLE_IDENTITY = 'declared-unit-model-bundle';
+Object.assign(globalThis, { __BABEL_ORT_RUNTIME_BUILD_SHA256__: TEST_RUNTIME_BUILD_SHA256 });
 
 const FRONTEND_FIXTURE_INDICES = [
   0, 1, 2, 3, 10, 31, 32, 33, 47, 63, 64, 95, 96, 127, 128, 159, 160, 191
@@ -73,7 +160,7 @@ test('CTC decoding collapses adjacent repeats before blank removal and preserves
   });
 
   const decoded = runtime.decodeCtc(logits, frameClasses.length, frameClasses.length, 9);
-  assert.equal(decoded.rawText, 'аа б');
+  assert.equal(decoded.words.map(word => word.text).join(' '), 'аа б');
   assert.deepEqual(decoded.words, [
     { text: 'аа', startSeconds: 0, endSeconds: 4 },
     { text: 'б', startSeconds: 7, endSeconds: 8 }
@@ -89,9 +176,22 @@ test('silent CTC output is a successful empty transcript', async () => {
   }
 
   assert.deepEqual(runtime.decodeCtc(logits, timeSteps, timeSteps, 1), {
-    rawText: '',
     words: []
   });
+});
+
+test('stage profiles use monotonic phase bounds and accumulate repeated phases', () => {
+  const profile = new runtime.LocalStageProfile();
+  assert.deepEqual(profile.record({ phase: 'loading', model: 'asr', completed: 0, total: 1 }, 10), {
+    phase: 'loading', model: 'asr', completed: 0, total: 1, phaseStartedAtMs: 10, phaseEndedAtMs: 10, phaseCompleted: false
+  });
+  profile.record({ phase: 'loading', model: 'asr', completed: 1, total: 1 }, 25);
+  profile.record({ phase: 'inference', model: 'asr', completed: 0, total: 2 }, 30);
+  profile.record({ phase: 'inference', model: 'asr', completed: 1, total: 2 }, 50);
+  profile.record({ phase: 'inference', model: 'asr', completed: 2, total: 2 }, 60);
+  profile.record({ phase: 'loading', model: 'asr', completed: 0, total: 1 }, 70);
+  assert.deepEqual(profile.snapshot(80), { loading: 25, inference: 30 });
+  assert.deepEqual(profile.snapshot(90), { loading: 35, inference: 30 });
 });
 
 test('native full-lane recognition covers quiet speech and offsets every chunk without VAD filtering or duplicate removal', async () => {
@@ -258,17 +358,34 @@ test('context feeds preserve token ownership using GPU-compatible int32 masks an
   } finally { for (const tensor of Object.values(feeds)) tensor.dispose(); }
 });
 
-test('cached interval rendering selects half-open original word ownership and full-stream labels without mutation', () => {
+test('cached ensemble intervals keep half-open original word ownership and full-context decisions', () => {
   const tokens = [
-    { text: 'до', startSeconds: 0, endSeconds: 1 },
-    { text: 'внутри', startSeconds: 1, endSeconds: 2 },
-    { text: 'после', startSeconds: 2, endSeconds: 3 }
+    { id: '0', text: 'до', startSeconds: 0, endSeconds: 1 },
+    { id: '1', text: 'внутри', startSeconds: 1, endSeconds: 2 },
+    { id: '2', text: 'после', startSeconds: 2, endSeconds: 3 }
   ];
-  const snapshot = structuredClone(tokens), lane = { tokens, labelIds: Uint8Array.of(1, 3, 2), pcmSha256: 'source', ranges: [] };
-  assert.equal(runtime.renderCachedInterval(lane, 1.5, 2.5), 'внутри?');
-  assert.equal(runtime.renderCachedInterval(lane, 2.5, 3.5), 'После.');
-  assert.deepEqual(tokens, snapshot);
-  assert.throws(() => runtime.renderCachedInterval(lane, 0.8, 1.2), /no immutable ASR words/);
+  const original = structuredClone(tokens);
+  const source = { id: 'range', lane: 'A', startSeconds: 0, endSeconds: 3, text: 'До, внутри? После.' };
+  const surface = (casing: number[]) => ({ case: casing, yo: [1, 0], qopen: [1, 0], qclose: [1, 0], cont: [1, 0] });
+  const resources: EnsembleRenderingResources = {
+    text: { schema: 'babel-local-ensemble-resources-v1', numeralValues: {}, casefold: {},
+      morphology: { lookup: () => ({ lemma: '', yoForms: [], dateWord: false }) } },
+    lexical: null, policy: { mode: 'model', number: 0.7, case: 0.7, structuralCase: true }
+  };
+  const lane = hydratePunctuatedTiming({ taskId: 'interval', summary: {},
+    models: { release: INFERENCE_RELEASE.id, execution: { bundleIdentity: TEST_BUNDLE_IDENTITY, runtimeBuildSha256: TEST_RUNTIME_BUILD_SHA256 } }, tracks: [{
+    lane: 'A', tokens, punctuationLabels: [1, 3, 2], pcmSha256: 'a'.repeat(64), sampleRate: 16000,
+    segments: [{ id: 'range', startSeconds: 0, endSeconds: 3, startSample: 0, endSample: 48000, sampleRate: 16000 }],
+    ensemble: { releaseId: INFERENCE_RELEASE.id, bundleIdentity: TEST_BUNDLE_IDENTITY, runtimeBuildSha256: TEST_RUNTIME_BUILD_SHA256,
+      originalSha256: 'b'.repeat(64), originalSampleRate: 16000, originalSampleCount: 48000,
+      sourceRows: [source], rows: [{ ...source, text: 'ДО, внутри? ПОСЛЕ.' }], eventTexts: [],
+      answers: encodeEnsembleAnswers({ punct: [[0, 1, 0, 0, 0, 0, 0, 0], [0, 0, 0, 1, 0, 0, 0, 0], [0, 0, 1, 0, 0, 0, 0, 0]],
+        number: [], aux: [surface([0, 0, 1]), surface([1, 0, 0]), surface([0, 0, 1])] }) }
+  }] }).get('A')!;
+  assert.equal(runtime.renderCachedInterval(lane, 1.5, 2.5, resources), 'внутри?');
+  assert.equal(runtime.renderCachedInterval(lane, 2.5, 3.5, resources), 'ПОСЛЕ.');
+  assert.deepEqual(tokens, original);
+  assert.throws(() => runtime.renderCachedInterval(lane, 0.8, 1.2, resources), Error);
 });
 
 test('local acoustic sampling uses real frames, earlier nearest ties, half-open coverage and zero masked gaps', () => {

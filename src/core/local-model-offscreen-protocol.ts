@@ -1,20 +1,34 @@
 import { isAudioEnhancementProgress, type AudioEnhancementChunk, type AudioEnhancementProgress, type AudioEnhancementResult, type AudioEnhancementTrackMetadata } from '@nominy/babel-babel-runtime';
+import type { LocalTranscriptResult } from './local-model-runtime';
 import type {
   ExtensionSettings,
   L0DraftResponse,
-  L0TimingResponse,
+  L0TimingTrack,
   LocalInferenceProgress,
   TranscriptJob,
   TranscriptRow
 } from './types';
 
 export const LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE = 'babel-gold-drafting:local-model-offscreen';
-export const LOCAL_MODEL_OFFSCREEN_VERSION = 6 as const;
+export const LOCAL_MODEL_OFFSCREEN_VERSION = 7 as const;
 export const LOCAL_MODEL_AUDIO_CHUNK_BYTES = 512 * 1024;
+/** Upload chunks acknowledged concurrently per transfer; bounds buffered base64 in flight. */
+export const LOCAL_MODEL_UPLOAD_MAX_IN_FLIGHT_CHUNKS = 4;
 export const LOCAL_MODEL_MAX_BUFFERED_AUDIO_BYTES = 512 * 1024 * 1024;
 export const LOCAL_MODEL_AUDIO_TRANSFER_STALE_MS = 10 * 60 * 1000;
 
-export type LocalModelOperation = 'upload' | 'timing' | 'draft' | 'segment' | 'enhanceAudio' | 'download' | 'release';
+export type LocalModelOperation = 'upload' | 'timing' | 'lookup' | 'draft' | 'segment' | 'sampleTest' | 'enhanceAudio' | 'download' | 'release';
+
+/**
+ * The content-facing result of Local timing: ownership identity and the lane
+ * words content publishes. Model, ensemble and audio provenance stay in the
+ * offscreen host, which drafts from its own cached timing.
+ */
+export interface L0TimingReceipt {
+  taskId: string;
+  tracks: Array<Pick<L0TimingTrack, 'lane' | 'tokens'>>;
+}
+
 export type LocalModelMessageTarget = 'background' | 'offscreen';
 
 export interface WireCapturedAudioTrack {
@@ -113,6 +127,12 @@ export interface LocalModelTimingRequest extends LocalModelRequestBase {
   audioTracks: WireCapturedAudioTrack[];
 }
 
+/** Read-only: returns the host's validated cached timing for this task, or null. */
+export interface LocalModelLookupRequest extends LocalModelRequestBase {
+  operation: 'lookup';
+  taskId: string;
+}
+
 export interface LocalModelDraftRequest extends LocalModelRequestBase {
   operation: 'draft';
   settings: ExtensionSettings;
@@ -126,6 +146,15 @@ export interface LocalModelSegmentRequest extends LocalModelRequestBase {
   row: TranscriptRow;
   tracks: WirePreparedL0Track[];
 }
+
+/** Options-only hardware proof. The host admits the verified, not-yet-tested bundle. */
+export interface LocalModelSampleTestRequest extends LocalModelRequestBase {
+  operation: 'sampleTest';
+  audioTrack: WireCapturedAudioTrack;
+  maxDurationSeconds: number;
+}
+
+export type LocalModelSampleTestResult = LocalTranscriptResult;
 
 export interface LocalModelEnhanceAudioRequest extends LocalModelRequestBase {
   operation: 'enhanceAudio';
@@ -147,8 +176,10 @@ export interface LocalModelReleaseRequest extends LocalModelRequestBase {
 export type LocalModelOffscreenRequest =
   | LocalModelUploadRequest
   | LocalModelTimingRequest
+  | LocalModelLookupRequest
   | LocalModelDraftRequest
   | LocalModelSegmentRequest
+  | LocalModelSampleTestRequest
   | LocalModelEnhanceAudioRequest
   | LocalModelDownloadRequest
   | LocalModelReleaseRequest;
@@ -184,7 +215,8 @@ interface LocalModelResponseBase {
 
 export interface LocalModelUploadResult {
   transferId: string;
-  nextChunkIndex: number;
+  /** Distinct chunks the host holds for this transfer, including this one. */
+  receivedChunks: number;
   complete: boolean;
 }
 
@@ -197,7 +229,13 @@ export interface LocalModelUploadSuccessResponse extends LocalModelResponseBase 
 export interface LocalModelTimingSuccessResponse extends LocalModelResponseBase {
   ok: true;
   operation: 'timing';
-  result: L0TimingResponse;
+  result: L0TimingReceipt;
+}
+
+export interface LocalModelLookupSuccessResponse extends LocalModelResponseBase {
+  ok: true;
+  operation: 'lookup';
+  result: L0TimingReceipt | null;
 }
 
 export interface LocalModelDraftSuccessResponse extends LocalModelResponseBase {
@@ -210,6 +248,12 @@ export interface LocalModelSegmentSuccessResponse extends LocalModelResponseBase
   ok: true;
   operation: 'segment';
   result: string;
+}
+
+export interface LocalModelSampleTestSuccessResponse extends LocalModelResponseBase {
+  ok: true;
+  operation: 'sampleTest';
+  result: LocalModelSampleTestResult;
 }
 
 export interface LocalModelEnhancedTrack extends AudioEnhancementTrackMetadata {
@@ -241,8 +285,10 @@ export interface LocalModelReleaseSuccessResponse extends LocalModelResponseBase
 export type LocalModelSuccessResponse =
   | LocalModelUploadSuccessResponse
   | LocalModelTimingSuccessResponse
+  | LocalModelLookupSuccessResponse
   | LocalModelDraftSuccessResponse
   | LocalModelSegmentSuccessResponse
+  | LocalModelSampleTestSuccessResponse
   | LocalModelEnhanceAudioSuccessResponse
   | LocalModelDownloadSuccessResponse
   | LocalModelReleaseSuccessResponse;
@@ -330,8 +376,10 @@ function hasValidEnvelope(value: Record<string, unknown>): boolean {
     value.requestId.length > 0 &&
     (value.operation === 'upload' ||
       value.operation === 'timing' ||
+      value.operation === 'lookup' ||
       value.operation === 'draft' ||
       value.operation === 'segment' ||
+      value.operation === 'sampleTest' ||
       value.operation === 'enhanceAudio' ||
       value.operation === 'download' ||
       value.operation === 'release')
@@ -354,14 +402,14 @@ function isUploadRequest(value: Record<string, unknown>): value is Record<string
   const chunkCount = value.chunkCount as number;
   const totalBytes = value.totalBytes as number;
   const decodedBytes = base64DecodedLength(value.dataBase64);
+  // Chunks are index-addressed so the host can assemble pipelined uploads in
+  // order; every chunk but the last carries exactly LOCAL_MODEL_AUDIO_CHUNK_BYTES.
   return (
     chunkIndex >= 0 &&
-    chunkCount > 0 &&
     chunkIndex < chunkCount &&
     totalBytes >= 0 &&
-    (totalBytes === 0
-      ? chunkCount === 1 && chunkIndex === 0 && decodedBytes === 0
-      : chunkCount <= totalBytes && decodedBytes > 0)
+    chunkCount === Math.max(1, Math.ceil(totalBytes / LOCAL_MODEL_AUDIO_CHUNK_BYTES)) &&
+    decodedBytes === Math.min(LOCAL_MODEL_AUDIO_CHUNK_BYTES, totalBytes - chunkIndex * LOCAL_MODEL_AUDIO_CHUNK_BYTES)
   );
 }
 
@@ -381,6 +429,11 @@ export function isLocalModelOffscreenRequest(
     Array.isArray(value.audioTracks) && value.audioTracks.length > 0 && value.audioTracks.length <= 2 &&
     value.audioTracks.every(isWireCapturedAudioTrack) &&
     new Set(value.audioTracks.map((track) => track.trackId)).size === value.audioTracks.length;
+  if (value.operation === 'lookup') return typeof value.taskId === 'string' && value.taskId.length > 0;
+  if (value.operation === 'sampleTest') return isWireCapturedAudioTrack(value.audioTrack) &&
+    value.audioTrack.originalAudioTransferId === undefined &&
+    typeof value.maxDurationSeconds === 'number' && Number.isFinite(value.maxDurationSeconds) &&
+    value.maxDurationSeconds > 0 && value.maxDurationSeconds <= 15;
   if (!isSettings(value.settings)) return false;
   if (value.operation === 'segment') {
     return (
@@ -446,47 +499,29 @@ export function isLocalModelEnhancementProgress(
   );
 }
 
-function isTimingResult(value: unknown): value is L0TimingResponse {
-  if (
-    !isRecord(value) ||
-    typeof value.taskId !== 'string' ||
-    !Array.isArray(value.tracks) ||
-    !isRecord(value.summary) ||
-    !isRecord(value.models)
-  ) {
-    return false;
-  }
-  return value.tracks.every(
-    (track) =>
-      isRecord(track) &&
-      typeof track.lane === 'string' &&
-      typeof track.pcmSha256 === 'string' &&
-      /^[0-9a-f]{64}$/.test(track.pcmSha256) &&
-      typeof track.sampleRate === 'number' &&
-      Number.isSafeInteger(track.sampleRate) &&
-      track.sampleRate > 0 &&
-      Array.isArray(track.tokens) &&
-      track.tokens.every(
-        (token) =>
-          isRecord(token) &&
-          typeof token.id === 'string' &&
-          typeof token.text === 'string' &&
-          typeof token.startSeconds === 'number' &&
-          Number.isFinite(token.startSeconds) &&
-          typeof token.endSeconds === 'number' &&
-          Number.isFinite(token.endSeconds)
-      ) &&
-      Array.isArray(track.segments) &&
-      track.segments.every(
-        (segment) =>
-          isRecord(segment) &&
-          typeof segment.id === 'string' &&
-          typeof segment.startSeconds === 'number' &&
-          typeof segment.endSeconds === 'number' &&
-          Number.isSafeInteger(segment.startSample) &&
-          Number.isSafeInteger(segment.endSample) &&
-          Number.isSafeInteger(segment.sampleRate)
-      )
+function isTimingReceipt(value: unknown): value is L0TimingReceipt {
+  return (
+    isRecord(value) &&
+    Object.keys(value).every((key) => key === 'taskId' || key === 'tracks') &&
+    typeof value.taskId === 'string' &&
+    Array.isArray(value.tracks) &&
+    value.tracks.every(
+      (track) =>
+        isRecord(track) &&
+        Object.keys(track).every((key) => key === 'lane' || key === 'tokens') &&
+        typeof track.lane === 'string' &&
+        Array.isArray(track.tokens) &&
+        track.tokens.every(
+          (token) =>
+            isRecord(token) &&
+            typeof token.id === 'string' &&
+            typeof token.text === 'string' &&
+            typeof token.startSeconds === 'number' &&
+            Number.isFinite(token.startSeconds) &&
+            typeof token.endSeconds === 'number' &&
+            Number.isFinite(token.endSeconds)
+        )
+    )
   );
 }
 
@@ -542,8 +577,10 @@ export function isLocalModelOffscreenResponse(
     return (
       isRecord(value.result) &&
       value.result.transferId === request.transferId &&
-      value.result.nextChunkIndex === request.chunkIndex + 1 &&
-      value.result.complete === (request.chunkIndex === request.chunkCount - 1)
+      Number.isSafeInteger(value.result.receivedChunks) &&
+      (value.result.receivedChunks as number) >= 1 &&
+      (value.result.receivedChunks as number) <= request.chunkCount &&
+      value.result.complete === (value.result.receivedChunks === request.chunkCount)
     );
   }
   if (request.operation === 'release') return isRecord(value.result) && value.result.released === true;
@@ -580,7 +617,22 @@ export function isLocalModelOffscreenResponse(
         track.chunkCount === Math.ceil((track.totalBytes as number) / LOCAL_MODEL_AUDIO_CHUNK_BYTES) &&
         typeof track.audioTransferId === 'string' && track.audioTransferId.length > 0);
   }
-  if (request.operation === 'timing') return isTimingResult(value.result);
+  if (request.operation === 'sampleTest') {
+    const result = value.result;
+    return isRecord(result) && typeof result.text === 'string' &&
+      typeof result.durationSeconds === 'number' && Number.isFinite(result.durationSeconds) &&
+      result.durationSeconds >= 0 && result.durationSeconds <= request.maxDurationSeconds &&
+      Array.isArray(result.tokens) && result.tokens.every(token => isRecord(token) &&
+        typeof token.text === 'string' && typeof token.startSeconds === 'number' &&
+        Number.isFinite(token.startSeconds) && typeof token.endSeconds === 'number' &&
+        Number.isFinite(token.endSeconds) && token.startSeconds >= 0 &&
+        token.endSeconds >= token.startSeconds);
+    // Options validates the complete current-bundle execution proof before marking it tested.
+  }
+  if (request.operation === 'timing') return isTimingReceipt(value.result);
+  if (request.operation === 'lookup') {
+    return value.result === null || (isTimingReceipt(value.result) && value.result.taskId === request.taskId);
+  }
   if (request.operation === 'draft') return isDraftResult(value.result);
   return typeof value.result === 'string';
 }

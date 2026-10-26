@@ -1,6 +1,8 @@
 export const AUDIO_RESPONSE_MESSAGE_TYPE = 'babel-gold-drafting:audio-response';
 export const AUDIO_SOURCE_MESSAGE_TYPE = 'babel-gold-drafting:audio-source';
 export const AUDIO_FLUSH_REQUEST_MESSAGE_TYPE = 'babel-gold-drafting:audio-flush-request';
+/** Posted after a flush's replay and any in-flight response reads have been delivered. */
+export const AUDIO_FLUSH_COMPLETE_MESSAGE_TYPE = 'babel-gold-drafting:audio-flush-complete';
 export const AUDIO_ENABLE_CAPTURE_MESSAGE_TYPE = 'babel-gold-drafting:audio-enable-capture';
 export const PAGE_TASK_ID_ATTRIBUTE = 'data-babel-review-action-id';
 export const PAGE_RECORDING_LANES_ATTRIBUTE = 'data-babel-recording-lanes';

@@ -4,6 +4,7 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { collectFiles, packExtension } from '@nominy/babel-extension-build';
 import { zipWebGpuAssets } from './zip-webgpu-artifact.mjs';
+import { pyodideRuntimeFiles } from './prepare-pyodide-assets.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
 if (process.env.BABEL_DEV_C_DENOISE_MODEL_URL?.trim()) {
@@ -18,7 +19,7 @@ try {
     skipBuild: process.argv.includes('--no-build'),
     buildCommand: {
       command: 'npm',
-      args: ['run', 'build']
+      args: ['run', 'build:core']
     },
     collectPackResult() {
       const manifest = JSON.parse(readFileSync(join(ROOT, 'manifest.json'), 'utf-8').replace(/^\uFEFF/, ''));
@@ -41,6 +42,9 @@ try {
         { full: join(ROOT, 'src/core/ffmpeg-audio-denoise.ts'), rel: 'source/ffmpeg-audio-denoise.ts' },
         ...zipWebGpuAssets.map((name) => ({
           full: join(ROOT, 'dist/models', name), rel: `dist/models/${name}`
+        })),
+        ...[...pyodideRuntimeFiles, 'manifest.json'].map((name) => ({
+          full: join(ROOT, 'dist/vendor/pyodide', name), rel: `dist/vendor/pyodide/${name}`
         }))
       ];
 
@@ -49,6 +53,7 @@ try {
       }
 
       for (const entry of collectFiles(join(ROOT, 'dist'), 'dist')) {
+        if (entry.rel.replaceAll('\\', '/').startsWith('dist/vendor/pyodide/')) continue;
         if (entry.full.endsWith('.js') || entry.full.endsWith('.mjs') || entry.full.endsWith('.wasm')) {
           files.push(entry);
         }

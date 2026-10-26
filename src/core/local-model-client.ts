@@ -6,16 +6,21 @@ import {
   LOCAL_MODEL_AUDIO_CHUNK_BYTES,
   LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
   LOCAL_MODEL_OFFSCREEN_VERSION,
+  LOCAL_MODEL_UPLOAD_MAX_IN_FLIGHT_CHUNKS,
   encodeAudioChunk,
   isLocalModelEnhancementProgress,
   isLocalModelTimingProgress,
   isLocalModelOffscreenResponse,
+  type L0TimingReceipt,
   type LocalModelDraftRequest,
   type LocalModelEnhanceAudioRequest,
   type LocalModelEnhanceAudioResult,
+  type LocalModelLookupRequest,
   type LocalModelOffscreenRequest,
   type LocalModelOperation,
   type LocalModelSegmentRequest,
+  type LocalModelSampleTestRequest,
+  type LocalModelSampleTestResult,
   type LocalModelTimingRequest,
   type LocalModelUploadRequest,
   type LocalModelUploadResult,
@@ -26,7 +31,6 @@ import type {
   CapturedAudioTrack,
   ExtensionSettings,
   L0DraftResponse,
-  L0TimingResponse,
   TranscriptJob,
   TranscriptRow
 } from './types';
@@ -122,6 +126,11 @@ export function createLocalModelClient(
     return response.result as T;
   }
 
+  /**
+   * Streams a Blob as index-addressed chunks with at most
+   * LOCAL_MODEL_UPLOAD_MAX_IN_FLIGHT_CHUNKS unacknowledged at once; the host
+   * assembles them in index order. The first failure stops new chunks.
+   */
   async function uploadAudioBlob(blob: Blob, parentOperation: LocalModelOperation, transferIds?: string[]): Promise<string> {
     if (!blob || typeof blob.type !== 'string' || typeof blob.size !== 'number' || typeof blob.slice !== 'function') {
       throw new LocalModelBridgeError(parentOperation, 'invalid-request', 'Audio payload must be a Blob.');
@@ -129,27 +138,41 @@ export function createLocalModelClient(
     const transferId = nextRequestId('upload');
     transferIds?.push(transferId);
     const chunkCount = Math.max(1, Math.ceil(blob.size / LOCAL_MODEL_AUDIO_CHUNK_BYTES));
-    try {
-      for (let chunkIndex = 0; chunkIndex < chunkCount; chunkIndex += 1) {
-        const start = chunkIndex * LOCAL_MODEL_AUDIO_CHUNK_BYTES;
-        const end = Math.min(start + LOCAL_MODEL_AUDIO_CHUNK_BYTES, blob.size);
-        const bytes = new Uint8Array(await blob.slice(start, end).arrayBuffer());
-        const message: LocalModelUploadRequest = {
-          type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
-          version: LOCAL_MODEL_OFFSCREEN_VERSION,
-          target: 'background',
-          requestId: nextRequestId('upload'),
-          operation: 'upload',
-          transferId,
-          chunkIndex,
-          chunkCount,
-          totalBytes: blob.size,
-          mimeType: blob.type,
-          dataBase64: encodeAudioChunk(bytes)
-        };
-        await request<LocalModelUploadResult>(message);
+    let nextChunk = 0;
+    let failure: { error: unknown } | undefined;
+    let complete = false;
+    const sendChunks = async (): Promise<void> => {
+      while (!failure && nextChunk < chunkCount) {
+        const chunkIndex = nextChunk++;
+        try {
+          const start = chunkIndex * LOCAL_MODEL_AUDIO_CHUNK_BYTES;
+          const bytes = new Uint8Array(await blob.slice(start, Math.min(start + LOCAL_MODEL_AUDIO_CHUNK_BYTES, blob.size)).arrayBuffer());
+          if (failure) return;
+          const message: LocalModelUploadRequest = {
+            type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
+            version: LOCAL_MODEL_OFFSCREEN_VERSION,
+            target: 'background',
+            requestId: nextRequestId('upload'),
+            operation: 'upload',
+            transferId,
+            chunkIndex,
+            chunkCount,
+            totalBytes: blob.size,
+            mimeType: blob.type,
+            dataBase64: encodeAudioChunk(bytes)
+          };
+          if ((await request<LocalModelUploadResult>(message)).complete) complete = true;
+        } catch (error) {
+          failure ??= { error };
+        }
       }
-    } catch (error) {
+    };
+    await Promise.all(Array.from({ length: Math.min(LOCAL_MODEL_UPLOAD_MAX_IN_FLIGHT_CHUNKS, chunkCount) }, sendChunks));
+    if (!failure && !complete) {
+      failure = { error: new LocalModelBridgeError('upload', 'invalid-response', 'The offscreen document never confirmed the complete transfer.') };
+    }
+    if (failure) {
+      const { error } = failure;
       if (error instanceof LocalModelBridgeError) {
         throw new LocalModelBridgeError(
           parentOperation,
@@ -208,6 +231,35 @@ export function createLocalModelClient(
   }
 
   return {
+    async testLocalModelSample(
+      audio: Blob,
+      options: { maxDurationSeconds: number }
+    ): Promise<LocalModelSampleTestResult> {
+      if (!Number.isFinite(options.maxDurationSeconds) ||
+          options.maxDurationSeconds <= 0 || options.maxDurationSeconds > 15) {
+        throw new LocalModelBridgeError('sampleTest', 'invalid-request', 'Sample tests require a duration limit of at most 15 seconds.');
+      }
+      const transferIds: string[] = [];
+      try {
+        const audioTransferId = await uploadAudioBlob(audio, 'sampleTest', transferIds);
+        const message: LocalModelSampleTestRequest = {
+          type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
+          version: LOCAL_MODEL_OFFSCREEN_VERSION,
+          target: 'background',
+          requestId: nextRequestId('sampleTest'),
+          operation: 'sampleTest',
+          audioTrack: { trackId: 'test', source: 'selected-test', audioTransferId, mimeType: audio.type },
+          maxDurationSeconds: options.maxDurationSeconds
+        };
+        return await request<LocalModelSampleTestResult>(message);
+      } finally {
+        if (transferIds.length) await request({
+          type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
+          target: 'background', requestId: nextRequestId('release'), operation: 'release', transferIds
+        }).catch(() => undefined);
+      }
+    },
+
     async enhanceAudio(
       taskId: string,
       audioTracks: CapturedAudioTrack[],
@@ -278,7 +330,7 @@ export function createLocalModelClient(
       job: TranscriptJob,
       audioTracks: CapturedAudioTrack[],
       callbacks?: L0TimingRequestCallbacks
-    ): Promise<L0TimingResponse> {
+    ): Promise<L0TimingReceipt> {
       const requestId = nextRequestId('timing');
       emitQueueStatus(callbacks, { requestId, status: 'preparing' });
       const transferIds: string[] = [];
@@ -299,7 +351,7 @@ export function createLocalModelClient(
           audioTracks: await uploadCapturedAudioTracks(audioTracks, 'timing', transferIds)
         };
         emitQueueStatus(callbacks, { requestId, status: 'running', position: 0, queuedCount: 0 });
-        const result = await request<L0TimingResponse>(message);
+        const result = await request<L0TimingReceipt>(message);
         emitQueueStatus(callbacks, { requestId, status: 'completed', position: 0, queuedCount: 0 });
         return result;
       } catch (error) {
@@ -312,6 +364,19 @@ export function createLocalModelClient(
       } finally {
         disposeProgress();
       }
+    },
+
+    /** Validated host cache read for this exact task identity; never captures or uploads audio. */
+    async lookupLocalL0Timing(taskId: string): Promise<L0TimingReceipt | null> {
+      const message: LocalModelLookupRequest = {
+        type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
+        version: LOCAL_MODEL_OFFSCREEN_VERSION,
+        target: 'background',
+        requestId: nextRequestId('lookup'),
+        operation: 'lookup',
+        taskId
+      };
+      return request<L0TimingReceipt | null>(message);
     },
 
     async generateLocalL0Draft(
@@ -355,6 +420,8 @@ export function createLocalModelClient(
 const localModelClient = createLocalModelClient();
 
 export const generateLocalL0Timing = localModelClient.generateLocalL0Timing;
+export const lookupLocalL0Timing = localModelClient.lookupLocalL0Timing;
 export const generateLocalL0Draft = localModelClient.generateLocalL0Draft;
 export const generateLocalL0SegmentDraft = localModelClient.generateLocalL0SegmentDraft;
 export const enhanceLocalAudio = localModelClient.enhanceAudio;
+export const testLocalModelSample = localModelClient.testLocalModelSample;
