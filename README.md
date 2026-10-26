@@ -407,13 +407,22 @@ separate, explicitly cloud-based path regardless of the ordinary transcription e
 The saved OpenRouter key remains in the background. Full-recording automatic L0
 timing is excluded for these tasks. When native audio is ready, MAI transcribes
 only a target-recording mono PCM16 crop, bounded to ten seconds. Proportional text
-position selects that rough crop; only actual returned word intervals and
-unambiguous neighboring text may establish the final diff/audio context.
+position selects the first rough crop, never a final timestamp. If confirmed ASR
+words locate the diff outside that crop, alignment may continue through at most
+three bounded windows within the native segment. Only actual returned word
+intervals and unambiguous neighboring text establish the final diff/audio context;
+failure never substitutes estimated timing.
 Alignment matching uses only letters/digits and attached combining marks.
 Punctuation and symbols, including hyphens, commas and underscores, are matching
 boundaries; nonspoken tags are excluded. Displayed text is not rewritten. Every
 part of a hyphenated or multiword ASR item retains that item's original time
 interval; no subword timestamp is synthesized.
+The shared three-argument `alignErrorDiffContext(diff, words, clip)` contract
+resolves the smallest jointly anchored container, then adds up to three observed
+lexical words on each side for comfort. Padding stays inside existing ASR evidence
+and preserves whole provider items; it neither invents subword clocks nor requests
+more audio. Human/Machine text crops and the ASR excerpt use that same aligned
+window, and Initial fill rejects a captured audio interval that no longer matches.
 
 **Initial fill** sends that aligned audio context and the cropped Human/Machine
 comparison to `cloudflare/clef-omni` at `/api/alpha/decisions`, not chat completions.
@@ -430,6 +439,9 @@ using no guide or truncating it. Clef receives the guide and separate
 `before` / `highlighted` / `after` fragments for each transcript. The first choice
 judges the whole highlighted **error**, not necessarily a whole word or sentence;
 independent context differences and normalization alone do not justify “No.”
+Clef also receives the aligned ASR excerpt and explicit unhighlighted word-edge
+fragments, so a changed ending just outside the selection remains available when
+judging whether the highlighted span captures the complete error.
 The guide's content/revision and prompt participate in the decision-schema cache
 identity: old unguided decisions are not reused. MAI alignment cache identity is
 unchanged, so adding the guide does not repeat successful transcription.
