@@ -1,12 +1,12 @@
 {
-  "id": "local-e2e-tag-v3b-2026-10-26-r1",
+  "id": "local-e2e-tag-v3b-2026-10-26-r2",
   "remoteReleaseId": "c-denoise-v3-2026-10-03-r2",
   "protocolVersion": 4,
   "bundleSchema": "babel-e2e-tag-bundle-v2",
   "minimumExtensionVersion": "0.3.0",
   "distribution": "http-download",
   "bundleTargetBytes": 600000000,
-  "modelBaseUrl": "https://reviewgen.ovh/browser-model/local-e2e-tag-v3b-2026-10-26-r1",
+  "modelBaseUrl": "https://reviewgen.ovh/browser-model/local-e2e-tag-v3b-2026-10-26-r2",
   "e2e": {
     "checkpointSha256": "22323689c5d86b247f95430be7cf5f4c3e6504e3d555c141c42341e499696d87",
     "checkpointConfigSha256": "e050671f44e2f0b4ea5c55ed022b7489234e2aaef672ef9b859abc990dcb4d75",
@@ -14,7 +14,7 @@
     "sidecarSha256": "f21c225f497cf226cd9ed40dd715bd11ac753ecb62290e5c520fe0d9f725ef69",
     "frontendSha256": "4b29ba7a9e7c910347fcc84fe9651150de6c3ef009885736b3ce287a3003048c",
     "segmentationSha256": "68a0bce275d97507f89afa231a5b6f7391d6c35b51f10905d4bf959cf54c16f8",
-    "verificationSha256": "391ba65cc9d3a437ff832ba7f41830c24cae038e1e29fa3aec4c488372ce6eb8"
+    "verificationSha256": "174fe4b0953a56cce8ed10b2d4c70e159e9d6a90f79ee91a7dd84420cf7ffbbb"
   },
   "resources": {
     "e2e/asr-frontend.json": "4b29ba7a9e7c910347fcc84fe9651150de6c3ef009885736b3ce287a3003048c",
@@ -27,7 +27,7 @@
     "e2e/opmath-derivation.json": "60045f9feb8ce34d2610c47ace6fda048bb2dfce9b734c8e37e5a04fd855d5ac",
     "e2e/segmentation.json": "68a0bce275d97507f89afa231a5b6f7391d6c35b51f10905d4bf959cf54c16f8",
     "e2e/text-resources.json": "44be5d6ce6f408cdfc81909e19a75bba48718f108e8c2c88e3cb953f9055027e",
-    "e2e/verification.json": "391ba65cc9d3a437ff832ba7f41830c24cae038e1e29fa3aec4c488372ce6eb8",
+    "e2e/verification.json": "174fe4b0953a56cce8ed10b2d4c70e159e9d6a90f79ee91a7dd84420cf7ffbbb",
     "licenses/GigaAM-LICENSE.txt": "7d96ce0fed1a606c9160ffb29430192ea785f922e2e65a5e8ef63f339854f53d",
     "morphology/LICENSE-dawg2-python.txt": "2e5e7d32243cec7f102512b909db245c1c83b56823ec2b5fa1020cbe4fc7c3f0",
     "morphology/LICENSE-dictionary-metadata.txt": "07512674d15bbe2d92b97c5f185a73ee31623165c1e4c48eb40c3f51a530e17d",
