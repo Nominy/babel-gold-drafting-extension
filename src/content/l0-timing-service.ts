@@ -63,6 +63,7 @@ export interface L0TimingServiceDependencies {
   captureTranscript: () => TranscriptJob;
   currentTaskId: () => string;
   currentPathname: () => string;
+  isErrorTask?: () => boolean;
   captureAudio: (selection: 'original' | 'active') => Promise<CapturedAudioTrack[]>;
   getSettings: () => Promise<ExtensionSettings>;
   isAudioSelectionReady?: () => boolean;
@@ -131,6 +132,7 @@ export class L0TimingService {
   }
 
   private async lifecycleOpportunity(): Promise<void> {
+    if (this.dependencies.isErrorTask?.()) return;
     // Automatic timing belongs to the Original source, never to a slider mix.
     const captured = this.dependencies.captureTranscript();
     if (this.draftTiming && this.draftTiming.taskId !== buildCanonicalTaskIdentity(captured)) this.draftTiming = null;
@@ -554,6 +556,7 @@ export function registerL0TimingService(): L0TimingService {
     captureTranscript: () => captureTranscriptJob(),
     currentTaskId: () => buildCanonicalTaskIdentity(captureTranscriptJob()),
     currentPathname: () => window.location.pathname,
+    isErrorTask: () => Boolean(document.querySelector('[data-babel-error-focus]')),
     captureAudio: (selection) => selection === 'original'
       ? captureOriginalAudioTracksForEnhancement() : captureAudioTracksForDrafting(),
     getSettings: () => loadSettings(),

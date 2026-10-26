@@ -63,6 +63,24 @@ function dependencies(overrides: Partial<L0TimingServiceDependencies> = {}): L0T
   };
 }
 
+test('error-labeling tasks never start full-recording automatic timing', async () => {
+  let errorTask = true, captured = 0, requested = 0;
+  const service = new L0TimingService(dependencies({
+    isErrorTask: () => errorTask,
+    captureAudio: async () => { captured++; return tracks; },
+    requestTiming: async () => { requested++; return response; }
+  }));
+  service.onLifecycleOpportunity();
+  await flushAsyncWork();
+  assert.equal(captured, 0);
+  assert.equal(requested, 0);
+  errorTask = false;
+  service.onLifecycleOpportunity();
+  await flushAsyncWork();
+  assert.equal(captured, 1);
+  assert.equal(requested, 1);
+});
+
 test('startup Original timing survives Generate and mix commits without inferring another source', async () => {
   let currentJob = job;
   let ready = true;

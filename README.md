@@ -203,6 +203,25 @@ Gold 0.2.42 uses the immutable release contract in `model-release.json`. The [re
 
 Provider failures are visible and never cause an automatic paid retry or hidden fallback in Simple. An interrupted request whose charge/result is uncertain first shows a warning; another explicit retry may repeat that unfinished chunk, while completed chunks/lanes stay reusable.
 
+## Error-categorization alignment and choices
+
+Real-audio error tasks use a separate target-speaker MAI timestamp pipeline,
+not ordinary full-recording automatic L0 timing. DP finds the smallest shared
+Human/Machine/ASR container and pads it by up to three available ASR words on
+each side. The same bounded text/audio window drives Helper display, replay,
+looping and Clef input; the native highlighted spans remain unchanged.
+A missed initial sample can continue from confirmed ASR word boundaries, with
+at most three ten-second windows. Completed responses are reused; no guessed
+timestamps or automatic paid retries replace missing evidence. Incomplete
+clip-edge ASR words are excluded without clamping their timestamps.
+
+Initial fill uses `cloudflare/clef-omni` through OpenRouter's Decisions API.
+It includes the complete current project guide and window-specific ASR evidence.
+Six typed choices compose the three native answers and up to two valid categories.
+This is a manually reviewed draft, not reasoning-model parity. Notes, existing
+answers and Submit remain native/user-owned. Ordinary Gold model settings,
+runtime/model assets and drafting routes are unchanged by this feature.
+
 ## Local models without swarm participation
 
 Local mode uses downloaded models for your own tasks. Advanced also exposes **downloaded local browser models** and the explicit **Volunteer to process other users' L0 audio** preference. The development supplier build keeps shared jobs disabled regardless of a retained volunteer preference.
@@ -230,7 +249,7 @@ python tests/zipenhancer_precision_policy_test.py
 ## Package and publish
 
 ```sh
-npm run build:zip                     # rebuilds and bumps the version
+npm run build:zip                     # rebuilds and packages the committed version
 npm run build:zip -- --no-build       # packages existing bundles
 ```
 

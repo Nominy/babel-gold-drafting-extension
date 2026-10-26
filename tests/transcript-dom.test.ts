@@ -39,6 +39,7 @@ function installNative(t: TestContext) {
       undo() { annotations = annotations.map((row) => row.id === id ? previous : row); delete pendingTextById[id]; }
     });
   };
+  const unexpectedNativeAction = (): never => { throw new Error('Unexpected non-text native action during transcript mutation'); };
   const bindings: BabelNativeTranscriptBindings = {
     reviewActionId: 'review-action-42', readOnly: false,
     get annotations() { return annotations; },
@@ -51,12 +52,22 @@ function installNative(t: TestContext) {
     transcript: {
       get turns() { return annotations.slice(0, 1); },
       editingId: null,
+      activeIds: new Set<string>(), readOnly: false, lockSegments: false,
+      lowConfidence: {
+        acknowledgeWord: unexpectedNativeAction, getAcknowledgedIndices: () => [],
+        getLowConfidenceIndices: () => [], getUnresolvedAnnotationIds: () => []
+      },
       localEdits: false,
       handlers: {
         onChangeText: onChangeAnnotationContent,
         onActivate() { throw new Error('Unexpected native activation during transcript mutation'); },
         onDeactivate() { throw new Error('Unexpected native deactivation during transcript mutation'); },
-        onSelect() { throw new Error('Unexpected native selection during transcript mutation'); }
+        onSelect() { throw new Error('Unexpected native selection during transcript mutation'); },
+        onChangeTime: unexpectedNativeAction, onChangeSpeaker: unexpectedNativeAction,
+        onDelete: unexpectedNativeAction, onMergeUp: unexpectedNativeAction, onSplit: unexpectedNativeAction,
+        onSeek: unexpectedNativeAction, onPlay: unexpectedNativeAction, onPlayFrom: unexpectedNativeAction,
+        onJumpTo: unexpectedNativeAction, onSegmentsLocked: unexpectedNativeAction,
+        onConfirmWarnings: unexpectedNativeAction, onAnswerPrompt: unexpectedNativeAction, onKeepWord: unexpectedNativeAction
       }
     },
     controller: null, history

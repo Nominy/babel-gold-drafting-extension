@@ -1,5 +1,6 @@
 import { readBabelEditorState } from '@nominy/babel-babel-runtime';
 import { registerTranscriptBridge } from './transcript-bridge';
+import { registerErrorTaskNativeBridge } from './error-task-native';
 import {
   AUDIO_ENABLE_CAPTURE_MESSAGE_TYPE,
   AUDIO_FLUSH_REQUEST_MESSAGE_TYPE,
@@ -18,6 +19,7 @@ import {
 import { isLikelyAudioSource } from '../core/audio-url';
 
 registerTranscriptBridge();
+registerErrorTaskNativeBridge();
 
 declare global {
   interface Window {
