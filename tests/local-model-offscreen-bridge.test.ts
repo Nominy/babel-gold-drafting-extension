@@ -704,7 +704,7 @@ test('client rejects mismatched responses and propagates host errors through the
 
 for (const loss of ['eviction', 'restart'] as const) {
   test(`local drafting recaptures completed timing after offscreen ${loss} without growing the two-task cache`, async () => {
-    const settings = { ...DEFAULT_SETTINGS, mode: 'advanced' as const, localModelsEnabled: true };
+    const settings = { ...DEFAULT_SETTINGS, executionLocation: 'local' as const };
     const captured = ['Speaker 1', 'Speaker 2'].map((speakerKey, index) => ({
       ...audioTracks[0], speakerKey, trackId: `small-${index}`, blob: new Blob([new Uint8Array([index + 1])])
     }));
@@ -1012,8 +1012,9 @@ test(`background routes only owned offscreen progress and forgets requests after
 }
 
 test('host snapshots saved remote routing through background RPC without blocking local volunteer admission', async t => {
-  const saved = { ...DEFAULT_SETTINGS, mode: 'simple' as const, localModelsEnabled: false,
-    audioEnhancementBackend: 'swarm' as 'auto' | 'swarm', l0CustomBaseUrl: 'https://trusted.example/private/?discard=1' };
+  const saved = { ...DEFAULT_SETTINGS, executionLocation: 'remote' as const,
+    audioEnhancementBackend: 'swarm' as 'auto' | 'swarm', audioEnhancementBaseUrl: 'https://trusted.example/private/?discard=1',
+    l0CustomBaseUrl: 'https://asr.example', remoteInferenceApiKey: 'asr-only-secret' };
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'chrome');
   let settingsReads = 0;
   Object.defineProperty(globalThis, 'chrome', { configurable: true, value: { runtime: {
@@ -1031,7 +1032,7 @@ test('host snapshots saved remote routing through background RPC without blockin
   const host = createLocalModelHost(async () => { assert.fail('Remote enhancement must not load or change ASR'); }, {
     onProgress: () => {
       saved.audioEnhancementBackend = 'auto';
-      saved.l0CustomBaseUrl = 'https://changed.example';
+      saved.audioEnhancementBaseUrl = 'https://changed.example';
     },
     enhanceAudio: async (_tracks, _progress, options) => {
       assert.equal(options?.backend, 'swarm');
@@ -1046,7 +1047,7 @@ test('host snapshots saved remote routing through background RPC without blockin
   const client = createLocalModelClient(request => host.handleRequest({
     ...request, target: 'offscreen',
     // The host never reads page-supplied routing, even if a prior boundary were bypassed.
-    settings: { audioEnhancementBackend: 'auto', l0CustomBaseUrl: 'https://untrusted.example' },
+    settings: { audioEnhancementBackend: 'auto', audioEnhancementBaseUrl: 'https://untrusted.example' },
     backend: 'auto', swarmBaseUrl: 'https://untrusted.example'
   } as unknown as LocalModelOffscreenRequest));
   const rejected = assert.rejects(client.enhanceAudio('snapshot-task', audioTracks, {
@@ -1067,8 +1068,7 @@ test('host snapshots saved remote routing through background RPC without blockin
   }
   assert.equal(admitted, true, 'waiting for remote inference cannot hold host inferenceTail against volunteer work');
   assert.equal(settingsReads, 1);
-  assert.equal(saved.mode, 'simple');
-  assert.equal(saved.localModelsEnabled, false);
+  assert.equal(saved.executionLocation, 'remote');
 });
 
 test('unavailable trusted settings fail enhancement closed before runtime execution', async () => {

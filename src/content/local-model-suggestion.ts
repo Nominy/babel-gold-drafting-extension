@@ -155,7 +155,7 @@ export async function maybeShowLocalModelSuggestion(
   try {
     if (await dependencies.wasShown()) return false;
     const settings = await dependencies.loadSettings();
-    if (settings.mode === 'simple' || isBrowserLocalMode(settings)) return false;
+    if (isBrowserLocalMode(settings)) return false;
     const adapter = await dependencies.requestGpuAdapter();
     if (!isSuitableLocalModelGpu(adapter)) return false;
     suggestions.set(dependencies.documentRef, {

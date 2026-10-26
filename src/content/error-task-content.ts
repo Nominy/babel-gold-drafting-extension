@@ -133,7 +133,7 @@ function ensureAlignment(scope: TaskScope, explicit = false): Promise<ErrorDiffA
       onProgress: progress => publish(scope, 'aligning', progressMessage('Aligning with MAI', progress))
     });
     requireScope(scope);
-    const alignment = alignErrorDiffContext(scope.snapshot.diff, result.words, capture.audio, 10);
+    const alignment = alignErrorDiffContext(scope.snapshot.diff, result.words, capture.audio);
     const ack = await requestNativeErrorTask({ operation: 'alignment', identity: scope.snapshot.identity, captureId: capture.captureId, alignment }, scope.controller.signal);
     if (!record(ack) || ack.aligned !== true) throw new Error('The current native audio did not accept the alignment.');
     requireScope(scope);

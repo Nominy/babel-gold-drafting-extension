@@ -1,13 +1,13 @@
 import { setupLocalModels, getCachedBundleDescriptor, markLocalModelWebGpuTested } from '../core/local-model-bundle';
-import { INFERENCE_RELEASE, assertReleasedGraphs } from '../core/inference-release';
-import { LOCAL_MODEL_BASE_URL, LOCAL_MODEL_SAMPLE_URL, DEFAULT_SETTINGS } from '../core/settings';
+import { INFERENCE_RELEASE, SHARED_E2E_PROTOCOL, assertReleasedGraphs, assertReleasedResources } from '../core/inference-release';
+import { IS_PRIVATE_VALIDATION_BUILD, LOCAL_MODEL_BASE_URL, LOCAL_MODEL_SAMPLE_URL, DEFAULT_SETTINGS } from '../core/settings';
 import { generateLocalL0Timing, generateLocalL0DraftFromTiming, transcribeLocalAudio } from '../core/local-model-runtime';
-import type { L0TimingResponse, TranscriptJob, TranscriptRow } from '../core/types';
+import type { L0TimingResponse, LocalInferenceProgress, TranscriptJob, TranscriptRow } from '../core/types';
 import { enhanceAudioTracks, getAudioEnhancementModel } from '../core/audio-enhancement-runtime';
 import { parseEnhancementPayload, parseEnhancementTrackMetadata, parseEnhancementWorkerProgress, sameEnhancementModel, verifyEnhancementWav } from '../core/audio-enhancement-swarm-protocol';
 import type { EnhancementWorkerProgress } from '../core/audio-enhancement-swarm-protocol';
 
-type BackendEvent = { progress: EnhancementWorkerProgress } | { fieldName: string; offset: number; audio: string };
+type BackendEvent = { progress: EnhancementWorkerProgress | LocalInferenceProgress } | { fieldName: string; offset: number; audio: string };
 type BackendEmit = (event: BackendEvent) => Promise<void>;
 
 async function prepare() {
@@ -35,21 +35,55 @@ async function prepare() {
   return { ...getAudioEnhancementModel(), provider: 'webgpu' };
 }
 
-async function transcribe(payload: { taskId: string; tracks: Array<{ lane: string; fieldName: string; originalFieldName: string }> }, audio: Record<string, string>): Promise<L0TimingResponse> {
+async function prepareE2E(allowPrivateValidation = false, emit?: BackendEmit) {
+  if (IS_PRIVATE_VALIDATION_BUILD && !allowPrivateValidation) {
+    throw new Error('Private candidate hosting requires explicit host authorization; it is not production approval.');
+  }
+  const events: Promise<void>[] = [];
+  let descriptor = await getCachedBundleDescriptor(LOCAL_MODEL_BASE_URL);
+  if (!descriptor) {
+    await setupLocalModels(LOCAL_MODEL_BASE_URL, progress => {
+      if (emit) events.push(emit({ progress: { phase: 'loading-model', model: 'bundle-download', completed: progress.completedBytes, total: progress.totalBytes } }));
+    });
+    descriptor = await getCachedBundleDescriptor(LOCAL_MODEL_BASE_URL);
+  }
+  if (!descriptor) throw new Error('Shared E2E backend model installation failed.');
+  assertReleasedGraphs(descriptor.files);
+  assertReleasedResources(descriptor.files);
+  const response = await fetch(LOCAL_MODEL_SAMPLE_URL);
+  if (!response.ok) throw new Error('Shared E2E GPU preflight sample is unavailable.');
+  const result = await transcribeLocalAudio(await response.blob(), { allowUntestedBundle: true,
+    callbacks: emit ? { onInferenceProgress: progress => { events.push(emit({ progress })); } } : undefined });
+  await Promise.all(events);
+  await markLocalModelWebGpuTested(LOCAL_MODEL_BASE_URL, descriptor.identity);
+  if (!result.execution) throw new Error('Shared E2E preflight did not return its executed runtime identity.');
+  return { ready: true, protocol: SHARED_E2E_PROTOCOL, release: INFERENCE_RELEASE.id,
+    provider: 'webgpu', neuralCpuFallback: false, audio: 'original', llm: false,
+    privateValidation: IS_PRIVATE_VALIDATION_BUILD, verification: result.execution.verification,
+    applicationSourceSha256: result.execution.applicationSourceSha256,
+    runtimeBuildSha256: result.execution.runtimeBuildSha256, bundleIdentity: descriptor.identity,
+    e2e: INFERENCE_RELEASE.e2e, graphs: INFERENCE_RELEASE.graphs, resources: INFERENCE_RELEASE.resources };
+}
+
+async function transcribe(payload: { taskId: string; tracks: Array<{ lane: string; fieldName: string }> }, audio: Record<string, string>, emit?: BackendEmit): Promise<L0TimingResponse> {
   const job: TranscriptJob = {
     jobId: payload.taskId,
     rows: payload.tracks.map((track, index) => ({ rowId: `backend:${index}`, speakerKey: track.lane, index, text: '', startSeconds: null, endSeconds: null }))
   };
   // Local e2e timing decodes only the original lane recording; the selected mix field is not used.
   const tracks = payload.tracks.map(track => {
-    if (!track.originalFieldName || typeof audio[track.originalFieldName] !== 'string') throw new Error(`Original lane audio is missing for ${track.lane}.`);
-    const original = new Blob([Uint8Array.from(atob(audio[track.originalFieldName]), char => char.charCodeAt(0))], { type: 'audio/wav' });
+    if (typeof audio[track.fieldName] !== 'string') throw new Error(`Original lane audio is missing for ${track.lane}.`);
+    const original = new Blob([Uint8Array.from(atob(audio[track.fieldName]), char => char.charCodeAt(0))], { type: 'audio/wav' });
     return {
       trackId: track.fieldName, speakerKey: track.lane, trackLabel: track.lane, source: 'trusted-backend', mimeType: 'audio/wav',
       blob: original, originalBlob: original, originalSource: 'trusted-backend-original'
     };
   });
-  return generateLocalL0Timing(DEFAULT_SETTINGS, job, tracks, undefined, payload.taskId);
+  const events: Promise<void>[] = [];
+  try {
+    return await generateLocalL0Timing(DEFAULT_SETTINGS, job, tracks,
+      emit ? { onInferenceProgress: progress => { events.push(emit({ progress })); } } : undefined, payload.taskId);
+  } finally { await Promise.all(events); }
 }
 
 async function enhance(value: unknown, audio: Record<string, string>, emit: BackendEmit) {
@@ -87,6 +121,7 @@ async function enhance(value: unknown, audio: Record<string, string>, emit: Back
 Object.assign(globalThis, { babelInference: {
   release: INFERENCE_RELEASE.id,
   prepare,
+  prepareE2E,
   transcribe,
   enhance,
   draft: (timing: L0TimingResponse, rows?: TranscriptRow[]) => generateLocalL0DraftFromTiming(timing, rows)

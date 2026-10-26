@@ -1,0 +1,13 @@
+{
+  "schema": "babel-gold-update-announcements-v1",
+  "announcements": [
+    {
+      "id": "gold-drafting-single-model-2026-10",
+      "title": "Gold Drafting Update: One Model, Simpler Controls",
+      "description": "A walkthrough of the new single-model drafting pipeline, simpler controls, optional LLM refinement and ZipEnhancer.",
+      "youtubeVideoId": "yMqLBF8iJro",
+      "startsAt": "2026-01-01T00:00:00Z",
+      "endsAt": null
+    }
+  ]
+}

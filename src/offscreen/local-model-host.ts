@@ -1,7 +1,7 @@
 import { enhanceAudioTracks, type AudioEnhancementRunOptions } from '../core/audio-enhancement-runtime';
 import type { PreparedL0Track } from '../core/l0-client';
 import type { L0TimingRequestCallbacks } from '../core/l0-timing-client';
-import { IS_DEV_LOCAL_MODEL, isBrowserLocalMode } from '../core/settings';
+import { IS_DEV_LOCAL_MODEL } from '../core/settings';
 import { buildCanonicalTaskIdentity } from '../core/transcript';
 import {
   generateLocalL0DraftFromTiming,
@@ -23,6 +23,7 @@ import {
   decodeAudioChunk,
   encodeAudioChunk,
   isLocalModelOffscreenRequest,
+  type L0TimingReceipt,
   type LocalModelDraftSuccessResponse,
   type LocalModelDownloadRequest,
   type LocalModelDownloadSuccessResponse,
@@ -46,9 +47,17 @@ import type {
   ExtensionSettings,
   L0DraftResponse,
   L0TimingResponse,
+  LocalModelVerification,
   TranscriptJob,
   TranscriptRow
 } from '../core/types';
+
+function publicTimingReceipt(timing: L0TimingResponse): L0TimingReceipt {
+  const verification = (timing.models.execution as { verification?: LocalModelVerification } | undefined)?.verification;
+  return { taskId: timing.taskId, tracks: timing.tracks.map(({ lane, tokens }) => ({ lane, tokens })),
+    ...(verification ? { validation: { validationOnly: verification.validationOnly,
+      strictNumericPass: verification.strictNumericPass, productionApproved: verification.productionApproved } } : {}) };
+}
 
 type LocalModelRuntime = {
   isLocalTimingCurrent: (timing: L0TimingResponse) => Promise<boolean>;
@@ -342,7 +351,7 @@ export function createLocalModelHost(
         const response: LocalModelLookupSuccessResponse = {
           type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
           requestId: request.requestId, operation: 'lookup', ok: true,
-          result: timing ? { taskId: timing.taskId, tracks: timing.tracks.map(({ lane, tokens }) => ({ lane, tokens })) } : null
+          result: timing ? publicTimingReceipt(timing) : null
         };
         return response;
       }
@@ -397,7 +406,7 @@ export function createLocalModelHost(
           requestId: request.requestId,
           operation: 'timing',
           ok: true,
-          result: { taskId: result.taskId, tracks: result.tracks.map(({ lane, tokens }) => ({ lane, tokens })) }
+          result: publicTimingReceipt(result)
         };
         return response;
       }
@@ -477,8 +486,8 @@ export function createLocalModelHost(
       try {
         const settings = await (options.loadSettings ?? loadVolunteerSettings)();
         const enhancementOptions: AudioEnhancementRunOptions = {
-          backend: settings.audioEnhancementBackend, allowRemote: settings.mode !== 'local',
-          swarmBaseUrl: settings.l0CustomBaseUrl, runLocal: runExclusive
+          backend: settings.audioEnhancementBackend, allowRemote: settings.audioEnhancementBackend === 'swarm',
+          swarmBaseUrl: settings.audioEnhancementBaseUrl, runLocal: runExclusive
         };
         await options.onProgress?.({
           type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
@@ -516,7 +525,7 @@ if (runtimeMessages && typeof runtimeMessages.addListener === 'function') {
   const volunteer = createVolunteer({ ...defaultVolunteerDependencies, runExclusive: host.runExclusive });
   // A recovered document must resume polling even if the service worker did not restart.
   void loadVolunteerSettings().then((settings) => {
-    if (!IS_DEV_LOCAL_MODEL && isBrowserLocalMode(settings) && settings.volunteerInferenceEnabled) volunteer.start();
+    if (!IS_DEV_LOCAL_MODEL && settings.volunteerInferenceEnabled) volunteer.start();
   }).catch(() => {
     // The background lifecycle reports setup failures to Options.
   });

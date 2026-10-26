@@ -4,7 +4,7 @@ export type OpenRouterReasoningEffort = 'default' | 'none' | 'minimal' | 'low' |
 export type AiBrokerProvider = 'auto' | 'remote-openrouter' | 'local-gemini-nano';
 
 export interface ExtensionSettings {
-  mode: 'local' | 'simple' | 'advanced';
+  executionLocation: 'local' | 'remote';
   backendBaseUrl: string;
   projectPreset: ProjectPresetId;
   openRouterApiKey: string;
@@ -12,13 +12,30 @@ export interface ExtensionSettings {
   serviceTier: OpenRouterServiceTier;
   reasoningEffort: OpenRouterReasoningEffort;
   aiBrokerProvider: AiBrokerProvider;
-  l0ReplacementPreviewEnabled: boolean;
   l0CustomBaseUrl: string;
-  l0DontRunLlm: boolean;
+  remoteInferenceApiKey: string;
+  llmRefinementEnabled: boolean;
   audioInputEnabled: boolean;
   audioEnhancementBackend: 'auto' | 'swarm';
-  localModelsEnabled: boolean;
+  audioEnhancementBaseUrl: string;
   volunteerInferenceEnabled: boolean;
+}
+
+export interface LocalModelVerification {
+  profile: 'strict-tensor-parity-v1' | 'fp16-semantic-preflight-v1';
+  strictNumericPass: boolean;
+  validationOnly: boolean;
+  productionApproved: boolean;
+  evaluatedClips: number;
+  strictComparisonPassedClips: number;
+  privateVerificationSha256: string;
+  applicationDecisionSha256?: string;
+  privatePreflightSha256?: string;
+  lmBackendPassedClips?: number;
+  lmBackendTestedClips?: number;
+  lmBackendSemanticExact?: boolean;
+  qualityApprovalSha256?: string;
+  inferenceClosureSha256?: string;
 }
 
 export interface LocalInferenceProgress {
@@ -32,6 +49,9 @@ export interface LocalInferenceProgress {
   batch?: number;
   clip?: number;
   frame?: number;
+  /** Actual admitted deployment tier and numerical profile; hardware testing never changes these. */
+  validationOnly?: boolean;
+  strictNumericPass?: boolean;
   /** Monotonic performance.now() bounds for this phase, through the current observation. */
   phaseStartedAtMs?: number;
   phaseEndedAtMs?: number;
@@ -110,12 +130,22 @@ export interface L0E2EUnit {
   angleProbs: number[];
 }
 
-/** One graph call: absolute lane samples [startSample, endSample) at 16 kHz, its encoded frame count and units. */
+/** One complete learned-row text decode of cached shared-encoder frames; no acoustic graph replay. */
 export interface L0E2EChunk {
   startSample: number;
   endSample: number;
+  /** Absolute 640-sample lattice origin; learned edges need not lie on this lattice. */
+  frameOriginSample: number;
   frames: number;
   units: L0E2EUnit[];
+}
+
+/** Input decoding provenance; only native WAV preserves the exact source sample rate. */
+export interface L0AudioInputProvenance {
+  decoder: 'native-wav' | 'browser-decoded';
+  /** Rate of decoded PCM before our explicit resamplePoly; browser codecs may already have resampled. */
+  decodedSampleRate: number;
+  exactNativeRate: boolean;
 }
 
 /** Persisted e2e decode of a lane; rows and tokens are derived from it, never stored as free text. */
@@ -124,11 +154,17 @@ export interface L0E2ERecord {
   bundleIdentity: string;
   /** Executing guarded ORT backend identity, independent of unchanged model bytes. */
   runtimeBuildSha256: string;
+  applicationSourceSha256: string;
   graphSha256: string;
-  /** SHA-256 of the decode sidecar (vocabulary, grammar, decode biases, angle thresholds, frame geometry). */
+  /** SHA-256 of e2e/decoder.json, which binds the sidecar (vocabulary, grammar, biases, thresholds, geometry), the word LM and its search parameters. */
   decodeConfigSha256: string;
+  segmentationSha256: string;
+  frontendSha256: string;
+  /** Reject pre-shared-encoder records even when persisted outside the current bundle. */
+  pipeline: 'shared-encoder-learned-rows-v1';
+  inputAudio: L0AudioInputProvenance;
   frameStrideSamples: number;
-  /** Parallel to the track's segments: the decoded chunks of each activity segment. */
+  /** Parallel to learned rows: one complete decode, or no chunk when the row owns no CTC frames. Empty text is retained. */
   segments: Array<{ chunks: L0E2EChunk[] }>;
 }
 
@@ -194,19 +230,6 @@ export interface BrokerTranscriptSegment {
   speakerKey: string;
   startSeconds: number;
   endSeconds: number;
-}
-
-export interface BrokerTranscribeSegmentRequest {
-  openRouterApiKey: string;
-  model?: string;
-  serviceTier?: OpenRouterServiceTier;
-  reasoningEffort?: OpenRouterReasoningEffort;
-  segment: BrokerTranscriptSegment;
-}
-
-export interface BrokerTranscribeSegmentResponse {
-  text: string;
-  model: string;
 }
 
 export interface BrokerRedistributionSegment {

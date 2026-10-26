@@ -12,11 +12,110 @@ npm ci
 npm run build
 ```
 
-Load `babel-gold-drafting-extension/` unpacked in `chrome://extensions`. Run `npm run build` whenever you want to rebuild that same folder, then reload the extension and refresh the Babel dashboard tab. Nothing watches or rebuilds automatically. Keep Babel Helper installed for native editor replacement and word navigation. Open extension Options and choose **Local**, **Cloud (Simple)**, or **Advanced** below.
+Load `babel-gold-drafting-extension/` unpacked in `chrome://extensions`. Run `npm run build` to rebuild that folder, then reload the extension and refresh the Babel dashboard. Keep Babel Helper installed for native editor replacement and word navigation. Options offers **Run on: This PC / Remote GPU**, plus an independent **LLM refinement** switch, off by default.
 
 `build` preserves the version. Use `npm run version:patch` explicitly when preparing a new release. The manifest includes the official public identity key so the unpacked extension keeps its normal broker identity.
 
 `npm run build` is a development build: it emits source maps, reuses verified hashes and copies for unchanged assets, and incrementally synchronizes the owned unpacked directory (including removal of stale files). `npm run build:watch` watches bundles but does not synchronize the unpacked directory; run `npm run sync:unpacked` after a watch rebuild before reloading it. `npm run build:core` is the release build: it rechecks all asset digests, omits source maps and removes maps left by development builds. Packaging invokes `build:core` without updating the unpacked installation. Only the JSEP ORT loader/WASM pair is shipped. Development input-cache records live in `node_modules/.cache/babel-gold-build/`; removing them forces re-verification on the next development build.
+
+## Private shared E2E remote server
+
+Remote drafting does not use the legacy public ensemble or the public volunteer
+registry. A separately hosted, trusted GPU machine must run the same deployed
+shared E2E bundle and this checkout's browser runtime. No matching hosted service
+is implied by selecting **Remote GPU**. Configure its explicit HTTPS base URL
+and optional remote API key in Gold Options. HTTP is accepted only on loopback.
+The API key uses `X-Babel-Remote-Key`; a separate per-task bearer capability
+protects timing and draft ownership. Never put either credential in the URL.
+
+`GET /v1/e2e/capabilities` must succeed before any recording upload. Admission
+compares checkpoint/config/heads, every graph and decoder/resource digest,
+application source identity and the guarded ORT build identity. The server must
+report ready hardware WebGPU, Original audio, no neural CPU fallback and no LLM.
+Results repeat the executed model/application/runtime identity. These checks
+detect incompatible deployments; they are not remote attestation of an untrusted
+host. Only use an operator trusted to receive the recordings.
+
+### Host prerequisites and launch
+
+The host needs Node.js 22.14+, installed project dependencies/Playwright, a
+Chromium installation supporting extensions and real WebGPU with `shader-f16`,
+a dedicated browser profile, and the pinned bundle supplier reachable **on that
+host**. The present private candidate is pinned to
+`http://127.0.0.1:8798/local-model`; a weak-PC client cannot supply that URL to a
+different host merely by selecting Remote. Copy/provision the retained accepted
+bundle privately on the GPU host using the existing supplier machinery. Do not
+publish the private candidate or change its verification/hashes to bypass
+admission. Existing public ensemble deployments do not implement this protocol.
+
+Build the server runtime from the same finalized source as the extension with
+`npm run build:backend`. For the private candidate only, the build must explicitly
+set `BABEL_PRIVATE_VALIDATION_BUILD=1`; URL overrides do not authorize it.
+The build writes `.artifacts/inference-backend/{server.mjs,worker.mjs,extension/}`.
+The server reuses the exact browser timing and learned-row renderer over the
+existing private stdin/stdout RPC; there is no alternate native decoder.
+
+Set these host environment variables through the operator's secure environment:
+
+- `BABEL_INFERENCE_PROFILE`: dedicated profile directory, never the user's
+  interactive Chrome profile.
+- `BABEL_E2E_RUN_DIR`: private durable directory for checkpoints and logs.
+- `BABEL_E2E_REMOTE_KEY`: optional server authentication secret, matching Gold's
+  optional API key. A remote reverse proxy must preserve this header.
+- `BABEL_E2E_ALLOW_PRIVATE_VALIDATION=1`: explicit host-only authorization when
+  serving a private-validation build. This never grants production approval or
+  enables public swarm registration.
+- `BABEL_E2E_PORT`: optional loopback port, default `8768`.
+- `BABEL_INFERENCE_BROWSER_EXECUTABLE` / `BABEL_INFERENCE_BROWSER_CHANNEL`:
+  optional Playwright browser selection.
+
+On Windows the installed psmux syntax is:
+
+```powershell
+$session = 'gold-e2e-private-' + (Get-Date -Format yyyyMMdd-HHmmss)
+$server = Join-Path (Get-Location) '.artifacts/inference-backend/server.mjs'
+psmux new-session -d -s $session -- node $server
+psmux attach -t $session
+```
+
+Launch both potentially long builds and serving work under a uniquely named
+detached psmux session. Check the actual host environment in that session before
+startup. The server owns its dedicated Chromium child, listens only on
+`127.0.0.1`, runs a real sample/model/GPU preflight before becoming ready, and
+never restarts or reloads the user's browser. Remote access requires an
+operator-provisioned authenticated HTTPS reverse proxy or equivalent private
+HTTPS route; this repository does not deploy one or supply a GPU machine.
+
+### Progress, stop and restart boundaries
+
+The psmux terminal and `$env:BABEL_E2E_RUN_DIR/events.jsonl` expose timestamped
+initialization, admission, queue, request/stage/lane/chunk inference events,
+checkpoints, failures and one-second heartbeats. `status.json` is atomically
+updated with active work, nested runtime progress, elapsed time, counts and
+terminal status. Unknown ETA remains unknown. The browser's private RPC stdout
+is not dumped because it contains results; worker stderr is retained in
+`worker-stderr.log`. No paid requests are made; reported cost is zero.
+
+Graceful stop: create `$env:BABEL_E2E_RUN_DIR/STOP`, or send Ctrl+C in the attached
+session. New work is refused, admitted requests drain, completed timing/drafts
+commit atomically and the browser closes. With at most three admitted requests
+and two 840-second RPC stages each, the drain deadline is 5,110 seconds. Deadline
+expiry records failure and terminates the worker; force-killing the session can
+lose the current unfinished stage. Before production use, exercise this route
+and restart on a bounded smoke request; merely starting the server is not a
+stop/resume verification.
+
+Resume: remove `STOP`, restore the same secure environment, then relaunch the
+same server command in a fresh named psmux session using the same run directory
+and profile. `results/` contains private timing and draft receipts bound to the
+task, input WAV digests, owner digest and full capability identity. Completed
+timing is checkpointed before drafting and can hydrate the exact runtime's lane
+state after restart without repeating ASR. Completed drafts are reused.
+An interrupted, uncheckpointed browser inference has no resumable internal
+neural state: its restart boundary is that whole recording request. Changed
+artifacts/application/runtime never reuse incompatible receipts. Protect this
+directory: receipts contain transcript/model timing data, although logs omit
+audio, transcript text and bearer/API credentials.
 
 ## Current Babel editor integration
 
@@ -54,9 +153,9 @@ an event or interceptor is unavailable.
 
 ## Packaged ZipEnhancer runtime
 
-With matching Babel Helper installed, default-enabled **ZipEnhancer audio** automatically enhances both loaded speaker lanes. **Review Grader is not required** for UI, capture, caching, local inference or remote processing. **Local** mode always uses on-device WebGPU enhancement; it hides the remote selector and ignores a previously saved Remote preference without deleting it. In Cloud (Simple) and Advanced, Options → **ZipEnhancer processing** offers **Automatic (prefer local GPU)** or **Remote inference (official first, then swarm)**. Save Settings and reload the task to apply a changed choice. Volunteering is separate. The package contains one optimized FP32 plan and 8.39 MB of original weights, not a mixed model plus a second recovery model. No CPU inference engine or downloaded e2e-tag bundle is required for enhancement.
+With matching Babel Helper installed, default-enabled **ZipEnhancer audio** enhances both speaker lanes. Review Grader is not required. Its processing choice is independent of where transcription runs: **Automatic** uses the on-device GPU; **Remote** explicitly permits sending the Original audio to a trusted enhancement coordinator. Unsupported local hardware does not silently authorize upload. Save settings and reload the task after changing the choice. Volunteering is separate. The package contains one optimized FP32 plan and 8.39 MB of weights; enhancement does not need the downloaded transcription model.
 
-Gold verifies packaged asset hashes and actual local neural GPU dispatches without changing ASR's ORT environment. Automatic ZipEnhancer admission requires a confirmed hardware adapter, timestamp support and sufficient kernel limits, but not `shader-f16`; e2e-tag transcription has its separate requirements. Unsupported hardware fails visibly in Local, without uploading audio or falling back to cloud inference. In Cloud/Advanced, unavailable hardware can select remote inference, and an explicit Remote choice bypasses local GPU probing. On a cache miss that route uploads both Originals to the saved L0 coordinator, which tries compatible official services before the swarm. Permission refusal leaves the saved preference unchanged. Model/allocation/inference errors remain failures rather than silently retrying off-device. Every route uses the same model identity, full-context windows, source clocks, overlap and per-lane RMS restoration.
+Gold verifies packaged assets and actual neural GPU dispatches without changing ASR's ORT environment. Local ZipEnhancer requires a hardware adapter, timestamp support and sufficient kernel limits, but not `shader-f16`; transcription has separate requirements. Explicit Remote enhancement bypasses local probing and uploads both Originals only on a cache miss. Permission refusal and runtime failures remain visible, never silently changing the selected processing location. Both routes retain model identity, full-context windows, source clocks, overlap and per-lane RMS restoration.
 
 Gold 0.2.48 and Helper 1.0.283 remove the Grader access protocol. New recording pairs default to **90% Enhanced / 10% Original**, installed as real mixed audio in native playback, waveforms and L0 capture. Selecting 100% Enhanced requires a warning and explicit confirmation because full enhancement can suppress speech; cancel keeps the existing source. Helper 1.0.285 remembers confirmed approval per task in the current tab, including reloads, rather than warning on every transition. Cancellation and stale dialogs never grant approval. No extra extension-management permission or Grader update is needed.
 
@@ -117,7 +216,7 @@ The older `profile-zip-kernels.mjs` / `watch-zip-kernel-profile.mjs` tools remai
 
 ### GPU swarm fallback and privacy
 
-In Cloud/Advanced, GPU-ineligible requesters can use the saved custom L0 coordinator URL (the public coordinator by default). They upload both Original WAVs, never transcript text, only after the one-pair cache misses. The UI identifies **Swarm GPU (remote)** before upload. Local never selects this requester route, including with a retained Remote preference. Swarm processing is not private on-device processing: a participating worker receives the audio and must be trusted; software cannot prevent a malicious volunteer from retaining it.
+Only an explicit **Remote** ZipEnhancer choice authorizes remote enhancement; the transcription-location selector does not. The UI identifies remote processing before upload. A participating worker receives the audio and must be trusted; software cannot prevent a malicious volunteer from retaining it. A saved remote preference does not affect which audio the transcription model consumes: transcription always receives Original.
 
 Deployment workers remain explicitly opt-in; the development supplier build keeps shared jobs disabled regardless of retained volunteering preferences. Enhancement-only workers need the packaged model and admitted hardware GPU, not Review Grader or the separate e2e-tag model bundle. Registration advertises operation capabilities and an exact enhancement model identity; incompatible workers cannot lease a request. Volunteering does not enable remote processing of the requester's Local draft.
 
@@ -178,20 +277,67 @@ Instruction profiling used a user-approved, one-off elevated Nsight Compute 2026
 The one-second full-task goal remains unmet. This native CUDA kernel is not bundled into the extension; the browser uses the separate WGSL implementation and measured timings above. Emscripten can port C++ host/planner code, but cannot make CUDA WMMA instructions execute through WebGPU.
 
 
-## Local WebGPU mode
+## One-model drafting
 
-**Local** is the default for new installs and always ends with the offline e2e-tag model. It never sends the draft to an LLM or cloud inference provider, including for existing profiles with an OpenRouter key and **Don't run the LLM** unchecked. No API key, inference backend or Python server is needed for Local drafting. Saved remote preferences are preserved; explicitly select Cloud for cloud transcription or Advanced for Gold rewriting.
+Gold Draft always starts with the shared GigaAM-v3 model below, either **on this PC** or on a compatible **Remote GPU**. There are no Simple, Advanced or Cloud drafting modes. Local execution and **LLM refinement off** are the migration and fresh-install defaults. Existing OpenRouter keys, model preferences, enhancement settings and remote addresses are preserved; a saved API key never opts into refinement, and an old server is not presumed compatible.
 
-Local runs **one** model: a GigaAM-v3 e2e CTC graph (`e2e/e2e-tag.fp16.onnx`, about **425 MB**, FP16 on WebGPU) that maps the **original** (unenhanced) lane audio directly to annotated text — punctuation, case, numerals (SKAZ), event tags and angle-bracket spans. Its sidecar `e2e/e2e-tag.json` (schema `babel-e2e-tag-webgpu-v1`) declares the graph's SHA-256 and byte size; `e2e/gpu-placement.json`, `e2e/text-resources.json` and the `morphology/` dictionaries complete the bundle. There is no separate punctuation, decision or event model, no LLM/cloud fallback and no CPU neural fallback.
+With refinement enabled, the completed model draft is the input to the optional text-model pass. A refinement failure retains that completed draft and offers an explicit retry; it does not erase the transcription or select another ASR. Remote transcription and OpenRouter refinement are independent privacy choices.
 
-Before use, install Babel Helper for native editor replacement and use the extension version named by `model-release.json` `minimumExtensionVersion` or newer with its matching released e2e-tag bundle (about **470 MB**). The static supplier is the release's `modelBaseUrl` (`https://reviewgen.ovh/browser-model/<release id>/`); no model folder import is required.
+Local uses **one shared GigaAM-v3 acoustic encoder**, not the previous ASR/BERT/decision ensemble. The main graph,
+`e2e/e2e-tag.fp16.onnx` (about 425 MiB), emits CTC text scores, angle logits and encoder features together.
+Two small graphs, `e2e/segmentation.onnx` and `e2e/edges.onnx`, retain learned row/edge prediction without another
+acoustic-encoder pass. All three execute on WebGPU; their separate files are deployment partitions, not three ASRs.
 
-1. Open Gold Drafting **Options → Local → Download models** and grant Chrome permission to reach the model supplier.
+Inference uses the retained **Original**, never the selected enhanced mix. Native PCM/float WAV preserves the
+source rate before mono/resample-poly16k preparation; compressed formats retain real browser decoding and are
+explicitly recorded as not having exact native-rate provenance. The encoder owns 20-second cores with four-second
+context, on the training lattice. Paired speaker features, energy and the distinct edge frontend determine rows;
+RMS does not gate which original audio reaches the encoder.
+
+Each learned row is decoded as a whole by the CPU word-trigram LM (`e2e/e2e-lm.json`, about 14 MB), constrained CTC
+and the pinned SKAZ renderer. Memory-bounded alignment checkpoints/replays score blocks without inventing text
+boundaries: a long word, repeated CTC label or SKAZ expression is not split at an arbitrary 20 seconds. Angle
+spans are reconstructed from unit probabilities. Empty learned rows remain in timing diagnostics but are omitted from native replacement, which requires nonempty text; the accepted 10 ms tail clock is retained.
+`e2e/decoder.json` binds the search parameters, sidecar and LM; exact frontend coefficients, segmentation
+geometry/decoder, text resources, morphology and numerical evidence are separately hash-pinned. There is no
+fallback to another ASR or the old ensemble; missing required neural WebGPU dispatch evidence rejects execution.
+
+Before use, install Babel Helper and the matching extension/bundle release named by `model-release.json`.
+Exact asset sizes come from the generated manifest, not a hand-written size estimate. Model files are downloaded
+from the release's static `modelBaseUrl`; there is no folder-picker installation flow. The release generator
+`babel_experiment/scripts/make_e2e_tag_release.py` requires complete numerical/export evidence and accepted
+full-validation segmentation evidence, assembles all three graph policies, and generates the release pins.
+An unpublished development worktree is not proof that its model supplier or browser acceptance is ready.
+
+1. Open Gold Drafting **Options → Run on: This PC → Download models** and grant Chrome permission to reach the model supplier.
 2. Wait for manifest, size and SHA-256 verification and atomic activation. Downloading, verifying and saving progress and errors appear beneath the controls. Model files are stored in verified chunks of at most **16 MiB**, avoiding a single huge `Cache.put()` per graph. **Stop download** drains the active network, checksum or storage operation before unlocking controls. Verified chunks are retained; no partial bundle is activated. Click **Download models** again to resume after a stop or failure. Keep enough browser storage available for the full bundle; chunking does not remove the disk-space requirement.
 3. Click **Test supplied public-domain sample**, or choose your own speech recording of at most **15 seconds** and click **Test selected audio**. The supplied sample downloads from the model server; testing your own audio needs no sample-service connection.
-4. The test must prove hardware WebGPU (`shader-f16`, no fallback adapter) execution of the released e2e-tag graph: the returned diagnostic names architecture `babel-e2e-tag-webgpu-v1`, the release ID and the checkpoint, graph and sidecar SHA-256 of the installed bundle, and its placement audit must cover exactly the released graph list with every required GPU node verified. A test of an older local bundle does not establish readiness. After the test succeeds, save **Local** mode and reload the Babel task. The separate “Enable installed models” checkbox applies only to Advanced mode.
+4. The audio test must prove hardware WebGPU (`shader-f16`, no fallback adapter) execution of all three released
+   graphs. Its receipt binds the checkpoint, graph, sidecar, frontend and segmentation hashes to the installed
+   bundle. Every graph run is profiled: each required GPU node must be observed, and executed/verified run counts
+   must agree. This detects and rejects missing GPU execution; it does not claim a CPU attempt was impossible.
+   An older bundle's test is not readiness evidence. After success, save **This PC** and reload the task.
+   Installing/testing the model does not enable LLM refinement.
 
-Admission is a closed contract: `manifest.json` must use schema `babel-e2e-tag-bundle-v1`, the pinned release ID and `targetBytes`, list exactly the files pinned by `model-release.json` `graphs` and `resources` (no extra or missing path; each SHA-256 equal to its pin; positive byte sizes summing to `totalBytes` ≤ `targetBytes`), and carry `source.e2e` equal to the release's `e2e` identities. After all files are verified, and before activation, the downloaded sidecar must declare the downloaded graph's SHA-256 and byte size. Older cached local bundles are rejected; Options asks for the e2e-tag model download.
+Admission is a closed contract: `manifest.json` uses `babel-e2e-tag-bundle-v2`, the pinned release ID and target
+bytes, and exactly the graph/resource paths in `model-release.json`—no extra or missing files. Positive file
+sizes must sum to the declared total within the target; every SHA-256 and `source.e2e` identity must match.
+Activation validates the four-output main graph contract, exact frontend, two learned-head graphs and sidecar,
+decoder/LM and verification evidence. Old cache pointers and older bundle schemas are rejected, not silently
+reused. CUDA export evidence is distinct from the actual browser hardware test.
+
+Hardware readiness is not production approval. Both verification profiles remain private-only while
+`productionApproved=false`. An explicit `--dev`/watch build may admit that candidate only at its exact
+release-pinned loopback `/local-model` supplier; Options, progress and execution receipts retain the
+validation-only warning. Such builds cannot advertise shared-coordinator inference.
+
+A limited FP16 canonical preflight does not turn failed tensor comparisons or shipped-LM differences into
+passes. Production admission requires a separate complete quality approval bound to actual browser outputs
+and both frozen baselines, accepted segmentation and native-editor evidence, plus the exact inference assets
+and executing application/backend source identities. A successful audio test never supplies this approval.
+Use `npm run build:core -- --dev` for private validation and `npm run build:core` for a normal build.
+`npm run build` is the development/unpacked convenience command; store packaging must perform its normal
+production build rather than reuse development output.
 
 Selecting Local alone does not install assets. Missing/untested assets or unsupported WebGPU fail visibly, without intentionally selecting CPU neural inference or a cloud/LLM fallback. Installation, testing and removal controls cannot overlap an active local-model operation. A verified download is not evidence that browser execution or release parity has passed; the complete hardware test and integrated release validation remain required.
 
@@ -208,56 +354,56 @@ results, or the locally recorded phase timings.
 
 The e2e-tag execution receipt is bound to an independently compiled ORT backend identity (`__BABEL_ORT_RUNTIME_BUILD_SHA256__`), not a claimed build hash. The canonical identity covers the resolved ORT/JSEP and ORT-common sources and versions, shipped JSEP loader/WASM, kernel transforms and helper sources, and backend build defines. Watch builds recheck backend inputs and require a process restart if they change, while application-only rebuilds remain incremental.
 
+The separate compiled `applicationSourceSha256` binds the actual application sources, compiler configuration,
+build helpers and the two installed Babel integration packages using `scripts/inference-source-identity.mjs`.
+It is refreshed after asset preparation and on watch rebuilds. Generated release/approval metadata is excluded,
+so approval-only promotion does not create a circular digest. Source or backend changes invalidate approval
+and persisted timing even when model weights are unchanged.
+
 The pinned backend also submits queued commands before uploading a new dynamic feed, so a recycled GPU buffer cannot overwrite selectors still referenced by an unsubmitted Gather. This is a queue-ordering correction, not a GPU-completion wait or numerical-precision change. It changes the canonical backend identity and can correct previously wrong numeral outputs; proofs from the earlier backend are retained only as forensic evidence and cannot admit the corrected runtime.
 
 Whole-bundle manifest/completeness validation is shared once per immutable cache generation, including concurrent graph reads. Installing, activating or removing a bundle invalidates that generation; each actual file read still checks for missing or truncated chunks.
 
-Placement profiling runs **once per graph session**, not on every inference call. The first successful run must cover every SHA-bound neural source node; a recreated session must prove itself again. Pinned ORT 1.29 JSEP reads `env.webgpu.profiling.mode` in `onRunStart → setQueryType` on every run: proven runs set it to `off`, detach this runtime's observer, and add no queue-completion drains. Graph optimization remains `disabled`.
+Placement profiling runs on **every graph execution**. Each run starts a fresh dispatch audit and must cover
+every required SHA-bound neural source node before its result is admitted; graph optimization remains disabled.
 
-Diagnostics explicitly report `placementAudit.auditScope: 'first-run-per-session'`, `subsequentRuns: 'not-profiled'`, and `observedNeuralCpuFallback: false` for the audited executions. This is **sampled placement evidence**, not a prohibition of ORT's internal WASM kernels and not an all-shapes/per-run guarantee. Missing neural GPU dispatches reject the sampled run, but an unprofiled later dynamic shape could take a shape-dependent backend fallback; `cpuAttemptsPrevented` remains `false`. Retained `verifiedRuns` count profiled runs, not all executions.
+Diagnostics report `placementAudit.auditScope: 'every-run'`, `subsequentRuns: 'profiled'`, and matching
+`executedRuns`/`verifiedRuns` counters. Missing neural GPU dispatches reject the run. This records observed
+execution, not a claim that an internal CPU attempt was impossible. A recording with no edge candidates does
+not invent an edge-graph execution; the explicit hardware speech test must exercise all three graphs.
 
 Runtime SHA-256 proofs are bound to exact materialized graph/external-data buffers, not merely their paths. Small verified source files may reuse immutable host-side Blobs under one **32 MiB total cap**; reads from those Blobs inherit their proof. Fresh storage reads—including nonresident large files—are rehashed, failed proofs are retried, and bundle changes discard all proofs. WebGPU's maximum-buffer/binding limits are **not** available VRAM.
 
 Local timing snapshots and execution diagnostics also persist the **executing**
-`runtimeBuildSha256`, independently of unchanged model/bundle IDs. Both hot-cache
+`runtimeBuildSha256` and `applicationSourceSha256`, independently of unchanged model/bundle IDs. Both hot-cache
 reuse and cold-host hydration require the matching
-`(bundleIdentity, runtimeBuildSha256)` pair in the execution receipt and every lane
-snapshot. Missing or different identities invalidate old
-decisions—including legacy-model decisions after a backend correctness fix—rather
-than relabelling them as current. An unchanged backend retains ordinary reuse
-without another neural pass. An unbuilt/unknown backend cannot mint a current
-receipt; test fixtures explicitly declare their own test identity.
+`(bundleIdentity, runtimeBuildSha256, applicationSourceSha256)` triple in the execution receipt and every lane
+snapshot. Missing or different identities invalidate old decisions rather than relabelling them as current.
+A matching triple retains ordinary reuse without another neural pass. An unbuilt/unknown backend or application
+cannot mint a current receipt; test fixtures explicitly declare their own test identities.
 
 
 Every local inference progress event carries monotonic phase observation bounds (`phaseStartedAtMs`, `phaseEndedAtMs`, `phaseCompleted`). Successful execution diagnostics return `stageTimingsMs` (phase → milliseconds), and the runtime logs one task-labelled summary on success or failure. Timings are inclusive wall intervals: nested kernel/frontend/loading stages can overlap their parent phase and must not be summed as a task latency. Worker progress exposes completed/total feature frames rather than hiding CPU preprocessing behind an unchanged inference counter.
 
 After the one-time download and successful current-bundle test, subsequent Local inference uses cached model files fully locally. Runtime and model assets must be released together; an ordinary extension build does not publish or install them.
 
-Local does not upload task audio for transcription or enhancement and never sends text to an LLM. It ignores saved cloud/Remote choices while preserving them for an explicit mode change. Unsupported local hardware remains an error, not a cloud fallback. Cloud/Advanced enhancement and separately configured volunteer deployments have their own remote privacy implications. Enhancement strength, source mixing and segmentation convenience hotkeys are unchanged.
+This PC transcription does not upload task audio. Remote transcription explicitly uploads Original audio to the configured compatible server; enabling LLM refinement sends draft content to the configured text provider. Remote ZipEnhancer is a separate explicit choice. Unsupported local hardware remains an error, not permission to switch providers. Enhancement strength, source mixing and segmentation hotkeys are unchanged.
 
 Runtime and model identities are pinned together in `model-release.json`, which `make_e2e_tag_release.py` generates from the sealed export; never hand-edit it. The matching static model server is required for installation, not subsequent Local inference. The [coordinated remote-release guide](deploy/inference-release/README.md) and `prepare:inference-release` concern static hosting and backend/coordinator deployment evidence. An extension build alone neither publishes a model server nor proves model quality.
 
-## Cloud (Simple) and Advanced modes
+## Remote GPU and optional LLM
 
-**Cloud (Simple)** uses explicit paid cloud transcription. Enter an OpenRouter API key, save, and reload the Babel task. No backend address, local model download, or GPU setup is needed. Use the transcription wand or a Helper transcription action to generate a draft.
+**Remote GPU** runs the same shared model, heads and decoder, not the old ensemble or a paid cloud-ASR replacement. Configure a compatible server address; no default address silently selects the historical hosted engine. Model/runtime compatibility is checked before audio upload, and incompatible or unavailable servers fail visibly. An extension build alone does not deploy a remote GPU service.
 
-- Transcription uses `microsoft/mai-transcribe-2` through OpenRouter's dedicated speech-to-text endpoint: Russian language hint, verbatim style, verbose JSON, and word timestamps.
-- The two captured speaker lanes are transcribed independently; their existing identities are authoritative. Diarization is disabled for isolated lanes. Native words, punctuation, capitalization, and repetitions are retained rather than passed through L2/BERT or a Gold rewrite.
-- Word timing and native draft text are retained together in extension-origin IndexedDB. Reloads, repeated actions, and Helper segment transcription reuse completed results. Only transcript/timing results are cached there, not the API key or audio bytes.
-- Opening an ordinary transcription task performs only a free cache lookup. Audio is uploaded and charged only after an explicit transcription or retry action. The project-specific error-categorization clip workflow below is separate. The key is read by the extension background and sent directly to OpenRouter; Simple requests do not send it to the page or the drafting backend.
-- OpenRouter/provider audio processing is cloud-based. At the current approximate $0.10 per audio hour, two one-hour speaker lanes cost about $0.20; provider pricing may change. Long PCM16 WAVs are split into bounded, non-overlapping audio chunks, with offsets retained and a declared text separator between chunk outputs.
-- The same native editor, replacement bridge, playback, word navigation, and preview/apply controls remain in use. Babel Helper must be available before Simple starts a paid transcription. As with existing L0 replacement, generating the draft replaces native rows; inspect the result before saving/submitting.
-- Helper text redistribution is a separate, explicitly requested OpenRouter text-model action using `google/gemini-3.8-flash` and the same key. It reviews whole-sentence allocation moves; MAI is not used as a chat model. No extra text-model pass runs after transcription.
-- MAI does not guarantee Babel-specific audible-event tags or Gold interruption notation. Review verbatim details, punctuation, and timings. Backwards or unusably long word timing metadata is bounded without reordering recognized text; missing word timestamps are reported without inventing timing or silently switching models.
+**LLM refinement** is off by default. Enable it explicitly to use the saved OpenRouter key, selected model, service tier and reasoning preference after the model draft. Keys remain in extension storage/background transport, not URLs or transcript logs. No saved key or provider preference implicitly enables this pass.
 
-**Advanced** exposes the existing backend, model, reasoning/service-tier, Helper provider, hosted/self-hosted L0, downloaded browser-model, and volunteering controls. Existing nonempty settings without a mode migrate to Advanced, so an installed user's workflow is not silently switched to paid cloud transcription. Switching modes preserves Advanced preferences; Simple ignores their local-model and volunteer flags. For a self-hosted GPU engine, install [L0 Draft Engine](../l0-draft-engine/README.md).
+Helper's explicitly requested text redistribution and error-categorization actions are separate from the ordinary drafting switch. They retain their own provider/consent policies. No automatic paid retry is implied by a refinement failure.
 
-Provider failures are visible and never cause an automatic paid retry or hidden fallback in Simple. An interrupted request whose charge/result is uncertain first shows a warning; another explicit retry may repeat that unfinished chunk, while completed chunks/lanes stay reusable.
 
 ## Error-categorization clip alignment and choices
 
 With Babel Helper's native error-focus view, error-categorization tasks use a
-separate, explicitly cloud-based path regardless of the ordinary drafting mode.
+separate, explicitly cloud-based path regardless of the ordinary transcription execution location.
 The saved OpenRouter key remains in the background. Full-recording automatic L0
 timing is excluded for these tasks. When native audio is ready, MAI transcribes
 only a target-recording mono PCM16 crop, bounded to ten seconds. Proportional text
@@ -304,11 +450,34 @@ Progress reports request phase/elapsed time rather than fabricated streamed toke
 
 ## Local models without swarm participation
 
-Local mode uses downloaded, cached models for your own tasks. Advanced also exposes **installed local browser models** and the explicit **Volunteer to process other users' L0 audio** preference. The development supplier build keeps shared jobs disabled regardless of a retained volunteer preference.
+Downloaded models remain available for your own tasks without shared processing. **Volunteer to process other users' audio** remains explicitly opt-in and is independent of your transcription location or LLM choice. Private development supplier builds keep shared jobs disabled regardless of a saved volunteering preference.
 
-Local timing captures complete speaker lanes and publishes a task-bound JSON snapshot containing word timing, acoustic segmentation, e2e-tag output and final rendering state to Babel Helper. Cold-worker restoration validates the current bundle identity and the stored rendering before reuse. Segment actions retain full-lane context rather than rerunning ASR on a cropped recording. Advanced hosted timing retains its task capability and lookup/upload lifecycle. Navigation cancels pending timing waits and releases drafting controls, including while the next route has no transcript.
+Timing captures complete Original speaker lanes and publishes task-bound word timing, learned segmentation and tagged rendering state to Babel Helper. Cold-worker restoration validates model, backend and application identities. Segment actions retain full-lane context rather than rerunning ASR on a crop. Remote timing retains task ownership and its explicit lookup/upload lifecycle. Navigation cancels pending timing waits and releases controls, including while the next route has no transcript.
 
 Replacement verification uses task-scoped recording IDs published by the page bridge, including when an initially empty transcript receives its first rows. Display labels alone are not treated as recording IDs; stale task metadata and ambiguous duplicate labels are rejected rather than guessing a lane.
+
+## Scheduled update videos
+
+Gold can show a scheduled update video using Babel's existing native Dialog/React components on the
+Projects landing page. It never replaces onboarding, stacks over another dialog, or interrupts a task.
+The YouTube privacy-enhanced embed does not autoplay. Closing, Escape or Dismiss records that announcement
+ID as dismissed in this browser profile; navigation/expiry closes it without recording a dismissal.
+
+Schedules are release-bundled in `src/core/update-announcements.json`, initially empty. This is an
+authoring command, not a website administration API or a remote announcement service:
+
+```sh
+npm run announcement:schedule -- --id gold-update-2026-11 --title "Gold Drafting update" --description "A walkthrough of the new model and controls" --youtube YOUR_YOUTUBE_URL --starts-at 2026-11-01T12:00:00Z --ends-at 2026-11-08T12:00:00Z
+npm run announcement:schedule -- --list
+npm run announcement:schedule -- --remove gold-update-2026-11
+```
+
+Replace the video and dates before scheduling. Dates require `Z` or an explicit UTC offset; the start is
+inclusive and the end exclusive. Reusing an ID edits that announcement without resetting prior dismissals;
+use a new ID for a new update. Overlapping announcements choose the latest start, then ascending ID.
+Build and distribute an extension update to deliver the schedule. Existing installations cannot receive
+a new schedule without installing that update. If Babel changes its native popup modules, Gold defers
+instead of injecting a different modal or modifying the site's onboarding state.
 
 ## Checks
 

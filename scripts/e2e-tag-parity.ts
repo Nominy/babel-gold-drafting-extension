@@ -9,10 +9,13 @@ import { createE2ETagConfig, decodeE2ETagProbabilities, type E2ETagSidecar } fro
 import { e2eRenderSkazUnits } from '../src/core/local-e2e-text';
 import { loadTypeScriptMorphology } from '../src/core/local-morphology-resources';
 import type { E2ETextResources } from '../src/core/local-e2e-numerals';
+import { parseE2ELanguageModel, type E2ELmSearchParams } from '../src/core/local-e2e-lm';
 
-const [sidecarPath, resourcesPath, manifestPath] = process.argv.slice(2).map(path => path.replace(/\\/g, '/'));
-if (!sidecarPath || !resourcesPath || !manifestPath) throw new Error('usage: e2e-tag-parity.ts <sidecar> <resources> <morphology manifest>');
-const config = createE2ETagConfig(JSON.parse(readFileSync(sidecarPath, 'utf8')) as E2ETagSidecar);
+const [sidecarPath, resourcesPath, manifestPath, lmPath, searchJson] = process.argv.slice(2).map(path => path.replace(/\\/g, '/'));
+if (!sidecarPath || !resourcesPath || !manifestPath) throw new Error('usage: e2e-tag-parity.ts <sidecar> <resources> <morphology manifest> [lm search-json]');
+const lm = lmPath ? parseE2ELanguageModel(JSON.parse(readFileSync(lmPath, 'utf8'))) : undefined;
+const config = createE2ETagConfig(JSON.parse(readFileSync(sidecarPath, 'utf8')) as E2ETagSidecar,
+  lm ? { lm, params: JSON.parse(searchJson!) as E2ELmSearchParams } : undefined);
 const morphology = await loadTypeScriptMorphology({ manifestPath, loadFile: async path => new Uint8Array(readFileSync(path)) });
 const resources = { ...JSON.parse(readFileSync(resourcesPath, 'utf8')), morphology } as E2ETextResources;
 
@@ -24,16 +27,25 @@ function float32(base64: string): Float32Array {
 process.stdout.write(JSON.stringify({ ready: true }) + '\n');
 for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
   if (!line.trim()) continue;
-  const request = JSON.parse(line) as { op: 'skaz'; units: string[] } | { op: 'decode'; frames: number; logProbs: string; frameProbs: string };
+  const request = JSON.parse(line) as { op: 'skaz'; units: string[] } |
+    { op: 'logp'; queries: Array<[string, string, string]> } |
+    { op: 'decode'; frames: number; logProbs: string; frameProbs: string };
   let response: unknown;
   try {
     if (request.op === 'skaz') response = { rendered: e2eRenderSkazUnits(request.units, resources) };
+    else if (request.op === 'logp') {
+      if (!lm) throw new Error('LM was not loaded');
+      response = { values: request.queries.map(([u, v, w]) => lm.logp(lm.wordId(u), lm.wordId(v), lm.wordId(w))) };
+    }
     else {
+      const startedAt = performance.now();
       const result = decodeE2ETagProbabilities(float32(request.logProbs), float32(request.frameProbs), request.frames, config, resources);
+      const finishedAt = performance.now();
       response = {
         labels: Array.from(result.labels), ids: result.tokens.map(token => token.id),
         runs: result.tokens.map(token => [token.startFrame, token.endFrame - 1]), units: result.units.map(unit => unit.text),
-        probs: result.units.map(unit => unit.angleProbs), spans: result.spans, text: result.text,
+        probs: result.units.map(unit => unit.angleProbs), spans: result.spans, text: result.text, lmFallback: result.lmFallback,
+        decodeMilliseconds: finishedAt - startedAt, nodeRssBytes: process.memoryUsage().rss,
       };
     }
   } catch (error) {

@@ -6,8 +6,6 @@ import type {
   GenerateDraftRowEvent,
   GenerateDraftStartedEvent,
   CapturedAudioTrack,
-  BrokerTranscribeSegmentRequest,
-  BrokerTranscribeSegmentResponse,
   BrokerRedistributeTextRequest,
   BrokerRedistributeTextResponse
 } from './types';
@@ -17,7 +15,6 @@ class DraftStreamHttpError extends Error {}
 class DraftStreamServerError extends Error {}
 
 const RECONCILE_RETRY_DELAYS_MS = [100, 300, 700, 1500, 3000, 5000, 10000, 20000];
-const BROKER_TRANSCRIBE_TIMEOUT_MS = 300000;
 const BROKER_REDISTRIBUTE_TIMEOUT_MS = 120000;
 
 type BrokerRequestOptions = {
@@ -56,7 +53,7 @@ function getErrorMessage(status: number, payload: unknown): string {
 }
 
 function createRequestFormData(
-  payload: GenerateDraftRequest | BrokerTranscribeSegmentRequest | BrokerRedistributeTextRequest,
+  payload: GenerateDraftRequest | BrokerRedistributeTextRequest,
   audioTracks: CapturedAudioTrack[] = []
 ): FormData {
   const body = new FormData();
@@ -96,7 +93,7 @@ function getBrokerRequestTimeoutMs(options: BrokerRequestOptions | undefined, fa
 async function fetchBrokerJsonResponse<T>(
   backendBaseUrl: string,
   path: string,
-  payload: BrokerTranscribeSegmentRequest | BrokerRedistributeTextRequest,
+  payload: BrokerRedistributeTextRequest,
   audioTracks: CapturedAudioTrack[],
   timeoutMs: number
 ): Promise<T> {
@@ -130,20 +127,6 @@ async function fetchBrokerJsonResponse<T>(
   }
 }
 
-export async function transcribeSegmentWithBroker(
-  backendBaseUrl: string,
-  payload: BrokerTranscribeSegmentRequest,
-  audioTracks: CapturedAudioTrack[] = [],
-  options: BrokerRequestOptions = {}
-): Promise<BrokerTranscribeSegmentResponse> {
-  return fetchBrokerJsonResponse<BrokerTranscribeSegmentResponse>(
-    backendBaseUrl,
-    '/api/broker/transcribe-segment',
-    payload,
-    audioTracks,
-    getBrokerRequestTimeoutMs(options, BROKER_TRANSCRIBE_TIMEOUT_MS)
-  );
-}
 
 export async function redistributeTextWithBroker(
   backendBaseUrl: string,

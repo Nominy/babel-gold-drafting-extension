@@ -1,9 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateDraftStream, redistributeTextWithBroker, transcribeSegmentWithBroker } from '../src/core/backend-client';
+import { generateDraftStream, redistributeTextWithBroker } from '../src/core/backend-client';
 import type {
   BrokerRedistributeTextRequest,
-  BrokerTranscribeSegmentRequest,
   CapturedAudioTrack,
   GenerateDraftRequest
 } from '../src/core/types';
@@ -26,17 +25,6 @@ const request: GenerateDraftRequest = {
   serviceTier: 'flex'
 };
 
-const brokerTranscribeRequest: BrokerTranscribeSegmentRequest = {
-  openRouterApiKey: 'sk-or-test',
-  model: 'google/gemini-3-flash-preview',
-  serviceTier: 'flex',
-  segment: {
-    rowId: 'r1',
-    speakerKey: 'speaker-1',
-    startSeconds: 0,
-    endSeconds: 1
-  }
-};
 
 const brokerRedistributeRequest: BrokerRedistributeTextRequest = {
   openRouterApiKey: 'sk-or-test',
@@ -55,7 +43,7 @@ const brokerRedistributeRequest: BrokerRedistributeTextRequest = {
   ]
 };
 
-test('transcribeSegmentWithBroker aborts and reports the endpoint when the broker request stalls', async () => {
+test('redistributeTextWithBroker aborts and reports its endpoint when the broker request stalls', async () => {
   let seenSignal: AbortSignal | null = null;
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
@@ -69,7 +57,7 @@ test('transcribeSegmentWithBroker aborts and reports the endpoint when the broke
 
   try {
     const result = await Promise.race([
-      transcribeSegmentWithBroker('http://127.0.0.1:3001', brokerTranscribeRequest, [], { timeoutMs: 5 })
+      redistributeTextWithBroker('http://127.0.0.1:3001', brokerRedistributeRequest, [], { timeoutMs: 5 })
         .then(() => 'resolved')
         .catch((error: unknown) => error),
       new Promise((resolve) => setTimeout(() => resolve('hung'), 50))
@@ -78,7 +66,7 @@ test('transcribeSegmentWithBroker aborts and reports the endpoint when the broke
     assert.ok(result instanceof Error, `expected timeout error, got ${String(result)}`);
     const capturedSignal = seenSignal as unknown as AbortSignal | null;
     assert.equal(capturedSignal?.aborted, true);
-    assert.match(result.message, /\/api\/broker\/transcribe-segment/);
+    assert.match(result.message, /\/api\/broker\/redistribute-text/);
     assert.match(result.message, /timed out after 5ms/);
   } finally {
     globalThis.fetch = originalFetch;

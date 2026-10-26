@@ -19,10 +19,10 @@ function speechAudio(babel) {
 
 async function configure(page, babel, settings = {}, overrides = {}) {
   await babel.setExtensionSettings('gold', {
-    mode: 'advanced',
+    executionLocation: 'remote',
     backendBaseUrl: babel.apiURL, l0CustomBaseUrl: babel.apiURL,
-    openRouterApiKey: 'e2e-non-secret-admission-key', localModelsEnabled: false,
-    l0ReplacementPreviewEnabled: true, l0DontRunLlm: true, ...settings,
+    openRouterApiKey: 'e2e-non-secret-admission-key',
+    llmRefinementEnabled: false, ...settings,
   });
   const state = await babel.reset('baseline', overrides);
   await expect(page.locator(ROW)).toHaveCount(state.action.annotations.length);
@@ -36,12 +36,12 @@ async function configure(page, babel, settings = {}, overrides = {}) {
 test.describe('Gold without a replacement consumer', () => {
   test.use({ extensions: ['gold'] });
 
-  test('Simple requires its native replacement consumer before uploading paid audio', async ({ page, context, babel }) => {
+  test('shared-model drafting requires its native replacement consumer before uploading audio', async ({ page, context, babel }) => {
     let transcriptionRequests = 0;
     context.on('request', (request) => {
-      if (request.url().includes('openrouter.ai/api/v1/audio/transcriptions')) transcriptionRequests += 1;
+      if (request.url().includes('/v1/e2e/transcribe')) transcriptionRequests += 1;
     });
-    await configure(page, babel, { mode: 'simple' });
+    await configure(page, babel);
     const original = annotationData(await nativeAnnotations(page));
     await page.locator(WAND).click();
     await expect(page.locator(STATUS)).toHaveAttribute('data-error', 'true');
@@ -107,14 +107,6 @@ test.describe('Gold and Helper L0 integration', () => {
     await expectNativeTexts(page, generated.map(row => row.text), { sorted: true });
   });
 
-  test('ordinary drafting still rejects an empty transcript without sending generation requests', async ({ page, babel }) => {
-    await configure(page, babel, { l0ReplacementPreviewEnabled: false }, { action: { annotations: [] } });
-    await page.locator(WAND).click();
-    await expect(page.locator(`${STATUS}[data-error="true"]`)).toContainText('No transcript rows');
-    await expect(page.locator(WAND)).toBeEnabled();
-    expect((await babel.state()).calls.filter(call => call.path.startsWith('/api/draft/') || call.path === '/v1/draft')).toEqual([]);
-    await expect(page.locator(ROW)).toHaveCount(0);
-  });
 
   test('L0 replaces native rows and timings without running an optional LLM @local-engine', async ({ page, babel }) => {
     if (babel.ai !== 'placeholder') test.setTimeout(180_000);
@@ -170,7 +162,7 @@ test.describe('Gold and Helper L0 integration', () => {
 
   test('L0 replacement can recapture its created rows before Gold stream apply', async ({ page, babel }) => {
     if (babel.ai !== 'placeholder') test.setTimeout(180_000);
-    await configure(page, babel, { l0DontRunLlm: false, audioInputEnabled: false },
+    await configure(page, babel, { llmRefinementEnabled: true, audioInputEnabled: false },
       speechAudio(babel));
     await page.locator(WAND).click();
     await expect(page.locator(STATUS)).toContainText('Draft ready.', { timeout: babel.ai === 'placeholder' ? 60_000 : 150_000 });
@@ -431,90 +423,3 @@ test.describe('Gold and Helper L0 integration', () => {
   });
 });
 
-test.describe('Simple native transcription in the existing editor', () => {
-  test.use({ extensions: ['helper', 'gold'] });
-
-  test('page load is free; wand replaces native rows and publishes timing without an implicit Gold pass', async ({ page, context, babel }) => {
-    const requests = [];
-    const nativeText = 'Ну, я… да!';
-    await context.route('https://openrouter.ai/**', async (route) => {
-      const path = new URL(route.request().url()).pathname;
-      requests.push(path);
-      if (!path.endsWith('/audio/transcriptions')) {
-        await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Unexpected implicit text-model request' }) });
-        return;
-      }
-      await route.fulfill({
-        status: 200, contentType: 'application/json',
-        body: JSON.stringify({ text: nativeText, words: [
-          { word: 'Ну', start: 0.5, end: 0.7 },
-          { word: 'я', start: 0.8, end: 1.0 },
-          { word: 'да', start: 1.1, end: 1.4 },
-        ] }),
-      });
-    });
-    await page.addInitScript(() => {
-      window.__simpleTiming = [];
-      window.addEventListener('message', (event) => {
-        if (event.source === window && event.data?.type === 'babel-gold-drafting:l0-timing-update') {
-          window.__simpleTiming.push(event.data);
-        }
-      });
-    });
-    await configure(page, babel, {
-      mode: 'simple', backendBaseUrl: 'https://not-configured.invalid',
-      l0CustomBaseUrl: 'https://not-configured.invalid', localModelsEnabled: true,
-      l0ReplacementPreviewEnabled: false, l0DontRunLlm: false,
-    });
-    await expect.poll(() => page.evaluate(() => window.__BABEL_E2E__.snapshot().audio.ready)).toBe(true);
-    await page.locator(WAND).hover();
-    await expect(page.locator(PANEL)).toHaveAttribute('data-status', 'unavailable');
-    expect(requests).toEqual([]);
-    await page.locator(WAND).click();
-    await expect(page.getByRole('button', { name: 'Apply Draft', exact: true })).toBeEnabled({ timeout: 30_000 });
-    await expect(page.locator(STATUS)).toHaveAttribute('data-error', 'false');
-    expect(requests).toEqual(['/api/v1/audio/transcriptions', '/api/v1/audio/transcriptions']);
-    const annotations = await nativeAnnotations(page);
-    expect(annotations.map((row) => row.content)).toEqual([nativeText, nativeText]);
-    expect(new Set(annotations.map((row) => row.processedRecordingId))).toEqual(new Set(['speaker-1', 'speaker-2']));
-    for (const row of annotations) {
-      expect(row.startTimeInSeconds).toBeCloseTo(0.5, 2);
-      expect(row.endTimeInSeconds).toBeCloseTo(1.4, 2);
-    }
-    const timing = await page.evaluate(() => window.__simpleTiming.at(-1));
-    expect(timing.tracks.map((track) => track.tokens.map((token) => token.text))).toEqual([['Ну', 'я', 'да'], ['Ну', 'я', 'да']]);
-    await page.getByRole('button', { name: 'Apply Draft', exact: true }).click();
-    expect((await nativeAnnotations(page)).map((row) => row.content)).toEqual([nativeText, nativeText]);
-    await saved(page, babel);
-    await expect.poll(async () => annotationData((await babel.state()).action.annotations)).toEqual(annotationData(await nativeAnnotations(page)));
-    await page.reload();
-    await expect(page.locator(WAND)).toBeVisible();
-    await page.locator(WAND).hover();
-    await expect(page.locator(PANEL)).toHaveAttribute('data-status', 'available');
-    expect(requests).toHaveLength(2);
-    await page.locator(WAND).click();
-    await expect(page.getByRole('button', { name: 'Apply Draft', exact: true })).toBeEnabled();
-    await expect(page.locator(STATUS)).toHaveAttribute('data-error', 'false');
-    expect(requests).toHaveLength(2);
-    expect((await babel.state()).calls.filter((call) => call.path.startsWith('/api/draft/') || call.path.startsWith('/v1/'))).toEqual([]);
-  });
-
-  test('Simple missing-key wand and timestamp action show an actionable error without mutating native rows', async ({ page, context, babel }) => {
-    const cloud = [];
-    await context.route('https://openrouter.ai/**', async (route) => {
-      cloud.push(route.request().url());
-      await route.abort();
-    });
-    await configure(page, babel, { mode: 'simple', openRouterApiKey: '', localModelsEnabled: true });
-    const original = annotationData(await nativeAnnotations(page));
-    await page.locator(WAND).click();
-    await expect(page.locator(`${STATUS}[data-error="true"]`)).toContainText(/OpenRouter API key.*extension options/i);
-    expect(annotationData(await nativeAnnotations(page))).toEqual(original);
-    await page.getByRole('button', { name: 'Close', exact: true }).click();
-    await page.locator(WAND).hover();
-    await page.getByRole('button', { name: 'Regenerate timestamp data', exact: true }).click();
-    await expect(page.locator(`${STATUS}[data-error="true"]`)).toContainText(/OpenRouter API key.*extension options/i);
-    expect(cloud).toEqual([]);
-    expect(annotationData(await nativeAnnotations(page))).toEqual(original);
-  });
-});

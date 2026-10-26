@@ -1,12 +1,12 @@
 import type { LocalInferenceProgress } from '../core/types';
 
-export type L0TimingAvailability =
+export type L0TimingAvailability = { validationOnly?: boolean; strictNumericPass?: boolean; productionApproved?: boolean } & (
   | { taskId: string; status: 'available' }
   | { taskId: string; status: 'unavailable'; error?: string }
   | { taskId: string; status: 'preparing' }
   | { taskId: string; status: 'queued'; position: number }
   | { taskId: string; status: 'running'; progress?: LocalInferenceProgress }
-  | { taskId: string; status: 'retrying' };
+  | { taskId: string; status: 'retrying' });
 
 const listeners = new Set<(availability: L0TimingAvailability) => void>();
 let currentAvailability: L0TimingAvailability | null = null;
@@ -15,7 +15,8 @@ let retryHandler: (() => boolean) | null = null;
 function sameProgress(left: LocalInferenceProgress | undefined, right: LocalInferenceProgress | undefined): boolean {
   return left?.phase === right?.phase && left?.completed === right?.completed &&
     left?.total === right?.total && left?.lane === right?.lane &&
-    left?.model === right?.model && left?.unit === right?.unit;
+    left?.model === right?.model && left?.unit === right?.unit &&
+    left?.validationOnly === right?.validationOnly && left?.strictNumericPass === right?.strictNumericPass;
 }
 
 export function getL0TimingAvailability(): L0TimingAvailability | null {
@@ -26,6 +27,9 @@ export function publishL0TimingAvailability(availability: L0TimingAvailability):
   if (
     currentAvailability?.taskId === availability.taskId
     && currentAvailability.status === availability.status
+    && currentAvailability.validationOnly === availability.validationOnly
+    && currentAvailability.strictNumericPass === availability.strictNumericPass
+    && currentAvailability.productionApproved === availability.productionApproved
     && (availability.status !== 'unavailable' || (currentAvailability.status === 'unavailable' && currentAvailability.error === availability.error))
     && (
       availability.status !== 'queued'

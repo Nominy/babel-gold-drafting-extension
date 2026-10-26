@@ -1,7 +1,5 @@
 import { MaiError } from '../core/mai-protocol';
 
-export const MAI_PROVIDER_AUDIO_BYTES = 24 * 1024 * 1024;
-export const MAI_CHUNK_SECONDS = 180;
 export interface MaiPcmAudio {
   bytes: Uint8Array<ArrayBuffer>;
   pcm: Uint8Array<ArrayBuffer>;
@@ -11,11 +9,6 @@ export interface MaiPcmAudio {
   frameCount: number;
   durationSeconds: number;
   pcmSha256: string;
-}
-export interface MaiAudioChunk {
-  startSample: number;
-  endSample: number;
-  wav: Blob;
 }
 function tag(bytes: Uint8Array, offset: number): string {
   return String.fromCharCode(...bytes.subarray(offset, offset + 4));
@@ -67,55 +60,4 @@ export async function parseMaiPcmWav(bytes: Uint8Array<ArrayBuffer>): Promise<Ma
   const pcmSha256 = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
   const frameCount = dataLength / blockAlign;
   return { bytes, pcm, sampleRate, channels, blockAlign, frameCount, durationSeconds: frameCount / sampleRate, pcmSha256 };
-}
-function chunkWav(audio: MaiPcmAudio, start: number, end: number): Blob {
-  const pcm = audio.pcm.subarray(start * audio.blockAlign, end * audio.blockAlign);
-  const header = new ArrayBuffer(44);
-  const view = new DataView(header);
-  for (const [offset, name] of [[0, 'RIFF'], [8, 'WAVE'], [12, 'fmt '], [36, 'data']] as const) {
-    for (let index = 0; index < name.length; index += 1) view.setUint8(offset + index, name.charCodeAt(index));
-  }
-  view.setUint32(4, 36 + pcm.length, true);
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, audio.channels, true);
-  view.setUint32(24, audio.sampleRate, true);
-  view.setUint32(28, audio.sampleRate * audio.blockAlign, true);
-  view.setUint16(32, audio.blockAlign, true);
-  view.setUint16(34, 16, true);
-  view.setUint32(40, pcm.length, true);
-  return new Blob([header, pcm], { type: 'audio/wav' });
-}
-export function splitMaiAudio(audio: MaiPcmAudio): MaiAudioChunk[] {
-  const maxFrames = Math.min(Math.floor((MAI_PROVIDER_AUDIO_BYTES - 44) / audio.blockAlign), audio.sampleRate * MAI_CHUNK_SECONDS);
-  const chunks: MaiAudioChunk[] = [];
-  const pcmView = new DataView(audio.pcm.buffer, audio.pcm.byteOffset, audio.pcm.byteLength);
-  for (let start = 0; start < audio.frameCount;) {
-    let end = Math.min(audio.frameCount, start + maxFrames);
-    if (end < audio.frameCount) {
-      // Disjoint ownership: every real sample occurs once. Prefer a quiet 20ms frame
-      // near the bound, rather than duplicate/remove recognized boundary words.
-      const windowFrames = Math.floor(audio.sampleRate / 50);
-      const searchStart = Math.max(start + Math.floor(maxFrames / 2), end - audio.sampleRate * 5);
-      let lowestEnergy = Infinity;
-      let quietEnd = end;
-      for (let candidate = searchStart; candidate + windowFrames <= end; candidate += windowFrames) {
-        let energy = 0;
-        for (let frame = candidate; frame < candidate + windowFrames; frame += 1) {
-          for (let channel = 0; channel < audio.channels; channel += 1) {
-            const sample = pcmView.getInt16(frame * audio.blockAlign + channel * 2, true);
-            energy += sample * sample;
-          }
-        }
-        if (energy <= lowestEnergy) {
-          lowestEnergy = energy;
-          quietEnd = candidate + Math.floor(windowFrames / 2);
-        }
-      }
-      if (lowestEnergy / (windowFrames * audio.channels) <= 64 * 64) end = quietEnd;
-    }
-    chunks.push({ startSample: start, endSample: end, wav: chunkWav(audio, start, end) });
-    start = end;
-  }
-  return chunks;
 }

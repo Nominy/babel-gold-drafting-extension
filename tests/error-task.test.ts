@@ -60,7 +60,7 @@ function firstRecordStatus(records: Map<string, unknown>) {
 function harness(provider: (url: string, init: RequestInit) => Response | Promise<Response>, store = storeHarness().store) {
   let calls = 0;
   const broker = createErrorTaskBroker({ extensionId: sender.id!, store,
-    loadSettings: async () => ({ mode: 'local', openRouterApiKey: secret }),
+    loadSettings: async () => ({ executionLocation: 'local', openRouterApiKey: secret }),
     fetch: (async (url: string | URL | Request, init: RequestInit) => { calls++; return provider(String(url), init); }) as typeof fetch });
   return { broker, calls: () => calls };
 }

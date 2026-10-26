@@ -1,4 +1,4 @@
-import { createLogMelFloat16Task } from '../core/local-asr-frontend';
+import { createLogMelFloat16Task, type AsrFrontendCoefficients } from '../core/local-asr-frontend';
 import type { AsrFrontendRequest, AsrFrontendResponse } from '../core/local-asr-frontend-protocol';
 
 // Eight complete frames are the cancellation boundary. Yielding never changes arithmetic order.
@@ -8,6 +8,7 @@ const scope = globalThis as unknown as {
   postMessage(message: AsrFrontendResponse, transfer?: Transferable[]): void;
 };
 let active: { id: number; cancelled: boolean } | null = null;
+let coefficients: AsrFrontendCoefficients | null = null;
 
 const yieldChannel = new MessageChannel();
 let resumeSlice: (() => void) | null = null;
@@ -26,7 +27,8 @@ async function extract(request: Extract<AsrFrontendRequest, { type: 'extract' }>
   const started = performance.now();
   let lastProgress = started;
   try {
-    const task = createLogMelFloat16Task(request.samples);
+    if (!coefficients) throw new Error('Release ASR frontend coefficients are not configured.');
+    const task = createLogMelFloat16Task(request.samples, coefficients);
     scope.postMessage({ type: 'progress', id: job.id, completed: 0, total: task.frames, elapsedMs: performance.now() - started });
     while (task.completed < task.frames) {
       if (job.cancelled) {
@@ -56,6 +58,11 @@ async function extract(request: Extract<AsrFrontendRequest, { type: 'extract' }>
 
 scope.onmessage = event => {
   const request = event.data;
+  if (request.type === 'configure') {
+    if (active) throw new Error('Cannot change frontend coefficients during extraction.');
+    coefficients = request.coefficients;
+    return;
+  }
   if (request.type === 'cancel') {
     if (active?.id === request.id) active.cancelled = true;
     return;

@@ -1,6 +1,5 @@
 import './local-model-offscreen';
 import './l0-timing-token';
-import './mai-broker';
 import './error-task-broker';
 import {
   AI_BROKER_EXTERNAL_MESSAGE_TYPE,
@@ -25,16 +24,7 @@ export async function resolveBrokerCapabilities(
   getStatus: (baseUrl: string) => Promise<LocalModelStatus> = getLocalModelStatus
 ) {
   const enhanceAudio = true;
-  if (settings.mode === 'simple') {
-    const configured = Boolean(settings.openRouterApiKey.trim());
-    return {
-      transcribeSegment: configured,
-      transcribeSegmentL0: configured,
-      redistributeText: configured,
-      enhanceAudio
-    };
-  }
-  let transcribeSegmentL0 = true;
+  let transcribeSegmentL0 = Boolean(settings.l0CustomBaseUrl.trim());
   if (isBrowserLocalMode(settings)) {
     try {
       const status = await getStatus(LOCAL_MODEL_BASE_URL);
@@ -46,9 +36,9 @@ export async function resolveBrokerCapabilities(
   const remoteConfigured = Boolean(settings.openRouterApiKey);
   const remoteBrokerAvailable = shouldUseRemoteBroker(settings.aiBrokerProvider) && remoteConfigured;
   return {
-    transcribeSegment: settings.mode === 'local' ? transcribeSegmentL0 : remoteBrokerAvailable,
+    transcribeSegment: transcribeSegmentL0,
     transcribeSegmentL0,
-    redistributeText: settings.mode !== 'local' && remoteBrokerAvailable,
+    redistributeText: remoteBrokerAvailable,
     enhanceAudio
   };
 }
@@ -219,9 +209,8 @@ async function admitBrokerRequest(
       : { response: unavailable('missing-tab', 'Audio enhancement must originate from the current Babel tab.', false) };
   }
   const settings = await loadSettings();
-  const fallbackAllowed = settings.mode !== 'advanced' || request.operation === 'transcribeSegmentL0'
-    ? false
-    : providerAllowsLocalFallback(settings.aiBrokerProvider);
+  const fallbackAllowed = request.operation === 'redistributeText' &&
+    providerAllowsLocalFallback(settings.aiBrokerProvider);
   const remoteConfigured = Boolean(settings.openRouterApiKey);
   onAccepted?.();
 
@@ -230,21 +219,21 @@ async function admitBrokerRequest(
     return {
       response: {
         ok: true,
-        provider: settings.mode === 'simple' ? 'remote-openrouter' : settings.aiBrokerProvider,
+        provider: settings.aiBrokerProvider,
         remoteConfigured,
         capabilities
       }
     };
   }
 
-  if (settings.mode === 'advanced' && request.operation !== 'transcribeSegmentL0' && !shouldUseRemoteBroker(settings.aiBrokerProvider)) {
+  if (request.operation === 'redistributeText' && !shouldUseRemoteBroker(settings.aiBrokerProvider)) {
     return { response: unavailable('provider-local-gemini-nano', 'Gold Drafting is configured to use local Gemini Nano.', true) };
   }
 
-  if ((settings.mode === 'simple' || request.operation !== 'transcribeSegmentL0' && !(settings.mode === 'local' && request.operation === 'transcribeSegment')) && !remoteConfigured) {
+  if (request.operation === 'redistributeText' && !remoteConfigured) {
     return { response: unavailable('remote-not-configured', 'Gold Drafting OpenRouter API key is not configured.', fallbackAllowed) };
   }
-  if (settings.mode === 'local' && (request.operation === 'transcribeSegment' || request.operation === 'transcribeSegmentL0')) {
+  if (isBrowserLocalMode(settings) && (request.operation === 'transcribeSegment' || request.operation === 'transcribeSegmentL0')) {
     const status = await getLocalModelStatus(LOCAL_MODEL_BASE_URL);
     if (status.state !== 'ready' || status.tested !== true) {
       return { response: unavailable('local-models-unavailable', 'The local WebGPU e2e-tag model is not ready. Download and test it in extension Options.', false) };
@@ -264,11 +253,10 @@ async function requestFailure(request: AiBrokerExternalRequest, error: unknown):
   let fallbackAllowed = false;
   try {
     const settings = await loadSettings();
-    fallbackAllowed = settings.mode === 'advanced' &&
-      request.operation !== 'transcribeSegmentL0' &&
+    fallbackAllowed = request.operation === 'redistributeText' &&
       providerAllowsLocalFallback(settings.aiBrokerProvider);
   } catch {
-    // Without a readable mode, never turn a failed paid request into another provider call.
+    // Without readable settings, never select a different provider automatically.
   }
   return unavailable('broker-error', error instanceof Error ? error.message : String(error), fallbackAllowed);
 }

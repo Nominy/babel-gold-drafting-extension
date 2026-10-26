@@ -15,8 +15,10 @@ import { readFileSync } from 'node:fs';
 
 // Explicit unit-test backend identity for portable Local e2e decode records.
 const TEST_RUNTIME_BUILD_SHA256 = '5'.repeat(64);
+const TEST_APPLICATION_SOURCE_SHA256 = '6'.repeat(64);
 const TEST_BUNDLE_IDENTITY = 'declared-unit-model-bundle';
-Object.assign(globalThis, { __BABEL_ORT_RUNTIME_BUILD_SHA256__: TEST_RUNTIME_BUILD_SHA256 });
+Object.assign(globalThis, { __BABEL_ORT_RUNTIME_BUILD_SHA256__: TEST_RUNTIME_BUILD_SHA256,
+  __BABEL_APPLICATION_SOURCE_SHA256__: TEST_APPLICATION_SOURCE_SHA256 });
 
 const wav = new Blob([new Uint8Array([82, 73, 70, 70, 0, 0, 0, 0, 87, 65, 86, 69, 0])], { type: 'audio/wav' });
 const lease = (operation: 'draft' | 'transcribe', options?: Record<string, unknown>) => ({
@@ -63,7 +65,7 @@ function fixture(jobs: unknown[], ready = true) {
   // Observe the worker's wait hook; async SHA verification is not bounded by event-loop turns.
   const idle = Promise.withResolvers<void>();
   const dependencies: VolunteerDependencies = {
-    settings: async () => ({ ...DEFAULT_SETTINGS, mode: 'advanced', localModelsEnabled: true, volunteerInferenceEnabled: true }),
+    settings: async () => ({ ...DEFAULT_SETTINGS, volunteerInferenceEnabled: true }),
     ready: async () => ({ transcribe: ready, draft: ready }),
     runExclusive: async (action) => { calls.push('exclusive'); return action(); },
     draft: async (timing, preserveRows) => {
@@ -140,11 +142,15 @@ for (const declaredLength of [true, false]) {
     const units = Array.from({ length: 1000 }, (_, index) => ({ text: index === 0 ? 'Слово' : index === 999 ? 'слово.' : 'слово',
       startFrame: 6 * index, endFrame: 6 * index + 5, angleProbs: Array(classes).fill(0) }));
     const expectedText = units.map(unit => unit.text).join(' ');
+    const inputAudio = { decoder: 'native-wav' as const, decodedSampleRate: 16000, exactNativeRate: true };
     const laneA = await runtime.assembleLane('remote-task', 'A', 'a'.repeat(64), [{ startSample: 0, endSample: 4_000_000 }],
-      [{ segmentIndex: 0, startSample: 0, endSample: 4_000_000, frames: 6250, units }], model, TEST_BUNDLE_IDENTITY, TEST_RUNTIME_BUILD_SHA256);
-    const laneB = await runtime.assembleLane('remote-task', 'B', 'b'.repeat(64), [], [], model, TEST_BUNDLE_IDENTITY, TEST_RUNTIME_BUILD_SHA256);
+      [{ segmentIndex: 0, startSample: 0, endSample: 4_000_000, frameOriginSample: 0, frames: 6250, units }], model,
+      TEST_BUNDLE_IDENTITY, TEST_RUNTIME_BUILD_SHA256, inputAudio);
+    const laneB = await runtime.assembleLane('remote-task', 'B', 'b'.repeat(64), [], [], model,
+      TEST_BUNDLE_IDENTITY, TEST_RUNTIME_BUILD_SHA256, inputAudio);
     const timing: L0TimingResponse = {
-      ...timingResult, models: { release: INFERENCE_RELEASE.id, execution: { bundleIdentity: TEST_BUNDLE_IDENTITY, runtimeBuildSha256: TEST_RUNTIME_BUILD_SHA256 } },
+      ...timingResult, models: { release: INFERENCE_RELEASE.id, execution: { bundleIdentity: TEST_BUNDLE_IDENTITY,
+        runtimeBuildSha256: TEST_RUNTIME_BUILD_SHA256, applicationSourceSha256: TEST_APPLICATION_SOURCE_SHA256 } },
       tracks: [laneA.track, laneB.track]
     };
     const draftLease = { ...lease('draft'), payload: { taskId: timing.taskId, timing } };
@@ -221,7 +227,7 @@ test('no ready local models means no registration and unleased audio URLs are re
 test('saved swarm opt-out prevents registration even with ready local models', async () => {
   const harness = fixture([lease('draft')]);
   harness.dependencies.settings = async () => ({
-    ...DEFAULT_SETTINGS, mode: 'advanced', localModelsEnabled: true, volunteerInferenceEnabled: false
+    ...DEFAULT_SETTINGS, volunteerInferenceEnabled: false
   });
   const worker = createVolunteer(harness.dependencies);
   worker.start();
@@ -289,13 +295,12 @@ test('a busy volunteer does not request a second lease before finishing the firs
 });
 
 test('service worker defers capability admission to offscreen and stops on disable', async () => {
-  let enabled = true;
   let volunteerEnabled = true;
   let exists = false;
   const sent: string[] = [];
   const lifecycle = createVolunteerLifecycle({
     loadSettings: async () => ({
-      ...DEFAULT_SETTINGS, mode: 'advanced', localModelsEnabled: enabled, volunteerInferenceEnabled: volunteerEnabled
+      ...DEFAULT_SETTINGS, volunteerInferenceEnabled: volunteerEnabled
     }),
     hasDocument: async () => exists,
     ensureDocument: async () => { exists = true; },
@@ -312,57 +317,12 @@ test('service worker defers capability admission to offscreen and stops on disab
   await lifecycle.reconcile();
   assert.deepEqual(sent, ['start', 'start', 'status', 'stop']);
   assert.match((await lifecycle.status()).detail ?? '', /local models remain available for your own tasks/);
-  assert.equal(enabled, true);
   volunteerEnabled = true;
   await lifecycle.reconcile();
   assert.equal(sent.at(-1), 'start');
   assert.deepEqual(await lifecycle.status(), { state: 'connected' });
-  enabled = false;
-  await lifecycle.reconcile();
-  assert.deepEqual(sent, ['start', 'start', 'status', 'stop', 'start', 'status', 'stop']);
-  assert.equal((await lifecycle.status()).state, 'disabled');
-  enabled = true;
-  await lifecycle.reconcile();
-  assert.equal(sent.at(-1), 'start');
-  assert.equal((await lifecycle.status()).state, 'connected');
 });
 
-test('Simple mode does not register a volunteer despite retained Advanced local settings', async () => {
-  const harness = fixture([lease('transcribe')]);
-  harness.dependencies.settings = async () => ({
-    ...DEFAULT_SETTINGS, mode: 'simple', localModelsEnabled: true, volunteerInferenceEnabled: true
-  });
-  const worker = createVolunteer(harness.dependencies);
-  worker.start();
-  await until(() => worker.getStatus().state === 'disabled');
-  assert.deepEqual(harness.requests, []);
-  assert.deepEqual(harness.calls, []);
-});
-
-test('switching to Simple stops volunteering without checking or deleting the retained bundle', async () => {
-  let simple = false;
-  const actions: string[] = [];
-  const lifecycle = createVolunteerLifecycle({
-    loadSettings: async () => ({
-      ...DEFAULT_SETTINGS, mode: simple ? 'simple' : 'advanced',
-      localModelsEnabled: true, volunteerInferenceEnabled: true
-    }),
-    hasDocument: async () => true,
-    ensureDocument: async () => undefined,
-    sendMessage: async (message) => {
-      actions.push(message.action);
-      return { state: message.action === 'stop' ? 'disabled' : 'connected' };
-    }
-  });
-  await lifecycle.reconcile();
-  simple = true;
-  await lifecycle.reconcile();
-  assert.deepEqual(actions, ['start', 'stop']);
-  assert.equal((await lifecycle.status()).state, 'disabled');
-  simple = false;
-  await lifecycle.reconcile();
-  assert.deepEqual(actions, ['start', 'stop', 'start']);
-});
 
 const enhancementModel = { id: ENHANCEMENT_MODEL_ID, sha256: 'e'.repeat(64), sourceGraphSha256: ENHANCEMENT_SOURCE_GRAPH_SHA256 };
 
@@ -381,7 +341,7 @@ async function enhancementFixture() {
     })) };
   const harness = fixture([enhancementLease], false);
   harness.dependencies.settings = async () => ({
-    ...DEFAULT_SETTINGS, mode: 'advanced', localModelsEnabled: true, volunteerInferenceEnabled: true, audioEnhancementBackend: 'swarm'
+    ...DEFAULT_SETTINGS, volunteerInferenceEnabled: true, audioEnhancementBackend: 'swarm'
   });
   const progress: unknown[] = [];
   let uploaded: FormData | undefined;
@@ -449,7 +409,7 @@ test('volunteer uses only the normalized saved coordinator for registration, aud
   const originalFetch = harness.dependencies.fetch;
   const urls: string[] = [];
   harness.dependencies.settings = async () => ({ ...DEFAULT_SETTINGS, volunteerInferenceEnabled: true,
-    l0CustomBaseUrl: 'http://127.0.0.1:8976/private/?discard=yes#fragment' });
+    audioEnhancementBaseUrl: 'http://127.0.0.1:8976/private/?discard=yes#fragment' });
   harness.dependencies.fetch = async (url, init) => {
     urls.push(url);
     assert.equal(init.redirect, 'error');

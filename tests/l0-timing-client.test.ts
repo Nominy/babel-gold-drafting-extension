@@ -1,20 +1,22 @@
 import test, { afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { generateL0Timing, getL0QueueEndpoint, getL0TimingEndpoint, lookupL0Timing, parseL0TimingResponse } from '../src/core/l0-timing-client';
+import { generateL0Timing, getL0QueueEndpoint, getL0TimingEndpoint, lookupL0Timing, parseL0TimingResponse, prepareL0TimingTracks } from '../src/core/l0-timing-client';
 import { DEFAULT_SETTINGS } from '../src/core/settings';
 import type { CapturedAudioTrack, TranscriptJob } from '../src/core/types';
 import type { L0TimingTokenRequest } from '../src/core/l0-timing-token-protocol';
+import { capabilityResponse, installRemoteBuildIdentity, remoteModels, remoteSettings } from './remote-inference-fixtures';
 
-let previousChrome: typeof chrome;
+let previousChrome: typeof chrome, restoreIdentity: () => void;
 beforeEach(() => {
   previousChrome = globalThis.chrome;
+  restoreIdentity = installRemoteBuildIdentity();
   Object.assign(globalThis, { chrome: {
     runtime: {
       sendMessage: async (request: L0TimingTokenRequest) => ({ ...request, ok: true, token: 'a'.repeat(43) })
     }
   } });
 });
-afterEach(() => Object.assign(globalThis, { chrome: previousChrome }));
+afterEach(() => { Object.assign(globalThis, { chrome: previousChrome }); restoreIdentity(); });
 
 const job: TranscriptJob = {
   jobId: 'task-42',
@@ -51,13 +53,13 @@ const timingResponse = {
     { lane: 'speaker-2', tokens: [], segments: [], pcmSha256: 'b'.repeat(64), sampleRate: 16000 }
   ],
   summary: { tokenCount: 1 },
-  models: { asr: 'whisper' }
+  models: remoteModels
 };
 
 test('L0 timing routing uses the configured L0 base and transcribe path', () => {
   assert.equal(
     getL0TimingEndpoint({ ...DEFAULT_SETTINGS, l0CustomBaseUrl: 'https://engine.example.test/root///' }),
-    'https://engine.example.test/root/v1/transcribe'
+    'https://engine.example.test/root/v1/e2e/transcribe'
   );
 });
 
@@ -67,8 +69,14 @@ test('queue routing encodes request identities', () => {
       { ...DEFAULT_SETTINGS, l0CustomBaseUrl: 'https://engine.test/root/' },
       'request/id with spaces'
     ),
-    'https://engine.test/root/v1/queue/request%2Fid%20with%20spaces'
+    'https://engine.test/root/v1/e2e/queue/request%2Fid%20with%20spaces'
   );
+});
+
+test('both execution locations may explicitly admit a full lane with a missing peer', () => {
+  assert.equal(prepareL0TimingTracks(job, audioTracks.slice(0, 1), { allowMissingPeer: true })[0].audio, audioTracks[0]);
+  assert.throws(() => prepareL0TimingTracks(job, audioTracks.slice(0, 1)), /exactly two/);
+  assert.throws(() => prepareL0TimingTracks(job, [], { allowMissingPeer: true }), /found 0/);
 });
 
 test('generateL0Timing derives exactly two WAV lanes when the transcript currently contains only one lane', async () => {
@@ -76,6 +84,7 @@ test('generateL0Timing derives exactly two WAV lanes when the transcript current
   let requestInit: RequestInit | undefined;
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).endsWith('/capabilities')) return capabilityResponse();
     if (init?.method === 'POST') {
       requestUrl = String(url);
       requestInit = init;
@@ -96,7 +105,7 @@ test('generateL0Timing derives exactly two WAV lanes when the transcript current
       ),
       timingResponse
     );
-    assert.equal(requestUrl, 'https://engine.test/v1/transcribe');
+    assert.equal(requestUrl, 'https://engine.test/v1/e2e/transcribe');
     assert.match(String(new Headers(requestInit?.headers).get('X-Babel-Request-Id')), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
     assert.ok(requestInit?.body instanceof FormData);
     const form = requestInit.body;
@@ -111,6 +120,7 @@ test('generateL0Timing derives exactly two WAV lanes when the transcript current
     assert.ok(form.get('audio:1') instanceof File);
     assert.ok(form.get('audio:2') instanceof File);
     assert.match(String(new Headers(requestInit.headers).get('Authorization')), /^Bearer [A-Za-z0-9_-]{43}$/);
+    assert.equal(new Headers(requestInit.headers).get('X-Babel-E2E-Release'), remoteModels.release);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -126,7 +136,8 @@ test('timing request reports changing queue state and stops polling after POST s
   let requestId = '';
   let postHeaders: HeadersInit | undefined;
   let pollCount = 0;
-  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).endsWith('/capabilities')) return capabilityResponse();
     if (init?.method === 'POST') {
       requestId = String(new Headers(init.headers).get('X-Babel-Request-Id'));
       postHeaders = init.headers;
@@ -194,19 +205,20 @@ test('timing lookup reuses the task token and returns cached segmentation', asyn
   const taskId = canonicalTaskId;
   let uploadToken = '';
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-    if (String(url).endsWith('/v1/transcribe')) {
+    if (String(url).endsWith('/capabilities')) return capabilityResponse();
+    if (String(url).endsWith('/v1/e2e/transcribe')) {
       uploadToken = String(new Headers(init?.headers).get('Authorization'));
       return new Response(JSON.stringify({ ...timingResponse, accessToken: uploadToken.slice(7) }));
     }
-    if (String(url).includes('/v1/queue/')) return new Response(null, { status: 404 });
-    assert.match(String(url), /\/v1\/timing\/lookup$/);
+    if (String(url).includes('/v1/e2e/queue/')) return new Response(null, { status: 404 });
+    assert.match(String(url), /\/v1\/e2e\/timing\/lookup$/);
     assert.deepEqual(JSON.parse(String(init?.body)), { taskId });
     assert.equal(new Headers(init?.headers).get('Authorization'), uploadToken);
     return new Response(JSON.stringify(timingResponse), { status: 200 });
   }) as typeof fetch;
   try {
-    await generateL0Timing(DEFAULT_SETTINGS, singleLaneJob, audioTracks);
-    assert.deepEqual(await lookupL0Timing(DEFAULT_SETTINGS, taskId), timingResponse);
+    await generateL0Timing(remoteSettings, singleLaneJob, audioTracks);
+    assert.deepEqual(await lookupL0Timing(remoteSettings, taskId), timingResponse);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -246,7 +258,8 @@ test('timing response parsing accepts silent lanes and rejects invalid or mismat
 });
 
 test('timing requests reject mismatched background credentials before sending audio', async (t) => {
-  t.mock.method(globalThis, 'fetch', async () => {
+  t.mock.method(globalThis, 'fetch', async (url: string | URL | Request) => {
+    if (String(url).endsWith('/capabilities')) return capabilityResponse();
     assert.fail('No audio or cache request may use an unvalidated credential');
   });
   for (const override of [{ taskId: 'another-task' }, { token: 'invalid' }, { version: 2 }]) {
@@ -255,9 +268,37 @@ test('timing requests reject mismatched background credentials before sending au
         ...request, ok: true, token: 'a'.repeat(43), ...override
       })
     });
-    await assert.rejects(generateL0Timing(DEFAULT_SETTINGS, singleLaneJob, audioTracks),
+    await assert.rejects(generateL0Timing(remoteSettings, singleLaneJob, audioTracks),
       /invalid timing credential response/);
-    await assert.rejects(lookupL0Timing(DEFAULT_SETTINGS, canonicalTaskId),
+    await assert.rejects(lookupL0Timing(remoteSettings, canonicalTaskId),
       /invalid timing credential response/);
   }
+});
+
+test('remote timing rejects old servers before any Original WAV upload', async (t) => {
+  let posts = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {
+    if (init?.method === 'POST') posts++;
+    return Response.json({ ok: true, service: 'legacy-ensemble' });
+  });
+  await assert.rejects(generateL0Timing(remoteSettings, singleLaneJob, audioTracks), /incompatible|legacy ensemble/);
+  assert.equal(posts, 0);
+});
+
+test('remote timing uploads retained Original rather than enhanced playback and accepts a missing peer', async (t) => {
+  const original = wavBlob(), enhanced = new Blob(['not Original'], { type: 'audio/wav' });
+  let uploaded: Blob | undefined;
+  t.mock.method(globalThis, 'fetch', async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).endsWith('/capabilities')) return capabilityResponse();
+    if (init?.method !== 'POST') return new Response(null, { status: 404 });
+    const form = init.body as FormData;
+    uploaded = form.get('audio:1') as Blob;
+    assert.equal(form.get('audio:2'), null);
+    assert.equal(new Headers(init.headers).get('X-Babel-Remote-Key'), 'host-secret');
+    return Response.json({ ...timingResponse, tracks: timingResponse.tracks.slice(0, 1), accessToken: 'a'.repeat(43) });
+  });
+  const result = await generateL0Timing(remoteSettings, singleLaneJob,
+    [{ ...audioTracks[0], blob: enhanced, originalBlob: original }]);
+  assert.equal(result.tracks.length, 1);
+  assert.deepEqual(await uploaded!.arrayBuffer(), await original.arrayBuffer());
 });

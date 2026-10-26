@@ -1,31 +1,47 @@
 {
-  "id": "local-e2e-tag-dev-export-v3dev",
+  "id": "e2e-tag-v3b-shared-r2",
   "remoteReleaseId": "c-denoise-v3-2026-10-03-r2",
   "protocolVersion": 4,
-  "bundleSchema": "babel-e2e-tag-bundle-v1",
+  "bundleSchema": "babel-e2e-tag-bundle-v2",
   "minimumExtensionVersion": "0.2.55",
   "distribution": "http-download",
   "bundleTargetBytes": 600000000,
-  "modelBaseUrl": "https://reviewgen.ovh/browser-model/local-e2e-tag-dev-export-v3dev",
+  "modelBaseUrl": "http://127.0.0.1:8798/local-model",
   "e2e": {
-    "checkpointSha256": "0e27f95851f55a9c49b996d4e897fdb2d02da15af83900d561e4167b3dbd93db",
-    "checkpointConfigSha256": "28f93c430d9fa949387e135ef3112301e881a3edc6a6b84293a4187f69caf22d",
-    "graphSha256": "ddf9935a7c93e323b10b12d131f59c4efce6fbdfb0bb5e02d357c3b262f613d2",
-    "sidecarSha256": "f96f43872ec671ae428463fe30568de64b5432f5f2afa07967667b3501caf447"
+    "checkpointSha256": "22323689c5d86b247f95430be7cf5f4c3e6504e3d555c141c42341e499696d87",
+    "checkpointConfigSha256": "e050671f44e2f0b4ea5c55ed022b7489234e2aaef672ef9b859abc990dcb4d75",
+    "graphSha256": "00644ba9b915f7823fb8d101b9ffdf107ee82e82315071abcc424f78699037c9",
+    "sidecarSha256": "f21c225f497cf226cd9ed40dd715bd11ac753ecb62290e5c520fe0d9f725ef69",
+    "frontendSha256": "4b29ba7a9e7c910347fcc84fe9651150de6c3ef009885736b3ce287a3003048c",
+    "segmentationSha256": "68a0bce275d97507f89afa231a5b6f7391d6c35b51f10905d4bf959cf54c16f8",
+    "verificationSha256": "5db2c9c6ae1de95b69e77a799ff446acc95b24dc88d7415a7f7c943282965ebd"
   },
   "resources": {
-    "e2e/e2e-tag.json": "f96f43872ec671ae428463fe30568de64b5432f5f2afa07967667b3501caf447",
-    "e2e/gpu-placement.json": "e702a6f1b224d2c4198d051394c6283c5a3feb268d976aea5f416f1a05032f72",
+    "e2e/asr-frontend.json": "4b29ba7a9e7c910347fcc84fe9651150de6c3ef009885736b3ce287a3003048c",
+    "e2e/decoder.json": "36d89be9ddb2b43dd7d24107ce344ee4c7c1c11e449d6b68308853dc717c1865",
+    "e2e/e2e-lm.json": "a9301a83f6863c37135c8d08aaed60c8dc5759c5fd0d3d8e5d925766ef1bb94a",
+    "e2e/e2e-tag.json": "f21c225f497cf226cd9ed40dd715bd11ac753ecb62290e5c520fe0d9f725ef69",
+    "e2e/gpu-placement.json": "f79bc754bfb6c7710ff62c153e76e5d7409f48aa25ffec7cf2d2aa5e45f76c22",
+    "e2e/linear-derivation.json": "2b8cda2247041e4794aab93f200c47c2213d478f51818ed2479855293eae9a0a",
+    "e2e/lm-verification.json": "eee6584f436de793bf31f8a6971e76ceea08ec367e0413fd3f49433958dcd555",
+    "e2e/opmath-derivation.json": "60045f9feb8ce34d2610c47ace6fda048bb2dfce9b734c8e37e5a04fd855d5ac",
+    "e2e/segmentation.json": "68a0bce275d97507f89afa231a5b6f7391d6c35b51f10905d4bf959cf54c16f8",
     "e2e/text-resources.json": "44be5d6ce6f408cdfc81909e19a75bba48718f108e8c2c88e3cb953f9055027e",
-    "morphology/manifest.json": "c1148add73608f8e1e98cd704025dd20e9bf59c655ee803f9227a3ca72dbe419",
+    "e2e/verification.json": "5db2c9c6ae1de95b69e77a799ff446acc95b24dc88d7415a7f7c943282965ebd",
+    "morphology/LICENSE-dawg2-python.txt": "2e5e7d32243cec7f102512b909db245c1c83b56823ec2b5fa1020cbe4fc7c3f0",
+    "morphology/LICENSE-dictionary-metadata.txt": "07512674d15bbe2d92b97c5f185a73ee31623165c1e4c48eb40c3f51a530e17d",
+    "morphology/LICENSE-pymorphy3.txt": "a5e6ddb3af783a02eacc848cbe309cc0940b4859ac653e9b1a2e21a4fea22552",
+    "morphology/manifest.json": "40a2f28b1ef0790017f798ed89ffa98ed5978a14c13f4a3b4ac04c7b9ab89a75",
     "morphology/p_t_given_w.intdawg": "000a4d34ff42c44c65aca33ebcae689c77455a9a244145881b28fd8b8b7ea21e",
     "morphology/prediction-suffixes-0.dawg": "85f38ab5a14566b7b22b8bfb5a63118992013f45757bf60ef1e5e937a92f1aae",
     "morphology/prediction-suffixes-1.dawg": "31ddaef03712c6168488241be17ce59afa0f4c465e1ba7bf3a5bf095f2053b5f",
     "morphology/prediction-suffixes-2.dawg": "4e6d6e687031b89e5e7035647570f69d28528e7df123210cc994b8aea36c85fd",
-    "morphology/tables.json": "5fc3f91b929f449a9bfd7838594b60b0bdc0d5754e1d890b2aec8bb03273460e",
+    "morphology/tables.json": "8f767d43ad1ad75419e5c923880153858e3561e9aeaf5bba7a3b3877658b54da",
     "morphology/words.dawg": "ae4381a9d6e4e636309ac1a242e480a9470a05723f6673d5fcc3fcf293aa8a9e"
   },
   "graphs": {
-    "e2e/e2e-tag.fp16.onnx": "ddf9935a7c93e323b10b12d131f59c4efce6fbdfb0bb5e02d357c3b262f613d2"
+    "e2e/e2e-tag.fp16.onnx": "00644ba9b915f7823fb8d101b9ffdf107ee82e82315071abcc424f78699037c9",
+    "e2e/segmentation.onnx": "64a975fa0b42d118ff22299f4ca0f4f10002a617b6e15658c8073d89acdcf75c",
+    "e2e/edges.onnx": "83a96ce136a63645ef1b50a2864d8463d9869f9e017cb3dfa63a64c4edb39606"
   }
 }

@@ -21,12 +21,13 @@ export type LocalModelOperation = 'upload' | 'timing' | 'lookup' | 'draft' | 'se
 
 /**
  * The content-facing result of Local timing: ownership identity and the lane
- * words content publishes. Model, e2e decode and audio provenance stay in the
- * offscreen host, which drafts from its own cached timing.
+ * words content publishes, plus deployment-tier warning flags. Full model,
+ * e2e decode and audio provenance stay in the offscreen host.
  */
 export interface L0TimingReceipt {
   taskId: string;
   tracks: Array<Pick<L0TimingTrack, 'lane' | 'tokens'>>;
+  validation?: { validationOnly: boolean; strictNumericPass: boolean; productionApproved: boolean };
 }
 
 export type LocalModelMessageTarget = 'background' | 'offscreen';
@@ -360,7 +361,8 @@ function isWirePreparedTrack(value: unknown): value is WirePreparedL0Track {
 }
 
 function isSettings(value: unknown): value is ExtensionSettings {
-  return isRecord(value) && typeof value.localModelsEnabled === 'boolean';
+  return isRecord(value) && (value.executionLocation === 'local' || value.executionLocation === 'remote') &&
+    typeof value.llmRefinementEnabled === 'boolean';
 }
 
 function hasValidEnvelope(value: Record<string, unknown>): boolean {
@@ -467,6 +469,7 @@ export function isLocalModelTimingProgress(
       !Number.isSafeInteger(progress.total) || (progress.total as number) < 0 ||
       (progress.total as number) > 0 && (progress.completed as number) > (progress.total as number) ||
       ['lane', 'model', 'unit'].some(key => progress[key] !== undefined && typeof progress[key] !== 'string') ||
+      ['validationOnly', 'strictNumericPass'].some(key => progress[key] !== undefined && typeof progress[key] !== 'boolean') ||
       ['window', 'batch', 'clip', 'frame'].some(key => progress[key] !== undefined &&
         (!Number.isSafeInteger(progress[key]) || (progress[key] as number) < 0))) return false;
   return !request || value.requestId === request.requestId && value.taskId === request.job.jobId;
@@ -498,7 +501,11 @@ export function isLocalModelEnhancementProgress(
 function isTimingReceipt(value: unknown): value is L0TimingReceipt {
   return (
     isRecord(value) &&
-    Object.keys(value).every((key) => key === 'taskId' || key === 'tracks') &&
+    Object.keys(value).every((key) => key === 'taskId' || key === 'tracks' || key === 'validation') &&
+    (value.validation === undefined || isRecord(value.validation) &&
+      Object.keys(value.validation).every(key => ['validationOnly', 'strictNumericPass', 'productionApproved'].includes(key)) &&
+      typeof value.validation.validationOnly === 'boolean' && typeof value.validation.strictNumericPass === 'boolean' &&
+      typeof value.validation.productionApproved === 'boolean' && value.validation.validationOnly !== value.validation.productionApproved) &&
     typeof value.taskId === 'string' &&
     Array.isArray(value.tracks) &&
     value.tracks.every(

@@ -2,10 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { resolveBrokerCapabilities } from '../src/background/ai-broker';
-import {
-  generateConfiguredL0SegmentText,
-  type L0SegmentGenerators
-} from '../src/content/ai-broker-content';
+import { generateConfiguredL0SegmentText } from '../src/content/ai-broker-content';
 import {
   requestConfiguredL0Timing,
   type L0TimingGenerators
@@ -27,8 +24,8 @@ import type {
   TranscriptRow
 } from '../src/core/types';
 
-const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, mode: 'advanced' };
-const localSettings: ExtensionSettings = { ...DEFAULT_SETTINGS, mode: 'advanced', localModelsEnabled: true };
+const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, executionLocation: 'remote', l0CustomBaseUrl: 'https://gpu.example' };
+const localSettings: ExtensionSettings = { ...DEFAULT_SETTINGS };
 const targetRow: TranscriptRow = {
   rowId: 'row-1',
   speakerKey: 'Speaker A',
@@ -68,10 +65,9 @@ const draftResponse: L0DraftResponse = {
   models: {}
 };
 
-test('Advanced timing uses the configured remote or local engine without cloud fallback', async () => {
+test('E2E timing uses the configured execution location without cloud fallback', async () => {
   const calls: string[] = [];
   const generators: L0TimingGenerators = {
-    mai: async () => { assert.fail('Advanced must not use MAI'); },
     remote: async () => {
       calls.push('remote');
       return timingResponse;
@@ -98,7 +94,7 @@ test('Advanced timing uses the configured remote or local engine without cloud f
   assert.deepEqual(calls, ['local']);
 });
 
-test('Advanced drafting surfaces a local failure without falling back to remote or MAI', async () => {
+test('E2E drafting surfaces a local failure without falling back to remote', async () => {
   let remoteCalls = 0;
   const remote = async () => {
     remoteCalls += 1;
@@ -106,7 +102,6 @@ test('Advanced drafting surfaces a local failure without falling back to remote 
   };
   const successGenerators: L0DraftGenerators = {
     remote,
-    mai: async () => { assert.fail('Advanced must not use MAI'); },
     local: async () => draftResponse
   };
 
@@ -115,7 +110,6 @@ test('Advanced drafting surfaces a local failure without falling back to remote 
 
   const localError = new Error('local inference failed');
   const failureGenerators: L0DraftGenerators = {
-    mai: async () => { assert.fail('Advanced must not use MAI'); },
     remote,
     local: async () => {
       throw localError;
@@ -129,7 +123,23 @@ test('Advanced drafting surfaces a local failure without falling back to remote 
 });
 
 
-test('L0 broker capability uses the fixed supplier readiness for opt-in and remote availability otherwise', async () => {
+test('segment redrafting uses the same execution location and surfaces remote failure without local fallback', async () => {
+  const calls: string[] = [];
+  const generators = {
+    local: async () => { calls.push('local'); return 'shared local text'; },
+    remote: async () => { calls.push('remote'); return 'shared remote text'; }
+  };
+  assert.equal(await generateConfiguredL0SegmentText(localSettings, 'task-1', targetRow, generators), 'shared local text');
+  assert.equal(await generateConfiguredL0SegmentText(settings, 'task-1', targetRow, generators), 'shared remote text');
+  assert.deepEqual(calls, ['local', 'remote']);
+  const failure = new Error('Remote checkpoint does not match');
+  await assert.rejects(generateConfiguredL0SegmentText(settings, 'task-1', targetRow, {
+    local: async () => { assert.fail('Remote failure must not run local inference'); },
+    remote: async () => { throw failure; }
+  }), error => error === failure);
+});
+
+test('E2E broker capability uses the fixed supplier readiness locally and a configured endpoint remotely', async () => {
   let statusCalls = 0;
   const defaultCapabilities = await resolveBrokerCapabilities(settings, async () => {
     statusCalls += 1;
@@ -162,7 +172,7 @@ test('L0 broker capability uses the fixed supplier readiness for opt-in and remo
   assert.equal(failedStatusCapabilities.transcribeSegmentL0, false);
 
   for (const key of ['', 'saved-cloud-key']) {
-    const ownTaskSettings = { ...DEFAULT_SETTINGS, mode: 'local' as const, openRouterApiKey: key, aiBrokerProvider: 'local-gemini-nano' as const };
+    const ownTaskSettings = { ...DEFAULT_SETTINGS, openRouterApiKey: key, aiBrokerProvider: 'local-gemini-nano' as const };
     const untested = await resolveBrokerCapabilities(ownTaskSettings, async () => ({
       state: 'ready', completedBytes: 1, totalBytes: 1, tested: false
     }));
@@ -172,31 +182,16 @@ test('L0 broker capability uses the fixed supplier readiness for opt-in and remo
     }));
     assert.deepEqual(tested, { transcribeSegment: true, transcribeSegmentL0: true, redistributeText: false, enhanceAudio: true });
   }
-  for (const mode of ['simple', 'advanced', 'local'] as const) {
-    const capabilities = await resolveBrokerCapabilities({ ...DEFAULT_SETTINGS, mode, openRouterApiKey: '' }, async () => {
+  for (const executionLocation of ['remote', 'local'] as const) {
+    const capabilities = await resolveBrokerCapabilities({ ...DEFAULT_SETTINGS, executionLocation, openRouterApiKey: '' }, async () => {
       throw new Error('ASR is not installed');
     });
-    assert.equal(capabilities.enhanceAudio, true, `Packaged enhancement is independent of ${mode} ASR setup and paid keys`);
+    assert.equal(capabilities.enhanceAudio, true, `Packaged enhancement is independent of ${executionLocation} ASR setup and paid keys`);
   }
 });
 
-test('Simple native transcription ignores Advanced engine preferences and never falls back after a cloud failure', async () => {
-  const simple: ExtensionSettings = {
-    ...localSettings, mode: 'simple', l0ReplacementPreviewEnabled: false, l0DontRunLlm: false
-  };
-  const forbidden = async (): Promise<never> => { assert.fail('Simple must not run an Advanced engine'); };
-  const cloudFailure = new Error('MAI provider rejected transcription');
-  const timingGenerators: L0TimingGenerators = { remote: forbidden, local: forbidden, mai: async () => timingResponse };
-  const draftGenerators: L0DraftGenerators = { remote: forbidden, local: forbidden, mai: async () => draftResponse };
-  const segmentGenerators: L0SegmentGenerators = { remote: forbidden, local: forbidden, mai: async () => 'Ну, я… да!' };
-  assert.equal(await requestConfiguredL0Timing(simple, job, [], {}, timingGenerators), timingResponse);
-  assert.equal(await generateConfiguredL0Draft(simple, job, draftGenerators), draftResponse);
-  assert.equal(await generateConfiguredL0SegmentText(simple, 'task-1', targetRow, segmentGenerators), 'Ну, я… да!');
-  timingGenerators.mai = async () => { throw cloudFailure; };
-  await assert.rejects(requestConfiguredL0Timing(simple, job, [], {}, timingGenerators), (error) => error === cloudFailure);
-});
 
-test('saved Local settings with a key and LLM enabled migrate without provider calls; Advanced remains intentional', async (t) => {
+test('legacy settings never enable remote execution or LLM refinement; opt-in LLM failure retains the model draft for retry', async (t) => {
   const dom = new JSDOM('<main></main>', { url: 'https://dashboard.babel.audio/transcription?jobId=task-1' });
   const previous = { window: globalThis.window, document: globalThis.document, chrome: globalThis.chrome, fetch: globalThis.fetch };
   t.after(() => { dom.window.close(); Object.assign(globalThis, previous); });
@@ -231,8 +226,8 @@ test('saved Local settings with a key and LLM enabled migrate without provider c
   });
   const local = await loadSettings();
   assert.equal(local.openRouterApiKey, 'saved-key');
-  assert.equal(local.l0DontRunLlm, false);
-  assert.equal(local.mode, 'local');
+  assert.equal(local.executionLocation, 'local');
+  assert.equal(local.llmRefinementEnabled, false);
   assert.equal(shouldRunGoldLlmAfterL0(local), false);
   assert.deepEqual(await saveSettings(local), local);
 
@@ -240,6 +235,9 @@ test('saved Local settings with a key and LLM enabled migrate without provider c
   const harness = controller as unknown as {
     runMagicDraft(): Promise<void>;
     runL0Replacement(job: TranscriptJob, settings: ExtensionSettings): Promise<TranscriptJob>;
+    state: { capturedJob: TranscriptJob | null; draftResponse: unknown };
+    refinementPending: boolean;
+    retryRefinement(): Promise<void>;
     openDialog(): void; clearAudioGuard(): void; render(): void;
     setBusy(value: boolean): void; setButtonState(state: string, label: string): void;
     setStatus(message: string): void;
@@ -252,35 +250,42 @@ test('saved Local settings with a key and LLM enabled migrate without provider c
   harness.setButtonState = () => {};
   harness.setStatus = (message) => { statuses.push(message); };
   let localDraftCalls = 0;
+  const modelDraft = { draftRows: [], summary: { totalRows: 0, rewrittenRows: 0, unchangedRows: 0, failedRows: 0, anomalyCounts: {} },
+    generationMeta: { model: 'shared-e2e', rulePackVersion: 'test', generatedAt: '2026-01-01' } };
   harness.runL0Replacement = async (captured, configured) => {
     await generateConfiguredL0Draft(configured, captured, {
       local: async () => { localDraftCalls += 1; return draftResponse; },
-      remote: async () => { assert.fail('Local must not use remote L0'); },
-      mai: async () => { assert.fail('Local must not use cloud MAI'); }
+      remote: async () => { assert.fail('This PC must not use remote inference'); }
     });
+    harness.state.draftResponse = modelDraft;
     return captured;
   };
   await harness.runMagicDraft();
-  assert.equal(localDraftCalls, 1, 'Local ignores the retained Advanced replacement-disable preference');
+  assert.equal(localDraftCalls, 1, 'all drafting starts with the shared model regardless of retained legacy preferences');
   assert.equal(providerCalls, 0);
   assert.equal(statuses.some((message) => message.includes('Provider request observed')), false);
 
-  await saveSettings({ ...local, mode: 'advanced' });
+  await saveSettings({ ...local, llmRefinementEnabled: true });
   await harness.runMagicDraft();
-  assert.equal(localDraftCalls, 1, 'Advanced honors its explicit replacement-disable preference');
-  assert.equal(providerCalls, 1, 'Explicit Advanced still reaches the real Gold stream transport');
+  assert.equal(localDraftCalls, 2, 'intentional refinement still starts from the shared model');
+  assert.equal(providerCalls, 1, 'only explicit LLM opt-in reaches Gold transport');
+  assert.equal(harness.state.draftResponse, modelDraft);
+  assert.equal(harness.refinementPending, true);
+  assert.ok(statuses.some(message => message.includes('Model draft retained')));
+  await harness.retryRefinement();
+  assert.equal(localDraftCalls, 2, 'refinement retry never repeats completed model inference');
+  assert.equal(providerCalls, 2);
+  assert.equal(harness.state.draftResponse, modelDraft);
 });
 
-test('Local e2e-tag failure stops drafting without remote or MAI fallback', async () => {
+test('a saved OpenRouter key never provides a fallback for shared E2E failure', async () => {
   const failure = new Error('Local e2e-tag bundle is not ready');
   let remoteCalls = 0;
   await assert.rejects(generateConfiguredL0Draft({
-    ...DEFAULT_SETTINGS, mode: 'local', openRouterApiKey: 'saved-key',
-    localModelsEnabled: false, l0DontRunLlm: false
+    ...DEFAULT_SETTINGS, openRouterApiKey: 'saved-key', llmRefinementEnabled: false
   }, job, {
     local: async () => { throw failure; },
-    remote: async () => { remoteCalls += 1; return draftResponse; },
-    mai: async () => { remoteCalls += 1; return draftResponse; }
+    remote: async () => { remoteCalls += 1; return draftResponse; }
   }), (error) => error === failure);
   assert.equal(remoteCalls, 0);
 });

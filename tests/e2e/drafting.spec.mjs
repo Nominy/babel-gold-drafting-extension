@@ -29,10 +29,10 @@ async function completedDraft(babel) {
 
 async function configure(page, babel, settings = {}, overrides = {}) {
   await babel.setExtensionSettings('gold', {
-    mode: 'advanced',
+    executionLocation: 'remote',
     backendBaseUrl: babel.apiURL, l0CustomBaseUrl: babel.apiURL,
     openRouterApiKey: 'e2e-non-secret-admission-key', audioInputEnabled: false,
-    l0ReplacementPreviewEnabled: false, localModelsEnabled: false, ...settings,
+    llmRefinementEnabled: true, ...settings,
   });
   const state = await babel.reset('baseline', overrides);
   await expect(page.locator(ROW)).toHaveCount(state.action.annotations.length);

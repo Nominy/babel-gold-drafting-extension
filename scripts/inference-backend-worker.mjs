@@ -50,6 +50,13 @@ try {
         const enhancement = await globalThis.babelInference.prepare();
         return { ok: true, release: globalThis.babelInference.release, provider: 'webgpu', enhancement };
       });
+      else if (command.operation === 'prepareE2E') {
+        active = { id: command.id, outputs: new Map() };
+        try {
+          result = await page.evaluate(({ id, allow }) => globalThis.babelInference.prepareE2E(allow,
+            event => globalThis.babelBackendEvent(id, event)), { id: command.id, allow: command.allowPrivateValidation === true });
+        } finally { active = undefined; }
+      }
       else if (command.operation === 'enhance') {
         active = { id: command.id, outputs: new Map() };
         const audio = {};
@@ -81,7 +88,12 @@ try {
         // Paths come only from the validated FastAPI upload workspace over this private pipe.
         const audio = {};
         for (const track of command.payload.tracks) audio[track.fieldName] = (await readFile(command.paths[track.fieldName])).toString('base64');
-        result = await page.evaluate(({ payload, audio }) => globalThis.babelInference.transcribe(payload, audio), { payload: command.payload, audio });
+        active = { id: command.id, outputs: new Map() };
+        try {
+          result = await page.evaluate(({ id, payload, audio }) =>
+            globalThis.babelInference.transcribe(payload, audio, event => globalThis.babelBackendEvent(id, event)),
+          { id: command.id, payload: command.payload, audio });
+        } finally { active = undefined; }
       } else if (command.operation === 'draft') result = await page.evaluate(({ timing, options }) => globalThis.babelInference.draft(timing, options?.preserveRows), command);
       else throw new Error('Unsupported backend RPC operation.');
       process.stdout.write(`${JSON.stringify({ id: command.id, result })}\n`);

@@ -1,0 +1,63 @@
+import test, { type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { readInferenceSourceSnapshot } from '../scripts/inference-source-identity.mjs';
+
+async function sourceFixture(t: TestContext) {
+  const root = await mkdtemp(path.join(tmpdir(), 'babel-inference-source-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const content: Record<string, string> = {
+    'src/core/example.ts': 'export const value = 1;',
+    'package.json': '{"name":"source-fixture"}', 'package-lock.json': '{}', 'esbuild.config.mjs': 'export {};',
+    'tsconfig.json': '{}',
+    'scripts/build-cache.mjs': 'export {};', 'scripts/ort-jsep-options.mjs': 'export {};',
+    'scripts/ort-kernel-transforms.mjs': 'export {};', 'scripts/zip-webgpu-artifact.mjs': 'export {};',
+    'scripts/e2e-tag-parity.ts': 'export {};',
+    'scripts/build-inference-backend.mjs': 'export {};',
+    'scripts/inference-source-identity.mjs': await readFile(new URL('../scripts/inference-source-identity.mjs', import.meta.url), 'utf8')
+  };
+  for (const name of ['babel-babel-runtime', 'babel-extension-frontend']) {
+    content[`node_modules/@nominy/${name}/package.json`] = JSON.stringify({ name: `@nominy/${name}` });
+    content[`node_modules/@nominy/${name}/src/index.mjs`] = 'export const integration = 1;';
+  }
+  for (const [relative, value] of Object.entries(content)) {
+    const filename = path.join(root, relative);
+    await mkdir(path.dirname(filename), { recursive: true }); await writeFile(filename, value);
+  }
+  return root;
+}
+
+test('source snapshot binds actual source and installed integration bytes, not generated release metadata', async t => {
+  const root = await sourceFixture(t), progress: number[] = [];
+  const first = await readInferenceSourceSnapshot({ rootDir: root, onProgress: (value: { completedFiles: number }) => progress.push(value.completedFiles) });
+  const canonical = JSON.stringify({ files: first.files, schema: first.schema });
+  assert.equal(first.sha256, createHash('sha256').update(canonical).digest('hex'));
+  assert.equal(progress.at(-1), Object.keys(first.files).length);
+  await writeFile(path.join(root, 'model-release.json'), '{"promotion":"metadata only"}');
+  await mkdir(path.join(root, 'dist'), { recursive: true });
+  await writeFile(path.join(root, 'dist/entry.js'), 'generated');
+  await mkdir(path.join(root, 'node_modules/@nominy/babel-babel-runtime/node_modules/ignored'), { recursive: true });
+  await writeFile(path.join(root, 'node_modules/@nominy/babel-babel-runtime/node_modules/ignored/index.js'), 'not traversed');
+  assert.equal((await readInferenceSourceSnapshot({ rootDir: root })).sha256, first.sha256);
+  await writeFile(path.join(root, 'node_modules/@nominy/babel-babel-runtime/src/index.mjs'), 'export const integration = 2;');
+  const changedIntegration = await readInferenceSourceSnapshot({ rootDir: root });
+  assert.notEqual(changedIntegration.sha256, first.sha256);
+  await writeFile(path.join(root, 'tsconfig.json'), '{"compilerOptions":{"useDefineForClassFields":true}}');
+  assert.notEqual((await readInferenceSourceSnapshot({ rootDir: root })).sha256, changedIntegration.sha256);
+});
+
+test('only explicitly named installed package roots may be workspace links; inner escapes fail closed', async t => {
+  const root = await sourceFixture(t), external = await mkdtemp(path.join(tmpdir(), 'babel-source-package-'));
+  t.after(() => rm(external, { recursive: true, force: true }));
+  await writeFile(path.join(external, 'package.json'), JSON.stringify({ name: '@nominy/babel-babel-runtime' }));
+  await writeFile(path.join(external, 'index.mjs'), 'export const integration = 3;');
+  const installed = path.join(root, 'node_modules/@nominy/babel-babel-runtime');
+  await rm(installed, { recursive: true, force: true });
+  await symlink(external, installed, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.ok((await readInferenceSourceSnapshot({ rootDir: root })).files['node_modules/@nominy/babel-babel-runtime/index.mjs']);
+  await symlink(external, path.join(root, 'src/escape'), process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(readInferenceSourceSnapshot({ rootDir: root }), /symlink/);
+});

@@ -35,7 +35,7 @@ function createHarness(overrides: Partial<LocalModelSuggestionDependencies> = {}
   let openOptionsCount = 0;
   const dependencies: LocalModelSuggestionDependencies = {
     documentRef: dom.window.document,
-    loadSettings: async () => ({ ...DEFAULT_SETTINGS, mode: 'advanced' }),
+    loadSettings: async () => ({ ...DEFAULT_SETTINGS, executionLocation: 'remote' }),
     wasShown: async () => shown,
     markShown: async () => {
       shown = true;
@@ -224,13 +224,8 @@ test('suggestion is suppressed when already shown, enabled, or GPU-ineligible', 
   }> = [
     { name: 'already shown', overrides: { wasShown: async () => true }, expectedGpuRequests: 0 },
     {
-      name: 'simple mode retains but does not suggest advanced local setup',
-      overrides: { loadSettings: async () => ({ ...DEFAULT_SETTINGS, mode: 'simple', localModelsEnabled: false }) },
-      expectedGpuRequests: 0
-    },
-    {
-      name: 'models enabled',
-      overrides: { loadSettings: async () => ({ ...DEFAULT_SETTINGS, mode: 'advanced', localModelsEnabled: true }) },
+      name: 'This PC already selected',
+      overrides: { loadSettings: async () => ({ ...DEFAULT_SETTINGS, executionLocation: 'local' }) },
       expectedGpuRequests: 0
     },
     {

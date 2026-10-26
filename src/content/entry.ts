@@ -5,6 +5,7 @@ import { enableL0TimingAudioCapture, registerL0TimingService } from './l0-timing
 import { refreshPageTaskIdentity } from './page-task-identity';
 import { ensureLocalModelSuggestionMounted, maybeShowLocalModelSuggestion } from './local-model-suggestion';
 import { registerErrorTaskContent } from './error-task-content';
+import { registerUpdateAnnouncements } from './update-announcements';
 
 declare global {
   interface Window {
@@ -21,11 +22,13 @@ function boot(): void {
   publishGoldDraftingExtensionId();
   registerAiBrokerContentHandler();
   registerErrorTaskContent();
+  const announcements = registerUpdateAnnouncements();
   const timingService = registerL0TimingService();
   const controller = new DraftingOverlayController();
   controller.mount();
   void maybeShowLocalModelSuggestion();
   registerDomLifecycle(() => {
+    announcements.refresh();
     controller.ensureMagicButton();
     void ensureLocalModelSuggestionMounted();
     void refreshPageTaskIdentity().then(() => timingService.onLifecycleOpportunity());

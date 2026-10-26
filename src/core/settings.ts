@@ -6,15 +6,31 @@ export const SETTINGS_STORAGE_KEY = 'babel_gold_drafting_settings';
 export const PUBLIC_L0_BASE_URL =
   'https://reviewgen.ovh/a3f73d6cf25fa138be653daaf2d7cd0702c0b2d69c40fb9eaee4e07d4b067dd5';
 declare const __BABEL_DEV_LOCAL_MODEL_URL__: string | undefined;
+declare const __BABEL_PRIVATE_VALIDATION_BUILD__: boolean | undefined;
+export const IS_PRIVATE_VALIDATION_BUILD = typeof __BABEL_PRIVATE_VALIDATION_BUILD__ === 'boolean' && __BABEL_PRIVATE_VALIDATION_BUILD__;
+export const PRIVATE_LOCAL_VALIDATION_NOTICE = 'PRIVATE VALIDATION ONLY — productionApproved:false. Hardware readiness is not production approval.';
 const DEV_LOCAL_MODEL_URL =
   typeof __BABEL_DEV_LOCAL_MODEL_URL__ === 'string' ? __BABEL_DEV_LOCAL_MODEL_URL__ : '';
-export const IS_DEV_LOCAL_MODEL = Boolean(DEV_LOCAL_MODEL_URL);
+export const IS_DEV_LOCAL_MODEL = IS_PRIVATE_VALIDATION_BUILD || Boolean(DEV_LOCAL_MODEL_URL);
 export const LOCAL_MODEL_BASE_URL = DEV_LOCAL_MODEL_URL || INFERENCE_RELEASE.modelBaseUrl;
 export const LOCAL_MODEL_SAMPLE_URL = `${LOCAL_MODEL_BASE_URL}/sample-russian-15s.wav`;
 
+/** URL overrides and a cached hardware-test marker cannot grant private validation admission. */
+export function permitsPrivateLocalValidation(baseUrl: string): boolean {
+  if (!IS_PRIVATE_VALIDATION_BUILD) return false;
+  try {
+    const actual = new URL(baseUrl), pinned = new URL(INFERENCE_RELEASE.modelBaseUrl);
+    const valid = (url: URL) => ['http:', 'https:'].includes(url.protocol) &&
+      ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) &&
+      !url.username && !url.password && !url.search && !url.hash &&
+      url.pathname.replace(/\/+$/, '') === '/local-model';
+    return valid(actual) && valid(pinned) && actual.toString().replace(/\/+$/, '') === pinned.toString().replace(/\/+$/, '');
+  } catch { return false; }
+}
+
 
 export const DEFAULT_SETTINGS: ExtensionSettings = {
-  mode: 'local',
+  executionLocation: 'local',
   backendBaseUrl: 'https://reviewgen.ovh',
   projectPreset: 'ru-gold-2sp-v1',
   openRouterApiKey: '',
@@ -22,31 +38,29 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   serviceTier: 'flex',
   reasoningEffort: 'low',
   aiBrokerProvider: 'auto',
-  l0ReplacementPreviewEnabled: true,
-  l0CustomBaseUrl: PUBLIC_L0_BASE_URL,
-  // Advanced-only preference. Local always finishes with the offline e2e-tag model,
-  // including when an existing profile retains a key and this preference is false.
-  l0DontRunLlm: false,
+  l0CustomBaseUrl: '',
+  remoteInferenceApiKey: '',
+  llmRefinementEnabled: false,
   audioInputEnabled: true,
   audioEnhancementBackend: 'auto',
-  localModelsEnabled: false,
+  audioEnhancementBaseUrl: PUBLIC_L0_BASE_URL,
   volunteerInferenceEnabled: false,
 };
 
 export function isBrowserLocalMode(settings: ExtensionSettings): boolean {
-  return settings.mode === 'local' || (settings.mode === 'advanced' && settings.localModelsEnabled);
+  return settings.executionLocation === 'local';
 }
 
 export function normalizeL0CustomBaseUrl(input: unknown): string {
   if (typeof input !== 'string' || !input.trim()) {
-    return PUBLIC_L0_BASE_URL;
+    return '';
   }
 
   const candidate = input.trim();
   try {
     const url = new URL(candidate);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-      return PUBLIC_L0_BASE_URL;
+      return '';
     }
     url.username = '';
     url.password = '';
@@ -55,7 +69,7 @@ export function normalizeL0CustomBaseUrl(input: unknown): string {
     url.pathname = url.pathname.replace(/\/+$/, '') || '/';
     return url.toString().replace(/\/+$/, '');
   } catch {
-    return PUBLIC_L0_BASE_URL;
+    return '';
   }
 }
 
@@ -63,12 +77,9 @@ export function normalizeL0CustomBaseUrl(input: unknown): string {
 
 export function normalizeSettings(input: unknown): ExtensionSettings {
   const raw = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
-  const mode =
-    raw.mode === 'local' || raw.mode === 'simple' || raw.mode === 'advanced'
-      ? raw.mode
-      : Object.keys(raw).length > 0
-        ? 'advanced'
-        : DEFAULT_SETTINGS.mode;
+  // Legacy modes, enable flags and stored keys never opt into remote ASR or LLM refinement.
+  const executionLocation = raw.executionLocation === 'remote' ? 'remote' : 'local';
+  const llmRefinementEnabled = raw.llmRefinementEnabled === true;
   const backendBaseUrl =
     typeof raw.backendBaseUrl === 'string' && raw.backendBaseUrl.trim()
       ? raw.backendBaseUrl.trim().replace(/\/+$/, '')
@@ -96,27 +107,23 @@ export function normalizeSettings(input: unknown): ExtensionSettings {
     raw.aiBrokerProvider === 'local-gemini-nano'
       ? raw.aiBrokerProvider
       : DEFAULT_SETTINGS.aiBrokerProvider;
-  const l0ReplacementPreviewEnabled =
-    typeof raw.l0ReplacementPreviewEnabled === 'boolean'
-      ? raw.l0ReplacementPreviewEnabled
-      : DEFAULT_SETTINGS.l0ReplacementPreviewEnabled;
   const l0CustomBaseUrl = normalizeL0CustomBaseUrl(raw.l0CustomBaseUrl);
-  // Preserve the saved Advanced preference across mode switches; Local must never
-  // use this flag or a stored API key to opt into remote rewriting.
-  const l0DontRunLlm = raw.l0DontRunLlm === true;
+  const remoteInferenceApiKey = typeof raw.remoteInferenceApiKey === 'string' ? raw.remoteInferenceApiKey.trim() : '';
   const audioInputEnabled =
     typeof raw.audioInputEnabled === 'boolean'
       ? raw.audioInputEnabled
       : DEFAULT_SETTINGS.audioInputEnabled;
   const audioEnhancementBackend = raw.audioEnhancementBackend === 'swarm' ? 'swarm' : 'auto';
-  const localModelsEnabled = raw.localModelsEnabled === true;
+  const audioEnhancementBaseUrl = normalizeL0CustomBaseUrl(
+    raw.audioEnhancementBaseUrl ?? (raw.executionLocation === undefined ? raw.l0CustomBaseUrl : undefined)
+  ) || PUBLIC_L0_BASE_URL;
   const volunteerInferenceEnabled =
     typeof raw.volunteerInferenceEnabled === 'boolean'
       ? raw.volunteerInferenceEnabled
       : DEFAULT_SETTINGS.volunteerInferenceEnabled;
 
   return {
-    mode,
+    executionLocation,
     backendBaseUrl,
     projectPreset,
     openRouterApiKey,
@@ -124,12 +131,12 @@ export function normalizeSettings(input: unknown): ExtensionSettings {
     serviceTier,
     reasoningEffort,
     aiBrokerProvider,
-    l0ReplacementPreviewEnabled,
     l0CustomBaseUrl,
-    l0DontRunLlm,
+    remoteInferenceApiKey,
+    llmRefinementEnabled,
     audioInputEnabled,
     audioEnhancementBackend,
-    localModelsEnabled,
+    audioEnhancementBaseUrl,
     volunteerInferenceEnabled
   };
 }

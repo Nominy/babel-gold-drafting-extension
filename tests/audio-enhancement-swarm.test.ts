@@ -67,10 +67,16 @@ test('default swarm coordinator is loaded from saved background settings, not pu
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'chrome');
   Object.defineProperty(globalThis, 'chrome', { configurable: true, value: { runtime: { sendMessage: async (message: unknown) => {
     assert.deepEqual(message, { type: 'babel-l0-volunteer', target: 'background', action: 'settings' });
-    return { l0CustomBaseUrl: `${baseUrl}/?not-sent=1#not-sent` };
+    return { audioEnhancementBaseUrl: `${baseUrl}/?not-sent=1#not-sent`,
+      l0CustomBaseUrl: 'https://asr-only.example', remoteInferenceApiKey: 'asr-key-never-for-enhancement' };
   } } } });
   t.after(() => { if (previous) Object.defineProperty(globalThis, 'chrome', previous); else Reflect.deleteProperty(globalThis, 'chrome'); });
-  t.mock.method(globalThis, 'fetch', async (url: string) => { assert.equal(url, `${baseUrl}/v1/enhance`); return data.response(); });
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, `${baseUrl}/v1/enhance`);
+    assert.equal(new Headers(init.headers).has('X-Babel-Remote-Key'), false);
+    assert.equal(JSON.stringify(init.headers).includes('asr-key-never-for-enhancement'), false);
+    return data.response();
+  });
   await enhanceAudioThroughSwarm(data.sources, model, { taskId: data.payload.taskId });
 });
 

@@ -35,9 +35,9 @@ try {
   await page.goto(`chrome-extension://${new URL(background.url()).host}/options.html`);
   await page.evaluate(async coordinator => {
     await chrome.storage.local.set({ babel_gold_drafting_settings: {
-      mode: 'local', backendBaseUrl: 'https://reviewgen.ovh', openRouterApiKey: '', localModelsEnabled: false,
-      volunteerInferenceEnabled: true, l0DontRunLlm: true, l0ReplacementPreviewEnabled: false,
-      audioInputEnabled: true, l0CustomBaseUrl: coordinator,
+      executionLocation: 'local', llmRefinementEnabled: false, backendBaseUrl: 'https://reviewgen.ovh', openRouterApiKey: '',
+      volunteerInferenceEnabled: true,
+      audioInputEnabled: true, audioEnhancementBaseUrl: coordinator,
     } });
   }, endpoint.href.replace(/\/+$/, ''));
   let ready = false, previous = '', startupDeadline = Date.now() + 60000;

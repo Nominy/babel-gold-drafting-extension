@@ -1,5 +1,4 @@
-import { INFERENCE_HEADERS } from './inference-release';
-import { normalizeL0CustomBaseUrl } from './settings';
+import { assertRemoteInferenceCompatible, assertRemoteModelResult, getRemoteInferenceBaseUrl, remoteInferenceHeaders } from './inference-release';
 import { timingAuthorization } from './l0-timing-client';
 import { buildCanonicalTaskIdentity } from './transcript';
 import type {
@@ -10,7 +9,7 @@ import type {
   TranscriptJob
 } from './types';
 
-const L0_CUSTOM_PATH = '/v1/draft';
+const L0_CUSTOM_PATH = '/v1/e2e/draft';
 const WAV_HEADER_BYTES = 12;
 
 export type PreparedL0Track = {
@@ -112,10 +111,11 @@ export async function generateL0SegmentDraft(
   row: TranscriptJob['rows'][number]
 ): Promise<string> {
   const endpoint = getL0DraftEndpoint(settings);
+  await assertRemoteInferenceCompatible(settings);
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: {
-      ...INFERENCE_HEADERS,
+      ...remoteInferenceHeaders(settings),
       Accept: 'application/json',
       'Content-Type': 'application/json',
       ...await timingAuthorization(taskId)
@@ -139,6 +139,7 @@ export async function generateL0SegmentDraft(
     throw new Error(`L0 segment drafting failed: ${parseErrorMessage(response.status, responsePayload)}`);
   }
   const parsed = parseL0DraftResponse(responsePayload);
+  assertRemoteModelResult(parsed.models);
   const result = parsed.rows.find((candidate) => candidate.id === row.rowId);
   if (!result?.text.trim()) {
     throw new Error('L0 segment drafting response did not contain the target row.');
@@ -147,7 +148,7 @@ export async function generateL0SegmentDraft(
 }
 
 export function getL0DraftEndpoint(settings: ExtensionSettings): string {
-  return `${normalizeL0CustomBaseUrl(settings.l0CustomBaseUrl)}${L0_CUSTOM_PATH}`;
+  return `${getRemoteInferenceBaseUrl(settings)}${L0_CUSTOM_PATH}`;
 }
 
 export async function generateL0Draft(
@@ -156,12 +157,13 @@ export async function generateL0Draft(
 ): Promise<L0DraftResponse> {
   const taskId = buildCanonicalTaskIdentity(job);
   const endpoint = getL0DraftEndpoint(settings);
+  await assertRemoteInferenceCompatible(settings);
   let response: Response;
   try {
     response = await fetch(endpoint, {
       method: 'POST',
       headers: {
-      ...INFERENCE_HEADERS,
+        ...remoteInferenceHeaders(settings),
         Accept: 'application/json',
         'Content-Type': 'application/json',
         ...await timingAuthorization(taskId)
@@ -176,6 +178,8 @@ export async function generateL0Draft(
   if (!response.ok) {
     throw new Error(`L0 drafting failed: ${parseErrorMessage(response.status, responsePayload)}`);
   }
-  return parseL0DraftResponse(responsePayload);
+  const parsed = parseL0DraftResponse(responsePayload);
+  assertRemoteModelResult(parsed.models);
+  return parsed;
 }
 

@@ -2,34 +2,19 @@ import { INFERENCE_RELEASE } from '../src/core/inference-release';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
-import {
-  LOCAL_MODEL_CACHE_NAME,
-  getCachedLocalModelFile,
-  getCachedBundleDescriptor,
-  markLocalModelWebGpuTested,
-  getLocalModelStatus,
-  removeLocalModels,
-  setupLocalModels,
-  type LocalModelProgress
-} from '../src/core/local-model-bundle';
+import { readFileSync } from 'node:fs';
+import { parseSegmentationModel, validatePublicE2EVerification, validatePublicE2ELmVerification, canonicalInferenceSha256 } from '../src/core/local-e2e-shared';
+import { createSyntheticPrivateBundle, type SyntheticPrivateBundle } from './fixtures/local-model-bundle';
+import type { LocalModelProgress } from '../src/core/local-model-bundle';
+// Exercise module initialization after private-build defines: a static import would evaluate settings before this test authority.
+Object.assign(globalThis, { __BABEL_PRIVATE_VALIDATION_BUILD__: true });
+const { LOCAL_MODEL_CACHE_NAME, getCachedLocalModelFile, getCachedBundleDescriptor, markLocalModelWebGpuTested,
+  getLocalModelStatus, removeLocalModels, setupLocalModels } = await import('../src/core/local-model-bundle');
 
 const REQUIRED_PATHS = Object.keys({ ...INFERENCE_RELEASE.graphs, ...INFERENCE_RELEASE.resources });
-const GRAPH_PATH = Object.keys(INFERENCE_RELEASE.graphs)[0];
+const GRAPH_PATH = 'e2e/e2e-tag.fp16.onnx';
 const SIDECAR_PATH = 'e2e/e2e-tag.json';
 
-// Deliberately small test authority; bytes and SHA-256 verification remain real.
-// Node isolates each test file in its own process, and each fixture resets these pins.
-function trustSyntheticRelease(files: ManifestFile[]): void {
-  const graphPins = INFERENCE_RELEASE.graphs as Record<string, string>;
-  const resourcePins = INFERENCE_RELEASE.resources as Record<string, string>;
-  for (const file of files) {
-    if (Object.hasOwn(graphPins, file.path)) graphPins[file.path] = file.sha256;
-    else if (Object.hasOwn(resourcePins, file.path)) resourcePins[file.path] = file.sha256;
-  }
-  const e2e = INFERENCE_RELEASE.e2e as Record<string, string>;
-  e2e.graphSha256 = graphPins[GRAPH_PATH];
-  e2e.sidecarSha256 = resourcePins[SIDECAR_PATH];
-}
 
 type ManifestFile = {
   path: string;
@@ -47,7 +32,7 @@ type Manifest = {
 };
 
 type BundleOptions = {
-  graph?: Uint8Array;
+  graph?: Uint8Array<ArrayBuffer>;
   sidecar?: (graph: { sha256: string; bytes: number }) => unknown;
 };
 
@@ -139,7 +124,7 @@ function requestKey(request: RequestInfo | URL): string {
   return typeof request === 'string' || request instanceof URL ? request.toString() : request.url;
 }
 
-function bytes(value: string): Uint8Array {
+function bytes(value: string): Uint8Array<ArrayBuffer> {
   return new TextEncoder().encode(value);
 }
 
@@ -148,33 +133,13 @@ async function sha256(value: Uint8Array): Promise<string> {
   return Buffer.from(digest).toString('hex');
 }
 
-async function createBundle(
-  label: string,
+async function createBundle(label: string,
   mutate?: (manifest: Manifest, contents: Record<string, Uint8Array>) => void | Promise<void>,
-  options: BundleOptions = {}
-): Promise<{ manifest: Manifest; contents: Record<string, Uint8Array> }> {
-  const contents = Object.fromEntries(
-    REQUIRED_PATHS.map((path, index) => [path, bytes(`${label}:${index}:${path}`)])
-  );
-  if (options.graph) contents[GRAPH_PATH] = options.graph;
-  const graph = { sha256: await sha256(contents[GRAPH_PATH]), bytes: contents[GRAPH_PATH].byteLength };
-  contents[SIDECAR_PATH] = bytes(JSON.stringify(options.sidecar?.(graph) ??
-    { schema: 'babel-e2e-tag-webgpu-v1', graphSha256: graph.sha256, graphBytes: graph.bytes }));
-  const files: ManifestFile[] = [];
-  for (const path of REQUIRED_PATHS) {
-    files.push({ path, bytes: contents[path].byteLength, sha256: await sha256(contents[path]) });
-  }
-  trustSyntheticRelease(files);
-  const manifest: Manifest = {
-    schema: INFERENCE_RELEASE.bundleSchema, releaseId: INFERENCE_RELEASE.id,
-    targetBytes: INFERENCE_RELEASE.bundleTargetBytes,
-    totalBytes: files.reduce((total, file) => total + file.bytes, 0),
-    files,
-    source: { e2e: { ...INFERENCE_RELEASE.e2e } }
-  };
-  await mutate?.(manifest, contents);
-  manifest.totalBytes = manifest.files.reduce((total, file) => total + file.bytes, 0);
-  return { manifest, contents };
+  options: BundleOptions = {}): Promise<SyntheticPrivateBundle> {
+  const bundle = createSyntheticPrivateBundle(label, options);
+  await mutate?.(bundle.manifest, bundle.contents);
+  bundle.manifest.totalBytes = bundle.manifest.files.reduce((total, file) => total + file.bytes, 0);
+  return bundle;
 }
 
 function installHarness(): Harness {
@@ -254,19 +219,20 @@ function installedModelCache(harness: Harness): MemoryCache {
 
 test('installs a fully verified bundle and reads only manifest-listed files from the ready cache', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/gigaam';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const bundle = await createBundle('ready');
   harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
 
-  const status = await setupLocalModels(
-    ' https://user:password@models.example.test/gigaam///?token=secret#fragment '
-  );
+  const supplied = new URL(baseUrl);
+  supplied.username = 'user'; supplied.password = 'password'; supplied.search = '?token=secret'; supplied.hash = '#fragment';
+  supplied.pathname += '///';
+  const status = await setupLocalModels(` ${supplied} `);
   assert.deepEqual(status, {
     state: 'ready',
     completedBytes: bundle.manifest.totalBytes,
     totalBytes: bundle.manifest.totalBytes,
     tested: false,
-    source: bundle.manifest.source
+    source: bundle.manifest.source, verification: bundle.verification
   });
   assert.equal(harness.requestedUrls[0], `${baseUrl}/manifest.json`);
   assert.ok(harness.requestedUrls.every((url) => !url.includes('password') && !url.includes('token=')));
@@ -285,7 +251,7 @@ test('installs a fully verified bundle and reads only manifest-listed files from
 test('large downloads use bounded cache entries and resume a stopped file without downloading its prefix again', async () => {
   const harness = installHarness();
   harness.cacheStorage.maxEntryBytes = 16 * 1024 * 1024;
-  const baseUrl = 'https://models.example.test/ranged';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const path = GRAPH_PATH;
   const graph = new Uint8Array(16 * 1024 * 1024 + 37);
   graph.fill(37);
@@ -333,7 +299,7 @@ test('large downloads use bounded cache entries and resume a stopped file withou
 
 test('offscreen lookup discovers one complete manifest-backed bundle without chrome.storage', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/offscreen-valid';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const bundle = await createBundle('offscreen-valid');
   harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
   await setupLocalModels(baseUrl);
@@ -356,7 +322,7 @@ test('offscreen lookup discovers one complete manifest-backed bundle without chr
 
 test('offscreen lookup rejects bundles without a verified matching manifest', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/offscreen-missing-manifest';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const bundle = await createBundle('offscreen-missing-manifest');
   harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
   await setupLocalModels(baseUrl);
@@ -368,7 +334,7 @@ test('offscreen lookup rejects bundles without a verified matching manifest', as
 
 test('offscreen lookup rejects ambiguous complete caches for the same bundle URL', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/offscreen-ambiguous';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const bundle = await createBundle('offscreen-ambiguous');
   harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
   await setupLocalModels(baseUrl);
@@ -394,7 +360,7 @@ test('offscreen lookup rejects ambiguous complete caches for the same bundle URL
 
 test('offscreen lookup rejects a cached file that is not listed in the cached manifest', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/offscreen-unlisted';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const bundle = await createBundle('offscreen-unlisted');
   harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
   await setupLocalModels(baseUrl);
@@ -408,7 +374,7 @@ test('offscreen lookup rejects a cached file that is not listed in the cached ma
 
 test('offscreen lookup rejects a cache missing any manifest-listed file', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/offscreen-incomplete';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const bundle = await createBundle('offscreen-incomplete');
   harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
   await setupLocalModels(baseUrl);
@@ -422,7 +388,7 @@ test('offscreen lookup rejects a cache missing any manifest-listed file', async 
 
 test('offscreen lookup rejects a cached manifest with an invalid schema', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/offscreen-invalid-manifest';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const bundle = await createBundle('offscreen-invalid-manifest');
   harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
   await setupLocalModels(baseUrl);
@@ -442,7 +408,7 @@ test('offscreen lookup rejects a cached manifest with an invalid schema', async 
 
 test('whole-bundle validation runs once per cache generation while each read still checks its chunks', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/validated-generation';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const bundle = await createBundle('validated-generation');
   harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
   await setupLocalModels(baseUrl);
@@ -470,7 +436,7 @@ test('whole-bundle validation runs once per cache generation while each read sti
 
 test('concurrent file reads share generation validation and explicit install invalidates it', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/concurrent-generation';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const bundle = await createBundle('concurrent-generation');
   harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
   await setupLocalModels(baseUrl);
@@ -490,13 +456,14 @@ test('concurrent file reads share generation validation and explicit install inv
   // Reinstalling explicitly rescans even when the manifest matches the active generation.
   await setupLocalModels(baseUrl);
   assert.equal(scans, 2);
+  // The install's own rescan validated the new generation; later reads reuse it.
   assert.ok(await getCachedBundleDescriptor(baseUrl));
-  assert.equal(scans, 3);
+  assert.equal(scans, 2);
 });
 
 test('a removal in another extension realm invalidates this realm\'s validated generation', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/removed-elsewhere';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const bundle = await createBundle('removed-elsewhere');
   harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
   await setupLocalModels(baseUrl);
@@ -512,13 +479,12 @@ test('a removal in another extension realm invalidates this realm\'s validated g
 test('release migration reuses only verified cached bytes across supplier URLs and requires a new GPU test', async () => {
   const harness = installHarness();
   const oldUrl = 'https://models.example.test/previous';
-  const newUrl = 'https://models.example.test/release';
+  const newUrl = INFERENCE_RELEASE.modelBaseUrl;
   const bundle = await createBundle('same-verified-bytes');
-  harness.setBundle(oldUrl, bundle.manifest, bundle.contents);
-  await setupLocalModels(oldUrl);
-  const pointer = harness.storageArea.values['babel_gold_local_model_bundle_pointer'] as { releaseId?: string };
-  delete pointer.releaseId;
-  assert.equal(await getCachedBundleDescriptor(oldUrl), null);
+  const oldCache = await harness.cacheStorage.open(`${LOCAL_MODEL_CACHE_NAME}:bundle:old-supplier`);
+  await oldCache.put(`${oldUrl}/manifest.json`, new Response(JSON.stringify(bundle.manifest)));
+  for (const [name, content] of Object.entries(bundle.contents)) await oldCache.put(`${oldUrl}/${name}`, new Response(content));
+  assert.equal(await getCachedBundleDescriptor(oldUrl), null, 'old supplier bytes are reusable but are not admitted');
   harness.requestedUrls.length = 0;
   harness.setBundle(newUrl, bundle.manifest, bundle.contents);
   await setupLocalModels(newUrl);
@@ -533,7 +499,7 @@ test('release migration reuses only verified cached bytes across supplier URLs a
 
 test('installer refuses the old quantized and distilled model bundle schema', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/old-bundle';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const bundle = await createBundle('old-bundle');
   bundle.manifest.schema = 'babel-browser-model-bundle-v4';
   bundle.manifest.targetBytes = 500_000_000;
@@ -545,7 +511,7 @@ test('installer refuses the old quantized and distilled model bundle schema', as
 
 test('a present storage area never falls back when its active pointer is missing', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/pointer-required';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const bundle = await createBundle('pointer-required');
   harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
   await setupLocalModels(baseUrl);
@@ -556,7 +522,7 @@ test('a present storage area never falls back when its active pointer is missing
 
 test('a replacement hash failure preserves cached data but stops readiness without fallback', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/bundle';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const original = await createBundle('original');
   harness.setBundle(baseUrl, original.manifest, original.contents);
   await setupLocalModels(baseUrl);
@@ -575,7 +541,7 @@ test('a replacement hash failure preserves cached data but stops readiness witho
 
 test('a replacement size failure also preserves the active cache', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/bundle';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const original = await createBundle('original-size');
   harness.setBundle(baseUrl, original.manifest, original.contents);
   await setupLocalModels(baseUrl);
@@ -592,7 +558,7 @@ test('a replacement size failure also preserves the active cache', async () => {
 
 test('rejects traversal before fetching or caching any manifest file', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/traversal';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const bundle = await createBundle('traversal', async (manifest, contents) => {
     const traversalContent = bytes('must never be fetched');
     manifest.files.push({
@@ -612,7 +578,7 @@ test('rejects traversal before fetching or caching any manifest file', async () 
 
 test('an interrupted install clears stale progress while retaining resumable data', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/interrupted-install';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const operationId = 'abandoned-first-install';
   const stagingCacheName = `${LOCAL_MODEL_CACHE_NAME}:bundle:${operationId}`;
   await harness.cacheStorage.open(stagingCacheName);
@@ -643,7 +609,7 @@ test('an interrupted install clears stale progress while retaining resumable dat
 
 test('a recent cross-context download remains live without an owner in this module realm', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/cross-context-download';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const operationId = 'owned-by-another-extension-page';
   const stagingCacheName = `${LOCAL_MODEL_CACHE_NAME}:bundle:${operationId}`;
   await harness.cacheStorage.open(stagingCacheName);
@@ -676,7 +642,7 @@ test('a recent cross-context download remains live without an owner in this modu
 
 test('an interrupted replacement reports the complete active bundle and preserves its cache', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/interrupted-replacement';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const original = await createBundle('active-before-interruption');
   harness.setBundle(baseUrl, original.manifest, original.contents);
   await setupLocalModels(baseUrl);
@@ -704,7 +670,7 @@ test('an interrupted replacement reports the complete active bundle and preserve
     completedBytes: original.manifest.totalBytes,
     totalBytes: original.manifest.totalBytes,
     tested: false,
-    source: original.manifest.source
+    source: original.manifest.source, verification: original.verification
   });
   assert.equal(await harness.cacheStorage.has(activePointer.cacheName), true);
   assert.equal(await harness.cacheStorage.has(stagingCacheName), true);
@@ -716,7 +682,7 @@ test('an interrupted replacement reports the complete active bundle and preserve
 
 test('a live current download continues to report its stored progress', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/live-progress';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const bundle = await createBundle('live-progress');
   harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
   const firstFileUrl = `${baseUrl}/${REQUIRED_PATHS[0]}`;
@@ -752,7 +718,7 @@ test('a live current download continues to report its stored progress', async ()
 
 test('remove clears the active pointer, readiness, and every model cache', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/removable';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const bundle = await createBundle('remove');
   harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
   await setupLocalModels(baseUrl);
@@ -773,7 +739,7 @@ test('remove clears the active pointer, readiness, and every model cache', async
 
 test('download progress is monotonic and identifies the current sequential file', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/progress';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const bundle = await createBundle('progress');
   harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
   const progress: LocalModelProgress[] = [];
@@ -792,7 +758,7 @@ test('download progress is monotonic and identifies the current sequential file'
 
 test('stale readiness is invalidated without deleting old data before current installation succeeds', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/upgrade';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const oldCacheName = `${LOCAL_MODEL_CACHE_NAME}:bundle:old-v2`;
   const oldCache = await harness.cacheStorage.open(oldCacheName);
   await oldCache.put(`${baseUrl}/ensemble/base.onnx`, new Response('previous local graph'));
@@ -828,7 +794,7 @@ test('admission rejects a wrong sha, missing or extra file, wrong source, or ove
   for (const [name, corrupt, expected] of faults) {
     await t.test(name, async () => {
       const harness = installHarness();
-      const baseUrl = 'https://models.example.test/closure';
+      const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
       const bundle = await createBundle(name, corrupt);
       harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
       await assert.rejects(setupLocalModels(baseUrl), expected);
@@ -848,7 +814,7 @@ test('setup activates nothing when the downloaded sidecar does not describe the 
   for (const [name, sidecar] of faults) {
     await t.test(name, async () => {
       const harness = installHarness();
-      const baseUrl = 'https://models.example.test/sidecar';
+      const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
       const bundle = await createBundle(`sidecar-${name}`, undefined, { sidecar });
       harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
       await assert.rejects(setupLocalModels(baseUrl), /sidecar identity/);
@@ -861,7 +827,7 @@ test('setup activates nothing when the downloaded sidecar does not describe the 
 
 test('descriptor exposes the e2e source identities of the admitted closure', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/descriptor';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const bundle = await createBundle('descriptor');
   harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
   await setupLocalModels(baseUrl);
@@ -873,7 +839,7 @@ test('descriptor exposes the e2e source identities of the admitted closure', asy
 
 test('explicit retry resumes checksum-verified whole files and never activates a partial bundle', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/resume';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const bundle = await createBundle('resume');
   harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
   const fetchNormally = globalThis.fetch;
@@ -892,7 +858,7 @@ test('explicit retry resumes checksum-verified whole files and never activates a
 
 test('WebGPU activation is bound to bundle identity and is visible in the offscreen cache', async () => {
   const harness = installHarness();
-  const baseUrl = 'https://models.example.test/tested';
+  const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const first = await createBundle('first');
   harness.setBundle(baseUrl, first.manifest, first.contents);
   await setupLocalModels(baseUrl);
@@ -915,4 +881,141 @@ test('WebGPU activation is bound to bundle identity and is visible in the offscr
   const offscreen = await getCachedBundleDescriptor(baseUrl);
   assert.equal(offscreen?.identity, replacement.identity);
   assert.equal(offscreen?.tested, true);
+});
+
+test('learned heads bind exact main deployment bytes, not merely the unchanged checkpoint', async () => {
+  const bundle = await createBundle('shared-deployment-identity');
+  const document = JSON.parse(new TextDecoder().decode(bundle.contents['e2e/segmentation.json']));
+  const pins = Object.fromEntries(bundle.manifest.files.map(file => [file.path, file.sha256]));
+  assert.doesNotThrow(() => parseSegmentationModel(document, INFERENCE_RELEASE.e2e.checkpointSha256, pins));
+  for (const key of ['graphSha256', 'sidecarSha256', 'frontendSha256']) {
+    const changed = structuredClone(document);
+    changed.deployment[key] = '0'.repeat(64);
+    assert.equal(changed.weights.encoderCheckpointSha256, document.weights.encoderCheckpointSha256);
+    assert.throws(() => parseSegmentationModel(changed, INFERENCE_RELEASE.e2e.checkpointSha256, pins), /Segmentation deployment/);
+  }
+  const missing = structuredClone(document);
+  delete missing.deployment;
+  assert.throws(() => parseSegmentationModel(missing, INFERENCE_RELEASE.e2e.checkpointSha256, pins), /sidecar object/);
+});
+
+test('public verification rejects private schemas, partial counts and foreign core asset identities', async () => {
+  const bundle = await createBundle('public-verification');
+  const document = JSON.parse(new TextDecoder().decode(bundle.contents['e2e/verification.json']));
+  const pins = Object.fromEntries(bundle.manifest.files.map(file => [file.path, file.sha256]));
+  await validatePublicE2EVerification(document, INFERENCE_RELEASE.e2e.checkpointSha256, pins, { allowPrivateValidation: true });
+  await assert.rejects(validatePublicE2EVerification(document, INFERENCE_RELEASE.e2e.checkpointSha256, pins), /private\/development build/);
+  const changes: Array<(value: typeof document) => void> = [
+    value => { value.schema = 'babel-e2e-private-verification-v1'; },
+    value => { value.pass = false; },
+    value => { value.complete = false; },
+    value => { value.counts.requestedClips = 0; value.counts.completedClips = 0; value.counts.passedClips = 0; },
+    value => { value.counts.completedClips = 0; },
+    value => { value.counts.passedClips = 0; },
+    value => { value.counts.requestedClips = 1.5; },
+    value => { value.privateVerificationSha256 = 'not-a-sha256'; },
+    value => { value.checkpointSha256 = '0'.repeat(64); },
+    ...['e2e-tag.fp16.onnx', 'e2e-tag.json', 'asr-frontend.json'].map(name =>
+      (value: typeof document) => { value.files[name] = '0'.repeat(64); })
+  ];
+  for (const change of changes) {
+    const changed = structuredClone(document);
+    change(changed);
+    await assert.rejects(validatePublicE2EVerification(changed, INFERENCE_RELEASE.e2e.checkpointSha256, pins, { allowPrivateValidation: true }), /public E2E verification/);
+  }
+});
+
+test('selected LM receipt rejects mismatched contracts, search, asset identities and incomplete parity counts', async () => {
+  const bundle = await createBundle('public-lm-verification');
+  const receipt = JSON.parse(new TextDecoder().decode(bundle.contents['e2e/lm-verification.json']));
+  const decoder = JSON.parse(new TextDecoder().decode(bundle.contents['e2e/decoder.json']));
+  const pins = Object.fromEntries(bundle.manifest.files.map(file => [file.path, file.sha256]));
+  assert.doesNotThrow(() => validatePublicE2ELmVerification(receipt, decoder, pins));
+  const changes: Array<(value: typeof receipt) => void> = [
+    value => { value.schema = 'private-lm-parity'; }, value => { value.pass = false; }, value => { value.complete = false; },
+    value => { value.privateParitySha256 = 'invalid'; }, value => { value.decoderContractSha256 = '0'.repeat(64); },
+    value => { value.lmSha256 = '0'.repeat(64); }, value => { value.sidecarSha256 = '0'.repeat(64); },
+    value => { value.counts.clips = 0; }, value => { value.counts.identical = 0; }, value => { value.counts.mismatches = 1; },
+    value => { value.counts.frames = 0; }, value => { value.counts.fallbackClips = 2; },
+    ...['beam', 'prune', 'topk', 'alpha', 'beta'].map(key => (value: typeof receipt) => { value.search[key] += 1; }),
+    value => { value.search.semiring = 'sum'; }
+  ];
+  for (const change of changes) {
+    const changed = structuredClone(receipt);
+    change(changed);
+    assert.throws(() => validatePublicE2ELmVerification(changed, decoder, pins), /public E2E LM verification/);
+  }
+  assert.throws(() => validatePublicE2ELmVerification(receipt, { ...decoder, decoderContractSha256: '0'.repeat(64) }, pins), /public E2E LM verification/);
+});
+
+test('actual semantic-preflight receipt preserves 42 strict passes and 59 shipped-LM semantic matches without granting production approval', async () => {
+  const receipt = JSON.parse(readFileSync(new URL('./fixtures/e2e/semantic-preflight.json', import.meta.url), 'utf8'));
+  const pins = { ...Object.fromEntries(Object.entries(receipt.files).map(([name, sha]) => [`e2e/${name}`, sha as string])),
+    'e2e/e2e-lm.json': receipt.lmBackendComparison.lmSha256 };
+  const policy = { allowPrivateValidation: true, lmVerification: { searchSha256: receipt.lmBackendComparison.searchSha256 } };
+  const result = await validatePublicE2EVerification(receipt, receipt.checkpointSha256, pins, policy);
+  assert.deepEqual([result.strictNumericPass, result.validationOnly, result.productionApproved], [false, true, false]);
+  assert.deepEqual([result.evaluatedClips, result.strictComparisonPassedClips, result.lmBackendPassedClips, result.lmBackendSemanticExact], [60, 42, 59, false]);
+  await assert.rejects(validatePublicE2EVerification(receipt, receipt.checkpointSha256, pins), /private\/development build/);
+  for (const change of [
+    (value: typeof receipt) => { value.productionApproved = true; value.validationOnly = false; },
+    (value: typeof receipt) => { value.decoder.canonicalExactCounts.text = 59; },
+    (value: typeof receipt) => { value.lmBackendComparison.complete = false; },
+    (value: typeof receipt) => { value.lmBackendComparison.semanticExact = true; },
+    (value: typeof receipt) => { value.lmBackendComparison.scope = 'admission-gate'; },
+    (value: typeof receipt) => { value.lmBackendComparison.searchSha256 = '0'.repeat(64); }
+  ]) {
+    const changed = structuredClone(receipt);
+    change(changed);
+    await assert.rejects(validatePublicE2EVerification(changed, receipt.checkpointSha256, pins, policy), /public E2E/);
+  }
+});
+
+test('production approval schema binds the exact inference closure and executing identities; hardware flags alone cannot promote', async () => {
+  // In-memory unit-test authority only: no approval file, inference, corpus scoring or deployment is created.
+  const bundle = await createBundle('approval-schema');
+  const receipt = JSON.parse(new TextDecoder().decode(bundle.contents['e2e/verification.json']));
+  const pins = Object.fromEntries(bundle.manifest.files.map(file => [file.path, file.sha256]));
+  const excluded = ['e2e/verification.json', 'e2e/lm-verification.json', 'e2e/quality-approval.json',
+    'e2e/opmath-derivation.json', 'e2e/linear-derivation.json', 'manifest.json'];
+  const sources = Object.fromEntries(['src/core/local-e2e-lm.ts', 'src/core/local-e2e-decoder.ts', 'src/core/local-e2e-text.ts',
+    'src/core/local-e2e-tag.ts', 'src/core/local-e2e-numerals.ts', 'scripts/e2e-tag-parity.ts'].map(name => [name, 'a'.repeat(64)]));
+  const applicationSourceSha256 = await canonicalInferenceSha256({ schema: 'babel-e2e-inference-sources-v1', files: sources });
+  const runtimeBuildSha256 = 'b'.repeat(64);
+  const previousApp = Reflect.get(globalThis, '__BABEL_APPLICATION_SOURCE_SHA256__');
+  const previousRuntime = Reflect.get(globalThis, '__BABEL_ORT_RUNTIME_BUILD_SHA256__');
+  Object.assign(globalThis, { __BABEL_APPLICATION_SOURCE_SHA256__: applicationSourceSha256, __BABEL_ORT_RUNTIME_BUILD_SHA256__: runtimeBuildSha256 });
+  try {
+    receipt.productionApproved = true; receipt.validationOnly = false;
+    await assert.rejects(validatePublicE2EVerification(receipt, INFERENCE_RELEASE.e2e.checkpointSha256, pins, { allowPrivateValidation: true }), /quality approval/);
+    const closure = { schema: 'babel-e2e-inference-closure-v1',
+      assets: Object.fromEntries(Object.entries(pins).filter(([name]) => !excluded.includes(name))),
+      runtimeBuildSha256, applicationSources: sources };
+    const inferenceClosureSha256 = await canonicalInferenceSha256(closure);
+    Object.assign(receipt, { qualityApprovalSha256: 'c'.repeat(64), inferenceClosureSha256, qualityApproval: {
+      schema: 'babel-e2e-public-quality-approval-v1', method: 'explicit-actual-data-and-native-approval', complete: true,
+      privateApprovalSha256: 'c'.repeat(64), inferenceClosure: closure, inferenceClosureSha256, applicationSourceSha256,
+      evidence: Object.fromEntries(['browserQualitySha256', 'browserIdentitySha256', 'browserResultsSha256', 'corpusSha256',
+        'segmentationReportSha256', 'nativeProofSha256', 'nativeIdentitySha256'].map(name => [name, 'd'.repeat(64)])),
+      coverage: { browserClips: 2760, segmentationTasks: 112, nativePass: true }, baselines: ['frozenModel', 'ensemble'],
+      scoringMode: 'literal-hypothesis', regressionCount: 0, regressionsExplicitlyApproved: false
+    } });
+    const result = await validatePublicE2EVerification(receipt, INFERENCE_RELEASE.e2e.checkpointSha256, pins);
+    assert.deepEqual([result.productionApproved, result.validationOnly, result.strictNumericPass], [true, false, true]);
+    for (const mutate of [
+      (value: typeof receipt) => { value.qualityApproval.coverage.browserClips = 2759; },
+      (value: typeof receipt) => { value.qualityApproval.coverage.segmentationTasks = 111; },
+      (value: typeof receipt) => { value.qualityApproval.coverage.nativePass = false; },
+      (value: typeof receipt) => { value.qualityApproval.regressionCount = 1; },
+      (value: typeof receipt) => { value.qualityApproval.inferenceClosure.assets['e2e/e2e-tag.fp16.onnx'] = '0'.repeat(64); },
+      (value: typeof receipt) => { value.qualityApproval.inferenceClosure.runtimeBuildSha256 = '0'.repeat(64); },
+      (value: typeof receipt) => { value.qualityApproval.inferenceClosure.applicationSources['src/core/local-e2e-lm.ts'] = '0'.repeat(64); },
+      (value: typeof receipt) => { delete value.qualityApproval.evidence.nativeIdentitySha256; }
+    ]) {
+      const changed = structuredClone(receipt); mutate(changed);
+      await assert.rejects(validatePublicE2EVerification(changed, INFERENCE_RELEASE.e2e.checkpointSha256, pins), /quality approval/);
+    }
+  } finally {
+    Object.assign(globalThis, { __BABEL_APPLICATION_SOURCE_SHA256__: previousApp, __BABEL_ORT_RUNTIME_BUILD_SHA256__: previousRuntime });
+  }
 });

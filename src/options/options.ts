@@ -3,9 +3,12 @@ import {
   LOCAL_MODEL_BASE_URL,
   LOCAL_MODEL_SAMPLE_URL,
   IS_DEV_LOCAL_MODEL,
+  permitsPrivateLocalValidation,
+  PRIVATE_LOCAL_VALIDATION_NOTICE,
   isBrowserLocalMode,
   loadSettings,
   normalizeL0CustomBaseUrl,
+  PUBLIC_L0_BASE_URL,
   saveSettings
 } from '../core/settings';
 import {
@@ -22,7 +25,7 @@ import { testLocalModelSample } from '../core/local-model-client';
 import type { LocalModelSampleTestResult } from '../core/local-model-offscreen-protocol';
 import type { ExtensionSettings } from '../core/types';
 import type { VolunteerStatus } from '../core/volunteer-protocol';
-import { INFERENCE_RELEASE } from '../core/inference-release';
+import { INFERENCE_RELEASE, getLocalApplicationSourceSha256 } from '../core/inference-release';
 const MAX_TEST_AUDIO_SECONDS = 15;
 export function assertLocalModelTestEvidence(
   execution: LocalModelSampleTestResult['execution'],
@@ -30,8 +33,19 @@ export function assertLocalModelTestEvidence(
 ): void {
   const releasedPaths = Object.keys(INFERENCE_RELEASE.graphs);
   const source = descriptor.source.e2e, release = INFERENCE_RELEASE.e2e;
+  const applicationSourceSha256 = getLocalApplicationSourceSha256();
   if (!execution || execution.provider !== 'webgpu' || execution.shaderF16 !== true ||
       execution.observedNeuralCpuFallback !== false ||
+      !applicationSourceSha256 || execution.applicationSourceSha256 !== applicationSourceSha256 ||
+      !descriptor.verification || !execution.verification ||
+      !descriptor.verification.productionApproved && !permitsPrivateLocalValidation(descriptor.baseUrl) ||
+      Object.keys(execution.verification).length !== Object.keys(descriptor.verification).length ||
+      Object.entries(descriptor.verification).some(([key, value]) =>
+        (execution.verification as unknown as Record<string, unknown>)[key] !== value) ||
+      !Array.isArray(execution.audioInputs) || execution.audioInputs.length === 0 ||
+      execution.audioInputs.some(input => !input || typeof input.lane !== 'string' || !input.lane ||
+        !['native-wav', 'browser-decoded'].includes(input.decoder) || !Number.isSafeInteger(input.decodedSampleRate) ||
+        input.decodedSampleRate <= 0 || input.exactNativeRate !== (input.decoder === 'native-wav')) ||
       execution.bundleIdentity !== descriptor.identity ||
       typeof execution.runtimeBuildSha256 !== 'string' || !execution.runtimeBuildSha256 ||
       !execution.model || execution.model.architecture !== 'babel-e2e-tag-webgpu-v1' ||
@@ -39,11 +53,15 @@ export function assertLocalModelTestEvidence(
       execution.model.checkpointSha256 !== source.checkpointSha256 || source.checkpointSha256 !== release.checkpointSha256 ||
       execution.model.graphSha256 !== source.graphSha256 || source.graphSha256 !== release.graphSha256 ||
       execution.model.sidecarSha256 !== source.sidecarSha256 || source.sidecarSha256 !== release.sidecarSha256 ||
+      execution.model.frontendSha256 !== (source as Record<string, string>).frontendSha256 ||
+      execution.model.frontendSha256 !== (INFERENCE_RELEASE.resources as Record<string, string>)['e2e/asr-frontend.json'] ||
+      execution.model.segmentationSha256 !== (source as Record<string, string>).segmentationSha256 ||
+      execution.model.segmentationSha256 !== (INFERENCE_RELEASE.resources as Record<string, string>)['e2e/segmentation.json'] ||
       !execution.adapter || execution.adapter.isFallbackAdapter !== false ||
       execution.adapter.shaderF16 !== true ||
       execution.placementAudit?.method !== 'sha256-bound-source-nodes-and-webgpu-dispatch-profile' ||
-      execution.placementAudit.auditScope !== 'first-run-per-session' ||
-      execution.placementAudit.subsequentRuns !== 'not-profiled' ||
+      execution.placementAudit.auditScope !== 'every-run' ||
+      execution.placementAudit.subsequentRuns !== 'profiled' ||
       execution.placementAudit.graphOptimizations !== 'disabled' ||
       execution.placementAudit.hostMetadataAllowed !== true ||
       execution.placementAudit.cpuAttemptsPrevented !== false ||
@@ -56,7 +74,8 @@ export function assertLocalModelTestEvidence(
           !Number.isSafeInteger(graph.requiredGpuNodes) || graph.requiredGpuNodes <= 0 ||
           graph.verifiedGpuNodes !== graph.requiredGpuNodes ||
           !Number.isSafeInteger(graph.gpuPrograms) || graph.gpuPrograms < graph.requiredGpuNodes ||
-          !Number.isSafeInteger(graph.verifiedRuns) || graph.verifiedRuns < 1;
+          !Number.isSafeInteger(graph.verifiedRuns) || graph.verifiedRuns < 1 ||
+          !Number.isSafeInteger(graph.executedRuns) || graph.executedRuns !== graph.verifiedRuns;
       })) {
     throw new Error('The test did not prove complete local e2e-tag model WebGPU execution with the current bundle. No local activation or cloud fallback occurred.');
   }
@@ -100,28 +119,25 @@ const DEFAULT_OPTIONS_DEPENDENCIES: OptionsDependencies = {
 export async function boot(overrides: Partial<OptionsDependencies> = {}): Promise<void> {
   ensureUiStyles();
   const dependencies = { ...DEFAULT_OPTIONS_DEPENDENCIES, ...overrides };
-  const modeSelect = requireElement<HTMLSelectElement>('#mode');
-  const simpleSettings = requireElement<HTMLElement>('[data-role="simple-settings"]');
+  const executionLocationSelect = requireElement<HTMLSelectElement>('#executionLocation');
   const localSettings = requireElement<HTMLElement>('[data-role="local-settings"]');
-  const cloudKeySettings = requireElement<HTMLElement>('[data-role="cloud-key-settings"]');
+  const remoteSettings = requireElement<HTMLElement>('[data-role="remote-settings"]');
   const localModelSetup = requireElement<HTMLElement>('[data-role="local-model-setup"]');
-  const advancedSettings = requireElement<HTMLFieldSetElement>('[data-role="advanced-settings"]');
-  const isAdvanced = (): boolean => modeSelect.value === 'advanced';
-  const showsLocalModels = (): boolean => modeSelect.value !== 'simple';
+  const llmSettings = requireElement<HTMLFieldSetElement>('[data-role="llm-settings"]');
+  const llmRefinementEnabledInput = requireElement<HTMLInputElement>('#llmRefinementEnabled');
+  const showsLocalModels = (): boolean => executionLocationSelect.value === 'local';
   const backendBaseUrlInput = requireElement<HTMLInputElement>('#backendBaseUrl');
-  const projectPresetSelect = requireElement<HTMLSelectElement>('#projectPreset');
   const openRouterApiKeyInput = requireElement<HTMLInputElement>('#openRouterApiKey');
   const modelInput = requireElement<HTMLInputElement>('#model');
   const serviceTierSelect = requireElement<HTMLSelectElement>('#serviceTier');
   const reasoningEffortSelect = requireElement<HTMLSelectElement>('#reasoningEffort');
   const aiBrokerProviderSelect = requireElement<HTMLSelectElement>('#aiBrokerProvider');
-  const l0ReplacementPreviewEnabledInput = requireElement<HTMLInputElement>('#l0ReplacementPreviewEnabled');
-  const l0ReplacementSettings = requireElement<HTMLElement>('[data-role="l0-replacement-settings"]');
   const l0CustomBaseUrlInput = requireElement<HTMLInputElement>('#l0CustomBaseUrl');
-  const l0DontRunLlmInput = requireElement<HTMLInputElement>('#l0DontRunLlm');
+  const remoteInferenceApiKeyInput = requireElement<HTMLInputElement>('#remoteInferenceApiKey');
   const audioInputEnabledInput = requireElement<HTMLInputElement>('#audioInputEnabled');
   const audioEnhancementBackendSelect = requireElement<HTMLSelectElement>('#audioEnhancementBackend');
-  const localModelsEnabledInput = requireElement<HTMLInputElement>('#localModelsEnabled');
+  const audioEnhancementBaseUrlInput = requireElement<HTMLInputElement>('#audioEnhancementBaseUrl');
+  const enhancementRemoteSettings = requireElement<HTMLElement>('[data-role="enhancement-remote-settings"]');
   const volunteerInferenceEnabledInput = requireElement<HTMLInputElement>('#volunteerInferenceEnabled');
   const volunteerLabel = document.querySelector<HTMLElement>('[data-role="volunteer-label"]');
   const volunteerDescription = document.querySelector<HTMLElement>('[data-role="volunteer-description"]');
@@ -149,13 +165,8 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
   let localModelNotice = '';
   let localModelNoticeIsError = false;
   let localModelTestSucceeded = false;
-  const renderL0ReplacementSettings = (): void => {
-    l0ReplacementSettings.hidden = !l0ReplacementPreviewEnabledInput.checked;
-  };
   const renderLocalModelControls = (): void => {
     const hasAudioFile = Boolean(localModelTestAudioInput.files?.[0]);
-    const localModelCanEnable = localModelStatus.state === 'ready' && localModelTestSucceeded;
-    localModelsEnabledInput.disabled = !isAdvanced() || localModelOperationRunning || !localModelCanEnable;
     volunteerInferenceEnabledInput.disabled = IS_DEV_LOCAL_MODEL || localModelOperationRunning;
     localModelTestAudioInput.disabled = localModelOperationRunning || localModelStatus.state !== 'ready';
     localModelDownloadButton.disabled = localModelOperationRunning;
@@ -166,7 +177,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
       localModelOperationRunning || localModelStatus.state !== 'ready' || !hasAudioFile;
     localModelSuppliedTestButton.disabled = localModelOperationRunning || localModelStatus.state !== 'ready';
     saveButton.disabled = localModelOperationRunning;
-    modeSelect.disabled = localModelOperationRunning;
+    executionLocationSelect.disabled = localModelOperationRunning;
     const showProgress = localModelStatus.state === 'downloading' && localModelStatus.totalBytes > 0;
     localModelProgress.hidden = !showProgress;
     localModelProgress.max = Math.max(localModelStatus.totalBytes, 1);
@@ -194,7 +205,16 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
       localModelStatusElement.textContent =
         localModelStatus.error || 'Local model setup failed. Click Download models to retry.';
     } else {
-      localModelStatusElement.textContent = 'Not installed. Download the e2e-tag model once (about 470 MB), then pass its WebGPU audio test. Subsequent drafting is fully local; no LLM or API key is required. Hardware WebGPU is required.';
+      localModelStatusElement.textContent = 'Not installed. Download the shared GigaAM E2E model bundle, then pass its WebGPU audio test. No LLM or API key is required for ASR. Hardware WebGPU is required.';
+    }
+    const verification = localModelStatus.verification;
+    if (verification) {
+      const warning = verification.validationOnly ? `${PRIVATE_LOCAL_VALIDATION_NOTICE} ` : '';
+      const lm = verification.lmBackendTestedClips === undefined ? '' :
+        ` Shipped-LM cross-backend exact: ${verification.lmBackendPassedClips}/${verification.lmBackendTestedClips} (diagnostic, not quality approval).`;
+      localModelStatusElement.textContent = `${warning}${localModelStatusElement.textContent} ` +
+        `Profile ${verification.profile}; strictNumericPass:${verification.strictNumericPass}; productionApproved:${verification.productionApproved}; ` +
+        `strict comparisons ${verification.strictComparisonPassedClips}/${verification.evaluatedClips}.${lm}`;
     }
   };
   const refreshLocalModelStatus = async (): Promise<void> => {
@@ -214,22 +234,20 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     renderLocalModelControls();
   };
   const writeSettingsToControls = (settings: ExtensionSettings): void => {
-    modeSelect.value = settings.mode;
+    executionLocationSelect.value = settings.executionLocation;
     backendBaseUrlInput.value = settings.backendBaseUrl;
-    projectPresetSelect.value = settings.projectPreset;
     openRouterApiKeyInput.value = settings.openRouterApiKey;
     modelInput.value = settings.model;
     serviceTierSelect.value = settings.serviceTier;
     reasoningEffortSelect.value = settings.reasoningEffort;
     aiBrokerProviderSelect.value = settings.aiBrokerProvider;
-    l0ReplacementPreviewEnabledInput.checked = settings.l0ReplacementPreviewEnabled;
     l0CustomBaseUrlInput.value = settings.l0CustomBaseUrl;
-    l0DontRunLlmInput.checked = settings.l0DontRunLlm;
+    remoteInferenceApiKeyInput.value = settings.remoteInferenceApiKey;
+    llmRefinementEnabledInput.checked = settings.llmRefinementEnabled;
     audioInputEnabledInput.checked = settings.audioInputEnabled;
     audioEnhancementBackendSelect.value = settings.audioEnhancementBackend;
-    localModelsEnabledInput.checked = settings.localModelsEnabled;
+    audioEnhancementBaseUrlInput.value = settings.audioEnhancementBaseUrl;
     volunteerInferenceEnabledInput.checked = settings.volunteerInferenceEnabled;
-    renderL0ReplacementSettings();
   };
   let persistedSettings = await loadSettings();
   const refreshVolunteerStatus = async (): Promise<void> => {
@@ -239,7 +257,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
       volunteerStatusElement.setAttribute('role', 'status');
       return;
     }
-    const selectedLocal = modeSelect.value === 'local' || (isAdvanced() && localModelsEnabledInput.checked);
+    const selectedLocal = showsLocalModels();
     const savedLocal = isBrowserLocalMode(persistedSettings);
     if (selectedLocal !== savedLocal ||
         volunteerInferenceEnabledInput.checked !== persistedSettings.volunteerInferenceEnabled) {
@@ -283,21 +301,17 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
   let localModelsInitialized = false;
   let volunteerStatusRunning = false;
   let stopVolunteerStatus = (): void => {};
-  const renderMode = async (): Promise<void> => {
-    const advanced = isAdvanced();
-    const local = modeSelect.value === 'local';
-    simpleSettings.hidden = modeSelect.value !== 'simple';
+  const renderSettings = async (): Promise<void> => {
+    const local = showsLocalModels();
     localSettings.hidden = !local;
-    cloudKeySettings.hidden = local;
-    openRouterApiKeyInput.disabled = local;
-    requireElement<HTMLElement>('[data-role="enhancement-network-settings"]').hidden = local;
-    audioEnhancementBackendSelect.disabled = local;
-    const goldLlmSettings = requireElement<HTMLElement>('[data-role="gold-llm-settings"]');
-    goldLlmSettings.hidden = !advanced;
-    l0DontRunLlmInput.disabled = !advanced;
-    advancedSettings.hidden = !advanced;
-    advancedSettings.disabled = !advanced;
-    localModelSetup.hidden = !showsLocalModels();
+    remoteSettings.hidden = local;
+    l0CustomBaseUrlInput.disabled = local;
+    remoteInferenceApiKeyInput.disabled = local;
+    llmSettings.hidden = !llmRefinementEnabledInput.checked;
+    llmSettings.disabled = !llmRefinementEnabledInput.checked;
+    enhancementRemoteSettings.hidden = audioEnhancementBackendSelect.value !== 'swarm';
+    audioEnhancementBaseUrlInput.disabled = enhancementRemoteSettings.hidden;
+    localModelSetup.hidden = !local;
     if (!showsLocalModels()) {
       stopVolunteerStatus();
       return;
@@ -320,17 +334,16 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     if (typeof volunteerStatusTimer === 'object' && 'unref' in volunteerStatusTimer) volunteerStatusTimer.unref();
   };
   writeSettingsToControls(persistedSettings);
-  await renderMode();
+  await renderSettings();
   window.addEventListener('pagehide', () => stopVolunteerStatus(), { once: true });
-  modeSelect.addEventListener('change', () => { void renderMode(); });
-  l0ReplacementPreviewEnabledInput.addEventListener('change', renderL0ReplacementSettings);
+  executionLocationSelect.addEventListener('change', () => { void renderSettings(); });
+  llmRefinementEnabledInput.addEventListener('change', () => { void renderSettings(); });
+  audioEnhancementBackendSelect.addEventListener('change', () => { void renderSettings(); });
   localModelTestAudioInput.addEventListener('change', renderLocalModelControls);
-  localModelsEnabledInput.addEventListener('change', () => { void refreshVolunteerStatus(); });
   volunteerInferenceEnabledInput.addEventListener('change', () => { void refreshVolunteerStatus(); });
   const installModels = (): void => {
     if (!showsLocalModels() || localModelOperationRunning) return;
     localModelTestSucceeded = false;
-    localModelsEnabledInput.checked = false;
     localModelOperationRunning = true;
     const controller = new AbortController();
     localModelDownloadController = controller;
@@ -344,11 +357,6 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     };
     void requestHostPermission(LOCAL_MODEL_BASE_URL, 'download the model bundle')
       .then(() => {
-        checkStopped();
-        return saveSettings({ ...persistedSettings, localModelsEnabled: false });
-      })
-      .then((saved) => {
-        persistedSettings = saved;
         checkStopped();
         void refreshVolunteerStatus();
         return setupLocalModels(LOCAL_MODEL_BASE_URL, (progress: LocalModelProgress) => {
@@ -397,7 +405,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
   localModelDownloadButton.addEventListener('click', installModels);
   localModelRemoveButton.addEventListener('click', async () => {
     if (!showsLocalModels() || localModelOperationRunning) return;
-    if (!(await confirmDialog({ accent: 'purple', title: 'Remove local models?', message: 'Remove the downloaded local model bundle and disable local browser models?', confirmLabel: 'Remove models' }))) {
+    if (!(await confirmDialog({ accent: 'purple', title: 'Remove local models?', message: 'Remove the downloaded local model bundle? This PC transcription will require download and testing again; no remote fallback will be enabled.', confirmLabel: 'Remove models' }))) {
       return;
     }
     if (localModelOperationRunning) return;
@@ -405,18 +413,12 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     localModelNotice = 'Removing downloaded local models…';
     localModelNoticeIsError = false;
     renderLocalModelControls();
-    void saveSettings({ ...persistedSettings, localModelsEnabled: false })
-      .then((saved) => {
-        persistedSettings = saved;
-        localModelsEnabledInput.checked = false;
-        void refreshVolunteerStatus();
-        return removeLocalModels();
-      })
+    void removeLocalModels()
       .then(() => {
         localModelStatus = { state: 'not-installed', completedBytes: 0, totalBytes: 0 };
         localModelTestSucceeded = false;
         localModelTestAudioInput.value = '';
-        localModelNotice = 'Downloaded models removed and local browser models disabled.';
+        localModelNotice = 'Downloaded models removed. This PC transcription remains selected and requires a verified, tested bundle before use.';
         localModelNoticeIsError = false;
       })
       .catch((error) => {
@@ -501,66 +503,41 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     status.textContent = 'Saving...';
     status.setAttribute('role', 'status');
     status.setAttribute('aria-live', 'polite');
-    const advanced = isAdvanced();
-    const settingsToSave = advanced
-      ? {
-          mode: 'advanced',
-          backendBaseUrl: backendBaseUrlInput.value,
-          projectPreset: 'ru-gold-2sp-v1',
-          openRouterApiKey: openRouterApiKeyInput.value,
-          model: modelInput.value,
-          serviceTier: serviceTierSelect.value,
-          reasoningEffort: reasoningEffortSelect.value,
-          aiBrokerProvider: aiBrokerProviderSelect.value,
-          l0ReplacementPreviewEnabled: l0ReplacementPreviewEnabledInput.checked,
-          l0CustomBaseUrl: normalizeL0CustomBaseUrl(l0CustomBaseUrlInput.value),
-          l0DontRunLlm: l0DontRunLlmInput.checked,
-          audioInputEnabled: audioInputEnabledInput.checked,
-          audioEnhancementBackend: audioEnhancementBackendSelect.value,
-          localModelsEnabled: localModelsEnabledInput.checked,
-          volunteerInferenceEnabled: IS_DEV_LOCAL_MODEL
-            ? persistedSettings.volunteerInferenceEnabled
-            : volunteerInferenceEnabledInput.checked
-        }
-      : {
-          ...persistedSettings,
-          mode: modeSelect.value === 'local' ? 'local' : 'simple',
-          audioEnhancementBackend: modeSelect.value === 'local' ? persistedSettings.audioEnhancementBackend : audioEnhancementBackendSelect.value,
-          ...(modeSelect.value === 'local'
-            ? { volunteerInferenceEnabled: IS_DEV_LOCAL_MODEL
-                ? persistedSettings.volunteerInferenceEnabled
-                : volunteerInferenceEnabledInput.checked }
-            : { openRouterApiKey: openRouterApiKeyInput.value })
-        };
-    const validateLocalModels = async (): Promise<void> => {
-      if (!advanced || !settingsToSave.localModelsEnabled) {
-        return;
+    const settingsToSave = {
+      ...persistedSettings,
+      executionLocation: showsLocalModels() ? 'local' : 'remote',
+      llmRefinementEnabled: llmRefinementEnabledInput.checked,
+      backendBaseUrl: backendBaseUrlInput.value,
+      openRouterApiKey: openRouterApiKeyInput.value,
+      model: modelInput.value,
+      serviceTier: serviceTierSelect.value,
+      reasoningEffort: reasoningEffortSelect.value,
+      aiBrokerProvider: aiBrokerProviderSelect.value,
+      l0CustomBaseUrl: normalizeL0CustomBaseUrl(l0CustomBaseUrlInput.value),
+      remoteInferenceApiKey: remoteInferenceApiKeyInput.value,
+      audioInputEnabled: audioInputEnabledInput.checked,
+      audioEnhancementBackend: audioEnhancementBackendSelect.value,
+      audioEnhancementBaseUrl: normalizeL0CustomBaseUrl(audioEnhancementBaseUrlInput.value) || PUBLIC_L0_BASE_URL,
+      volunteerInferenceEnabled: IS_DEV_LOCAL_MODEL
+        ? persistedSettings.volunteerInferenceEnabled
+        : volunteerInferenceEnabledInput.checked
+    };
+    const requestRemoteAccess = async (): Promise<void> => {
+      if (settingsToSave.executionLocation === 'remote') {
+        if (!settingsToSave.l0CustomBaseUrl) throw new Error('Enter a compatible Remote GPU base URL before selecting Remote GPU.');
+        await requestHostPermission(settingsToSave.l0CustomBaseUrl, 'use the shared GigaAM E2E remote endpoint');
       }
-      const currentStatus = await getLocalModelStatus(LOCAL_MODEL_BASE_URL);
-      localModelStatus = currentStatus;
-      renderLocalModelControls();
-      if (currentStatus.state !== 'ready') {
-        throw new Error('Download and verify the complete model bundle before enabling local browser models.');
-      }
-      if (!localModelTestSucceeded || !currentStatus.tested) {
-        throw new Error('Test the ready local model bundle with a short audio sample before enabling it.');
+      if (settingsToSave.audioEnhancementBackend === 'swarm') {
+        await requestHostPermission(settingsToSave.audioEnhancementBaseUrl, 'use remote ZipEnhancer inference');
       }
     };
-    void validateLocalModels()
-      .then(() =>
-        settingsToSave.mode !== 'local' && settingsToSave.audioEnhancementBackend === 'swarm'
-          ? requestHostPermission(settingsToSave.l0CustomBaseUrl, 'use remote ZipEnhancer inference')
-          : advanced && settingsToSave.l0ReplacementPreviewEnabled && !settingsToSave.localModelsEnabled
-            ? requestHostPermission(settingsToSave.l0CustomBaseUrl, 'use the custom L0 endpoint')
-            : Promise.resolve()
-      )
+    void requestRemoteAccess()
       .then(() => saveSettings(settingsToSave))
       .then((saved) => {
         persistedSettings = saved;
-        if (advanced) writeSettingsToControls(saved);
-        else if (saved.mode === 'simple') openRouterApiKeyInput.value = saved.openRouterApiKey;
+        writeSettingsToControls(saved);
         renderLocalModelControls();
-        void renderMode();
+        void renderSettings();
         status.textContent = 'Saved. ZipEnhancer processing applies to the next enhancement; reload the current task to restart. Reload Babel tabs to pick up other settings.';
         status.setAttribute('role', 'status');
         status.setAttribute('aria-live', 'polite');

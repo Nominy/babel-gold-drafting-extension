@@ -9,7 +9,7 @@ const graph: PlacementGraph = { path: 'fixture-audit.onnx', sha256: 'a'.repeat(6
   inputs: [{ name: 'x', dtype: 'float16', ancestry: 'neural-data' }], outputs: [{ name: 'y', dtype: 'float16', ancestry: 'neural-data' }] }] };
 const evidence = { version: 1 as const, inputsMetadata: [], outputsMetadata: [], kernelId: 1, kernelName: 'projection', kernelType: 'MatMul', programName: 'projection/shader', startTime: 1, endTime: 2 };
 
-test('each session proves only its first run, detaches profiling and skips extra drains thereafter', async () => {
+test('every session run proves actual GPU dispatches, including subsequent shapes, and restores the observer', async () => {
   const previous = ort.env.webgpu.profiling;
   ort.env.webgpu.profiling = { mode: 'off' };
   let drains = 0, profiled = 0, runs = 0;
@@ -23,10 +23,10 @@ test('each session proves only its first run, detaches profiling and skips extra
   try {
     const first = makeSession();
     await first.run({}); await first.run({}); await first.run({});
-    assert.equal(runs, 3); assert.equal(profiled, 1); assert.equal(drains, 1);
+    assert.equal(runs, 3); assert.equal(profiled, 3); assert.equal(drains, 3);
     assert.equal(ort.env.webgpu.profiling.mode, 'off'); assert.equal(ort.env.webgpu.profiling.ondata, undefined);
     await makeSession().run({});
-    assert.equal(profiled, 2); assert.equal(drains, 2);
+    assert.equal(profiled, 4); assert.equal(drains, 4);
   } finally { ort.env.webgpu.profiling = previous; }
 });
 
@@ -45,6 +45,9 @@ test('a failed proof is never cached and rejected outputs are disposed before re
     invalid = false;
     await session.run({});
     assert.equal(runs, 2); assert.equal(ort.env.webgpu.profiling.ondata, undefined);
+    invalid = true;
+    await assert.rejects(session.run({}), /Invalid GPU dispatch evidence/);
+    assert.equal(runs, 3); assert.equal(disposed, 2, 'a later shape cannot reuse the earlier successful proof');
   } finally { ort.env.webgpu.profiling = previous; }
 });
 

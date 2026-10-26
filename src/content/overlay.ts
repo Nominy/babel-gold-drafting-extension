@@ -1,12 +1,11 @@
 import { ensureUiStyles, themeRoot, applyComponent } from '@nominy/babel-extension-frontend';
 import { generateDraftStream } from '../core/backend-client';
 import { generateL0Draft } from '../core/l0-client';
-import { generateMaiL0Draft, MaiBridgeError } from '../core/mai-client';
 import { replaceTranscriptWithL0Rows, requireL0ReplacementConsumer } from '../core/l0-replacement-bridge';
 import { joinL0CreatedRows } from '../core/l0-created-row-matcher';
 import { assessAudioCaptureForDrafting, type AudioCaptureIssue } from '../core/audio-capture-guard';
 import { captureAudioTracksForDrafting, isAudioSelectionReady, waitForAudioSelection } from '../core/audio-cues';
-import { isBrowserLocalMode, loadSettings } from '../core/settings';
+import { isBrowserLocalMode, loadSettings, PRIVATE_LOCAL_VALIDATION_NOTICE } from '../core/settings';
 import { applyDraftRows, buildCanonicalTaskIdentity, buildDiffPreviewItems, captureTranscriptJob, readTranscriptTaskIdentity, restoreCapturedRows } from '../core/transcript';
 import { generateCurrentLocalL0Draft, getCurrentL0TimingGeneration, waitForCurrentL0Timing } from './l0-timing-service';
 import {
@@ -25,6 +24,7 @@ import type {
   DraftSummary,
   ExtensionSettings,
   GenerateDraftResponse,
+  LocalModelVerification,
   TranscriptJob
 } from '../core/types';
 
@@ -33,19 +33,17 @@ const BUTTON_ID = 'babel-gold-drafting-magic-button';
 const OVERLAY_ID = 'babel-gold-drafting-overlay';
 const TOOLBAR_BUTTON_SELECTOR = 'button[aria-label="Play all tracks"], button[aria-label="Pause all tracks"]';
 export function shouldRunGoldLlmAfterL0(settings: ExtensionSettings): boolean {
-  return settings.mode === 'advanced' && !settings.l0DontRunLlm;
+  return settings.llmRefinementEnabled;
 }
 
 export type L0DraftGenerators = {
   remote: typeof generateL0Draft;
   local: typeof generateCurrentLocalL0Draft;
-  mai: typeof generateMaiL0Draft;
 };
 
 const DEFAULT_L0_DRAFT_GENERATORS: L0DraftGenerators = {
   remote: generateL0Draft,
-  local: generateCurrentLocalL0Draft,
-  mai: generateMaiL0Draft
+  local: generateCurrentLocalL0Draft
 };
 
 export function generateConfiguredL0Draft(
@@ -53,7 +51,6 @@ export function generateConfiguredL0Draft(
   job: TranscriptJob,
   generators: L0DraftGenerators = DEFAULT_L0_DRAFT_GENERATORS
 ) {
-  if (settings.mode === 'simple') return generators.mai(settings, job);
   return isBrowserLocalMode(settings)
     ? generators.local(settings, job)
     : generators.remote(settings, job);
@@ -141,6 +138,8 @@ export class DraftingOverlayController {
   private applyButton: HTMLButtonElement | null = null;
   private restoreButton: HTMLButtonElement | null = null;
   private closeButton: HTMLButtonElement | null = null;
+  private refinementRetryButton: HTMLButtonElement | null = null;
+  private refinementPending = false;
   private timingPanel: HTMLDivElement | null = null;
   private timingAvailability: L0TimingAvailability | null = null;
   private timingAvailabilityDispose: (() => void) | null = null;
@@ -291,10 +290,8 @@ export class DraftingOverlayController {
     const retry = createElement('button', 'bgd-timing-retry bui-button', 'Regenerate timestamp data');
     retry.type = 'button';
     retry.addEventListener('click', () => {
-      void loadSettings().then(async (settings) => {
-        if (settings.mode === 'simple') {
-          await waitForCurrentL0Timing(captureTranscriptJob(), settings);
-        } else if (requestL0TimingRegeneration()) {
+      void Promise.resolve().then(() => {
+        if (requestL0TimingRegeneration()) {
           this.timingAvailability = getL0TimingAvailability();
           this.renderTimingPanel();
         }
@@ -362,19 +359,24 @@ export class DraftingOverlayController {
       running: progressLabel || 'Generating timestamp data…',
       retrying: 'Retrying timestamp generation…'
     };
+    const statusLabel = [
+      (availability?.validationOnly ?? progress?.validationOnly) ? PRIVATE_LOCAL_VALIDATION_NOTICE : '',
+      (availability?.strictNumericPass ?? progress?.strictNumericPass) === false ? 'strictNumericPass:false (semantic FP16 profile).' : '',
+      copyByStatus[status]
+    ].filter(Boolean).join(' ');
     this.timingPanel.dataset.status = status;
     this.timingPanel.dataset.taskId = availability?.taskId ?? '';
     const copy = this.timingPanel.querySelector<HTMLElement>('.bgd-timing-copy');
     const loading = ['preparing', 'queued', 'running', 'retrying'].includes(status);
-    if (copy) { copy.textContent = copyByStatus[status]; copy.hidden = false; }
-    this.timingPanel.setAttribute('aria-label', copyByStatus[status]);
+    if (copy) { copy.textContent = statusLabel; copy.hidden = false; }
+    this.timingPanel.setAttribute('aria-label', statusLabel);
     const activity = this.timingPanel.querySelector<HTMLElement>('.bgd-timing-activity');
     if (activity) {
       activity.hidden = !loading;
       const determinate = progress !== undefined && progress.total > 0;
       activity.dataset.indeterminate = String(!determinate);
       activity.setAttribute('role', 'progressbar');
-      activity.setAttribute('aria-label', copyByStatus[status]);
+      activity.setAttribute('aria-label', statusLabel);
       activity.removeAttribute('aria-hidden');
       const fill = activity.querySelector<HTMLElement>('.bui-progress-fill');
       if (determinate) {
@@ -475,7 +477,11 @@ export class DraftingOverlayController {
     applyButton.type = 'button';
     applyButton.dataset.variant = 'primary';
     applyButton.addEventListener('click', () => void this.applyDraft());
-    footer.append(restoreButton, applyButton);
+    const refinementRetryButton = createElement('button', 'bgd-button bui-button', 'Retry LLM Refinement');
+    refinementRetryButton.type = 'button';
+    refinementRetryButton.hidden = true;
+    refinementRetryButton.addEventListener('click', () => void this.retryRefinement());
+    footer.append(restoreButton, refinementRetryButton, applyButton);
 
     dialog.append(header, main, footer);
     shell.append(dialog);
@@ -490,6 +496,7 @@ export class DraftingOverlayController {
     this.previewEl = previewEl;
     this.applyButton = applyButton;
     this.restoreButton = restoreButton;
+    this.refinementRetryButton = refinementRetryButton;
     this.closeButton = closeButton;
   }
 
@@ -501,6 +508,7 @@ export class DraftingOverlayController {
 
   private cancelDraft(): void {
     this.draftAbort?.abort(new DOMException('Draft cancelled', 'AbortError'));
+    this.refinementPending = false;
     this.state = { capturedJob: null, draftResponse: null };
     this.streamedRows = [];
     this.streamedSummary = null;
@@ -538,6 +546,10 @@ export class DraftingOverlayController {
     }
     if (this.closeButton) {
       this.closeButton.disabled = this.mutationBusy;
+    }
+    if (this.refinementRetryButton) {
+      this.refinementRetryButton.hidden = !this.refinementPending;
+      this.refinementRetryButton.disabled = nextBusy;
     }
     this.audioGuardEl
       ?.querySelectorAll<HTMLButtonElement>('button[data-bgd-audio-action]')
@@ -795,6 +807,7 @@ export class DraftingOverlayController {
     this.dialogTask = { pathname: window.location.pathname, reviewActionId: readPublishedPageTaskId() };
     this.openDialog();
     this.activeDraftLabel = 'Draft';
+    this.refinementPending = false;
     this.clearAudioGuard();
     this.state = {
       capturedJob: null,
@@ -815,55 +828,23 @@ export class DraftingOverlayController {
       if (capturedJob.readOnly) throw new Error('This transcript is read-only or the native editor is not ready.');
       const settings = await loadSettings();
       controller.signal.throwIfAborted();
-      if (!capturedJob.rows.length && settings.mode === 'advanced' && !settings.l0ReplacementPreviewEnabled) {
-        throw new Error('No transcript rows detected on this page.');
-      }
       this.state.capturedJob = capturedJob;
       if (capturedJob.taskScoped) this.dialogTask = { pathname: window.location.pathname, reviewActionId: capturedJob.jobId };
       this.streamedTotalRows = capturedJob.rows.length;
       this.render();
 
-      if (settings.mode !== 'advanced' || settings.l0ReplacementPreviewEnabled) {
-        if (settings.mode === 'simple' && !settings.openRouterApiKey.trim()) {
-          throw new Error('Cloud (Simple) mode requires an OpenRouter API key. Add your key in the Babel Gold Drafting extension options, then try again.');
-        }
-        this.activeDraftLabel = settings.mode === 'local'
-          ? 'Local / offline e2e-tag model (WebGPU)'
-          : settings.mode === 'simple'
-            ? 'Cloud / MAI native transcription'
-            : settings.l0DontRunLlm ? 'L0 replacement / no LLM' : 'L0 replacement -> Gold / OpenRouter';
-        capturedJob = await this.runL0Replacement(capturedJob, settings);
-        this.state.capturedJob = capturedJob;
-        if (!shouldRunGoldLlmAfterL0(settings)) {
-          this.setButtonState('done', settings.mode === 'local' ? 'Local Draft Ready' : settings.mode === 'simple' ? 'Cloud Draft Ready' : 'L0 Replacement Ready');
-          window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 1600);
-          return;
-        }
-        this.state.draftResponse = null;
-        this.streamedRows = [];
-        this.streamedSummary = null;
-        this.streamedCompletedRows = 0;
-        this.streamedTotalRows = capturedJob.rows.length;
-        this.render();
-      }
-
-      if (!settings.openRouterApiKey) {
-        throw new Error(
-          'OpenRouter API key is required. Add your key in the Babel Gold Drafting extension options. Setup guide: https://youtu.be/F-p45lvkzyU?si=2glvFn-iJnKEs8MI'
-        );
-      }
-      if (settings.audioInputEnabled) capturedJob = await this.prepareSelectedAudio(capturedJob);
-      const audioTracks = settings.audioInputEnabled ? await this.captureAudioTracksWithStatus() : [];
-      const audioIssue = settings.audioInputEnabled ? assessAudioCaptureForDrafting(capturedJob, audioTracks) : null;
-      this.requireCurrentTask(capturedJob);
-      if (audioIssue) {
-        this.showAudioGuard(capturedJob, settings, audioTracks, audioIssue);
-        this.setButtonState('error', 'Audio Capture Needs Review');
-        window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 2200);
+      this.activeDraftLabel = isBrowserLocalMode(settings)
+        ? 'GigaAM E2E / This PC (WebGPU)'
+        : 'GigaAM E2E / Remote GPU';
+      capturedJob = await this.runL0Replacement(capturedJob, settings);
+      this.state.capturedJob = capturedJob;
+      if (!shouldRunGoldLlmAfterL0(settings)) {
+        this.setButtonState('done', 'Model Draft Ready');
+        window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 1600);
         return;
       }
-
-      await this.generateDraftFromCapture(capturedJob, settings, audioTracks);
+      this.refinementPending = true;
+      await this.runRefinement(capturedJob, settings);
     } catch (error) {
       if (controller.signal.aborted) return;
       const message = error instanceof Error ? error.message : String(error);
@@ -912,10 +893,12 @@ export class DraftingOverlayController {
   private async requireCurrentDraft(capturedJob: TranscriptJob, settings: ExtensionSettings, timingGeneration?: number): Promise<void> {
     this.requireCurrentTask(capturedJob);
     const saved = await loadSettings();
-    if (saved.mode !== settings.mode ||
-      (saved.mode === 'advanced' && saved.localModelsEnabled !== settings.localModelsEnabled) ||
+    if (saved.executionLocation !== settings.executionLocation ||
+      saved.l0CustomBaseUrl !== settings.l0CustomBaseUrl ||
+      (!isBrowserLocalMode(settings) && saved.remoteInferenceApiKey !== settings.remoteInferenceApiKey) ||
+      saved.llmRefinementEnabled !== settings.llmRefinementEnabled ||
       (timingGeneration !== undefined && getCurrentL0TimingGeneration() !== timingGeneration)) {
-      throw new Error('The drafting mode changed. Discard this draft and generate again in the current mode.');
+      throw new Error('The drafting settings changed. Generate again with the current settings.');
     }
     this.requireCurrentTask(capturedJob);
   }
@@ -927,36 +910,19 @@ export class DraftingOverlayController {
     this.setStatus('Checking Babel Helper availability...');
     const helperConfirmed = await requireL0ReplacementConsumer(this.draftAbort?.signal);
     this.requireCurrentTask(capturedJob);
-    if (settings.mode !== 'advanced' && !helperConfirmed) {
-      throw new Error('Babel Helper is required for native editor integration. Install or enable Babel Helper and reload this task before transcribing.');
-    }
     if (!helperConfirmed) {
-      this.setStatus('Babel Helper did not confirm readiness; continuing with a direct replacement request...');
+      throw new Error('Babel Helper is required for native editor integration. Install or enable Babel Helper and reload this task before transcribing.');
     }
     capturedJob = await this.prepareSelectedAudio(capturedJob);
     await this.requireCurrentDraft(capturedJob, settings);
-    this.setStatus(settings.mode === 'local'
-      ? 'Preparing the local e2e-tag model on WebGPU; the verified, tested bundle is required. No cloud inference or LLM fallback...'
-      : settings.mode === 'simple'
-        ? 'Transcribing with MAI native punctuation and word timing (cached results are reused)...'
-        : 'Preparing L0 transcription for the selected audio source...');
+    this.setStatus(isBrowserLocalMode(settings)
+      ? 'Preparing the shared GigaAM E2E model on WebGPU using Original audio...'
+      : 'Preparing the same shared GigaAM E2E model on the compatible Remote GPU endpoint using Original audio...');
     await waitForCurrentL0Timing(capturedJob, settings, this.draftAbort?.signal);
     const timingGeneration = getCurrentL0TimingGeneration();
     await this.requireCurrentDraft(capturedJob, settings, timingGeneration);
-    this.setStatus(settings.mode === 'simple'
-      ? 'Loading the cached native MAI draft; no Gold rewriting...'
-      : isBrowserLocalMode(settings)
-        ? 'Rendering the local e2e-tag output (punctuation, case, numerals, event and angle tags) from cached original-audio lane results...'
-        : 'Punctuating cached segments with the self-hosted L0 endpoint...');
-    let response;
-    try {
-      response = await generateConfiguredL0Draft(settings, capturedJob);
-    } catch (error) {
-      if (settings.mode !== 'simple' || !(error instanceof MaiBridgeError) || error.code !== 'timing-unavailable') throw error;
-      await waitForCurrentL0Timing(capturedJob, settings, this.draftAbort?.signal);
-      await this.requireCurrentDraft(capturedJob, settings, timingGeneration);
-      response = await generateConfiguredL0Draft(settings, capturedJob);
-    }
+    this.setStatus('Rendering the shared E2E output: punctuation, case, numerals, event and angle tags...');
+    const response = await generateConfiguredL0Draft(settings, capturedJob);
     await this.requireCurrentDraft(capturedJob, settings, timingGeneration);
 
     this.setStatus(`Replacing current transcript with ${response.rows.length} L0 segment(s) through Babel Helper...`);
@@ -973,6 +939,11 @@ export class DraftingOverlayController {
     const populatedJob = captureTranscriptJob();
     const matchedRows = joinL0CreatedRows(response.rows, created, populatedJob.rows);
     this.state.capturedJob = populatedJob;
+    const verification = (response.models.execution as { verification?: LocalModelVerification } | undefined)?.verification;
+    const validationLabel = [
+      verification?.validationOnly ? PRIVATE_LOCAL_VALIDATION_NOTICE : '',
+      verification?.strictNumericPass === false ? 'strictNumericPass:false (semantic FP16 profile).' : ''
+    ].filter(Boolean).join(' ');
     this.state.draftResponse = {
       draftRows: matchedRows.map(({ engineRow, capturedRow }) => ({
         rowId: capturedRow.rowId,
@@ -988,22 +959,51 @@ export class DraftingOverlayController {
         anomalyCounts: {}
       },
       generationMeta: {
-        model: isBrowserLocalMode(settings) ? 'GigaAM-v3 e2e-tag / WebGPU' : settings.mode === 'simple' ? 'microsoft/mai-transcribe-2' : Object.keys(response.models).join(' + ') || 'L0 two-model engine',
+        model: `GigaAM E2E / ${isBrowserLocalMode(settings) ? 'WebGPU' : 'Remote GPU'}` +
+          (validationLabel ? ` — ${validationLabel}` : ''),
         rulePackVersion: 'l0-replacement',
         generatedAt: new Date().toISOString()
       }
     };
-    this.setStatus(
-      settings.mode === 'local'
-        ? `Local e2e-tag draft complete: ${created.length} segment(s), computed in this browser. No LLM or cloud drafting was run.`
-        : settings.mode === 'simple'
-          ? `Cloud transcription complete: ${created.length} native MAI segment(s). No Gold rewriting was run.`
-          : settings.l0DontRunLlm
-            ? `L0 replacement complete: ${created.length} segment(s). LLM drafting was skipped.`
-            : `L0 replacement complete: ${created.length} segment(s). Recaptured transcript for Gold LLM drafting.`
-    );
+    this.setStatus((validationLabel ? `${validationLabel} ` : '') +
+      `Model draft complete: ${created.length} segment(s), computed ${isBrowserLocalMode(settings) ? 'on This PC' : 'on Remote GPU'}.` +
+      (settings.llmRefinementEnabled ? ' Optional LLM refinement is next.' : ' LLM refinement is off.'));
     this.render();
     return populatedJob;
+  }
+
+  private async runRefinement(capturedJob: TranscriptJob, settings: ExtensionSettings): Promise<void> {
+    try {
+      if (!settings.llmRefinementEnabled) throw new Error('LLM refinement is off in extension options.');
+      if (!settings.openRouterApiKey.trim()) throw new Error('LLM refinement requires an OpenRouter API key in extension options.');
+      if (settings.audioInputEnabled) capturedJob = await this.prepareSelectedAudio(capturedJob);
+      const tracks = settings.audioInputEnabled ? await this.captureAudioTracksWithStatus() : [];
+      this.requireCurrentTask(capturedJob);
+      const issue = settings.audioInputEnabled ? assessAudioCaptureForDrafting(capturedJob, tracks) : null;
+      if (issue) {
+        this.showAudioGuard(capturedJob, settings, tracks, issue);
+        return;
+      }
+      await this.generateDraftFromCapture(capturedJob, settings, tracks);
+    } catch (error) {
+      if (this.draftAbort?.signal.aborted) return;
+      this.setStatus(`Model draft retained. LLM refinement failed: ${error instanceof Error ? error.message : String(error)} You can apply the model draft or retry refinement.`, true);
+      this.setButtonState('error', 'Model Draft Retained');
+    }
+  }
+
+  private async retryRefinement(): Promise<void> {
+    if (this.busy || !this.refinementPending || !this.state.capturedJob) return;
+    try {
+      this.setBusy(true);
+      const settings = await loadSettings();
+      await this.runRefinement(this.state.capturedJob, settings);
+    } catch (error) {
+      this.setStatus(`Model draft retained. ${error instanceof Error ? error.message : String(error)}`, true);
+    } finally {
+      this.setBusy(false);
+      this.render();
+    }
   }
 
 
@@ -1074,6 +1074,7 @@ export class DraftingOverlayController {
     await this.requireCurrentDraft(capturedJob, settings);
 
     this.state.draftResponse = draftResponse;
+    this.refinementPending = false;
     this.setStatus(
       `Draft ready. ${draftResponse.summary.rewrittenRows} rewritten, ${draftResponse.summary.failedRows} failed fallback rows.`
     );
@@ -1107,8 +1108,8 @@ export class DraftingOverlayController {
     } catch (error) {
       if (signal?.aborted) return;
       const message = error instanceof Error ? error.message : String(error);
-      this.setStatus(message, true);
-      this.setButtonState('error', 'Draft Failed');
+      this.setStatus(`Model draft retained. LLM refinement failed: ${message} You can apply the model draft or retry refinement.`, true);
+      this.setButtonState('error', 'Model Draft Retained');
       window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 2200);
     } finally {
       if (!signal?.aborted) {
@@ -1137,8 +1138,8 @@ export class DraftingOverlayController {
     } catch (error) {
       if (signal?.aborted) return;
       const message = error instanceof Error ? error.message : String(error);
-      this.setStatus(message, true);
-      this.setButtonState('error', 'Draft Failed');
+      this.setStatus(`Model draft retained. LLM refinement failed: ${message} You can apply the model draft or retry refinement.`, true);
+      this.setButtonState('error', 'Model Draft Retained');
       window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 2200);
     } finally {
       if (!signal?.aborted) {

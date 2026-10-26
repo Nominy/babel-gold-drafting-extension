@@ -5,6 +5,7 @@ import { buildExtension, defineExtensionBuild } from '@nominy/babel-extension-bu
 import { openBuildCache, pruneDirectory, uncachedBuildInputs } from './scripts/build-cache.mjs';
 import { ortJsepBuildOptions } from './scripts/ort-jsep-options.mjs';
 import { prepareZipWebGpuArtifact, zipWebGpuAssets } from './scripts/zip-webgpu-artifact.mjs';
+import { inferenceSourceIdentityPlugin } from './scripts/inference-source-identity.mjs';
 
 const watch = process.argv.includes('--watch');
 // Development builds (`--dev`, watch) emit source maps and reuse digests/copies of unchanged
@@ -62,9 +63,11 @@ const config = defineExtensionBuild({
     target: 'chrome114',
     conditions: ['onnxruntime-web-use-extern-wasm'],
     alias: ortJsepBuildOptions.alias,
-    plugins: [...ortJsepBuildOptions.plugins],
+    plugins: [...ortJsepBuildOptions.plugins, inferenceSourceIdentityPlugin(rootDir)],
     external: ortJsepBuildOptions.external,
-    define: { ...ortJsepBuildOptions.define, __BABEL_DEV_LOCAL_MODEL_URL__: JSON.stringify(devModelUrl) },
+    inject: [path.join(rootDir, 'scripts/inference-source-identity.mjs')],
+    define: { ...ortJsepBuildOptions.define, __BABEL_DEV_LOCAL_MODEL_URL__: JSON.stringify(devModelUrl),
+      __BABEL_PRIVATE_VALIDATION_BUILD__: JSON.stringify(dev) },
     format: 'iife',
     logLevel: 'info'
   },

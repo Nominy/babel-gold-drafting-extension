@@ -158,7 +158,7 @@ async function infer(resource: ZipResources, magnitude: Float32Array, phase: Flo
 export interface AudioEnhancementRunOptions {
   signal?: AbortSignal;
   taskId?: string;
-  /** False for Local mode and leased work: no off-device inference, even with a saved remote preference. */
+  /** Off-device inference requires explicit enhancement opt-in; leased work always forbids it. */
   allowRemote?: boolean;
   /** Leased work disables the owner's durable pair cache explicitly. */
   cache?: boolean;

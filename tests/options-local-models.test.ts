@@ -5,9 +5,15 @@ import { setImmediate as waitForImmediate } from 'node:timers/promises';
 import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
 
-import { assertLocalModelTestEvidence, boot, type OptionsDependencies } from '../src/options/options';
-import { getCachedBundleDescriptor, type CachedBundleDescriptor } from '../src/core/local-model-bundle';
-import { loadSettings } from '../src/core/settings';
+import type { OptionsDependencies } from '../src/options/options';
+import type { CachedBundleDescriptor } from '../src/core/local-model-bundle';
+import { createSyntheticPrivateBundle } from './fixtures/local-model-bundle';
+// Intentionally exercise module initialization with private-build defines before settings is evaluated.
+Object.assign(globalThis, { __BABEL_PRIVATE_VALIDATION_BUILD__: true, __BABEL_APPLICATION_SOURCE_SHA256__: '6'.repeat(64) });
+const TEST_BUNDLE = createSyntheticPrivateBundle('options-admission');
+const { assertLocalModelTestEvidence, boot } = await import('../src/options/options');
+const { getCachedBundleDescriptor, getLocalModelStatus } = await import('../src/core/local-model-bundle');
+const { loadSettings, permitsPrivateLocalValidation, PUBLIC_L0_BASE_URL } = await import('../src/core/settings');
 import {
   LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
   LOCAL_MODEL_OFFSCREEN_VERSION,
@@ -34,8 +40,8 @@ type ReadyPointerFixture = {
   webgpuTestedAt?: number;
 };
 function readyPointer(cacheName: string, tested = false): ReadyPointerFixture {
-  return { version: 5, releaseId: INFERENCE_RELEASE.id, cacheName, baseUrl: FIXED_BASE_URL, totalBytes: REQUIRED_PATHS.length,
-    files: REQUIRED_PATHS.map((path) => ({ path, bytes: 1, sha256: RELEASE_FILES[path] })),
+  return { version: 6, releaseId: INFERENCE_RELEASE.id, cacheName, baseUrl: FIXED_BASE_URL, totalBytes: TEST_BUNDLE.manifest.totalBytes,
+    files: TEST_BUNDLE.manifest.files.map(file => ({ ...file })),
     source: SOURCE, ...(tested ? { webgpuTestedAt: 1 } : {}) };
 }
 type ExecutionDiagnostic = NonNullable<LocalModelSampleTestResult['execution']>;
@@ -43,20 +49,25 @@ type ExecutionDiagnostic = NonNullable<LocalModelSampleTestResult['execution']>;
 function e2eExecution(bundleIdentity: string, graphs: Record<string, string> = INFERENCE_RELEASE.graphs, verifiedRuns = 1): ExecutionDiagnostic {
   return {
     provider: 'webgpu', shaderF16: true, observedNeuralCpuFallback: false,
+    verification: { ...TEST_BUNDLE.verification },
+    audioInputs: [{ lane: 'test', decoder: 'native-wav', decodedSampleRate: 16000, exactNativeRate: true }],
     model: { architecture: 'babel-e2e-tag-webgpu-v1', releaseId: INFERENCE_RELEASE.id,
-      checkpointSha256: SOURCE.e2e.checkpointSha256, graphSha256: SOURCE.e2e.graphSha256, sidecarSha256: SOURCE.e2e.sidecarSha256 },
+      checkpointSha256: SOURCE.e2e.checkpointSha256, graphSha256: SOURCE.e2e.graphSha256, sidecarSha256: SOURCE.e2e.sidecarSha256,
+      frontendSha256: (SOURCE.e2e as Record<string, string>).frontendSha256,
+      segmentationSha256: (SOURCE.e2e as Record<string, string>).segmentationSha256 },
     bundleIdentity,
     runtimeBuildSha256: '5'.repeat(64), // Declared unit-test backend, not production GPU evidence.
+    applicationSourceSha256: '6'.repeat(64),
     stageTimingsMs: {},
     adapter: { isFallbackAdapter: false, shaderF16: true, vendor: 'unit-fixture', architecture: 'unit-fixture',
       device: 'unit-fixture', description: 'Admission fixture, not WebGPU proof',
       maxBufferSize: 1_000_000_000, maxStorageBufferBindingSize: 1_000_000_000 },
     placementAudit: {
       method: 'sha256-bound-source-nodes-and-webgpu-dispatch-profile',
-      auditScope: 'first-run-per-session', subsequentRuns: 'not-profiled',
+      auditScope: 'every-run', subsequentRuns: 'profiled',
       graphOptimizations: 'disabled', hostMetadataAllowed: true, cpuAttemptsPrevented: false,
       graphs: Object.entries(graphs).map(([path, sha256]) => ({
-        path, sha256, verifiedRuns, requiredGpuNodes: 1, verifiedGpuNodes: 1, gpuPrograms: 1,
+        path, sha256, verifiedRuns, executedRuns: verifiedRuns, requiredGpuNodes: 1, verifiedGpuNodes: 1, gpuPrograms: 1,
         allowedHostMetadataNodes: 1, storageAliasNodes: 1, constantNodes: 1
       }))
     }
@@ -80,9 +91,9 @@ function installReadyCache(pointer: ReadyPointerFixture, onMatch: (url: string) 
         const url = String(input);
         onMatch(url);
         if (url.endsWith('/__bundle-pointer.json')) return proof?.clone();
-        return url.endsWith('/manifest.json')
-          ? new Response(JSON.stringify(manifest))
-          : new Response(new Uint8Array([0]));
+        if (url.endsWith('/manifest.json')) return new Response(JSON.stringify(manifest));
+        const content = TEST_BUNDLE.contents[url.slice(pointer.baseUrl.length + 1)];
+        return content ? new Response(content) : undefined;
       },
       put: async (_input: string, response: Response) => { proof = response.clone(); }
     })
@@ -116,9 +127,9 @@ function createDom(): JSDOM {
   return dom;
 }
 
-function defaultSettings(localModelsEnabled = false): Record<string, unknown> {
+function defaultSettings(): Record<string, unknown> {
   return {
-    mode: 'advanced',
+    executionLocation: 'local',
     backendBaseUrl: 'https://reviewgen.ovh',
     projectPreset: 'ru-gold-2sp-v1',
     openRouterApiKey: '',
@@ -126,13 +137,12 @@ function defaultSettings(localModelsEnabled = false): Record<string, unknown> {
     serviceTier: 'flex',
     reasoningEffort: 'low',
     aiBrokerProvider: 'auto',
-    l0ReplacementPreviewEnabled: true,
-    l0CustomBaseUrl:
-      'https://reviewgen.ovh/a3f73d6cf25fa138be653daaf2d7cd0702c0b2d69c40fb9eaee4e07d4b067dd5',
-    l0DontRunLlm: false,
+    l0CustomBaseUrl: '',
+    remoteInferenceApiKey: '',
+    llmRefinementEnabled: false,
     audioInputEnabled: true,
     audioEnhancementBackend: 'auto',
-    localModelsEnabled,
+    audioEnhancementBaseUrl: PUBLIC_L0_BASE_URL,
     volunteerInferenceEnabled: false,
   };
 }
@@ -263,7 +273,7 @@ test('HTTP download locks operations, drains Stop, resumes and preserves visible
   assert.equal(download.disabled, false);
   assert.equal(save.disabled, false);
   assert.equal(audio.disabled, true, 'A failed install must not enable audio testing');
-  assert.equal(storage.getStoredSettings()?.localModelsEnabled, false);
+  assert.equal(storage.getStoredSettings()?.executionLocation, undefined, 'Setup never writes unrelated settings');
 });
 
 test('model supplier permission refusal is visible and never starts HTTP setup', async (t) => {
@@ -287,12 +297,12 @@ test('model supplier permission refusal is visible and never starts HTTP setup',
   assert.equal(dom.window.document.querySelector<HTMLInputElement>('#localModelTestAudio')!.disabled, true);
 });
 
-test('supplied public-domain sample unlocks enable only after successful inference against the fixed ready bundle', async (t) => {
+test('supplied public-domain sample marks readiness only after complete current-bundle inference evidence', async (t) => {
   const dom = createDom();
   t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); });
   const cacheName = 'babel-gold-local-models:bundle:installed';
   const storageData: Record<string, unknown> = {
-    [SETTINGS_KEY]: { ...defaultSettings(false), volunteerInferenceEnabled: true },
+    [SETTINGS_KEY]: { ...defaultSettings(), volunteerInferenceEnabled: true },
     [POINTER_KEY]: readyPointer(cacheName)
   };
   const storage = installChromeStorage(storageData);
@@ -327,61 +337,58 @@ test('supplied public-domain sample unlocks enable only after successful inferen
     volunteerStatus: async () => ({ state: volunteerState })
   });
 
-  const enabled = dom.window.document.querySelector<HTMLInputElement>('#localModelsEnabled');
   const volunteerEnabled = dom.window.document.querySelector<HTMLInputElement>('#volunteerInferenceEnabled');
   const suppliedTest = dom.window.document.querySelector<HTMLButtonElement>('[data-role="local-model-supplied-test"]');
   const status = dom.window.document.querySelector<HTMLElement>('[data-role="local-model-status"]');
   const save = dom.window.document.querySelector<HTMLButtonElement>('[data-role="save"]');
   const volunteerStatus = dom.window.document.querySelector<HTMLElement>('[data-role="volunteer-status"]');
-  assert.ok(enabled);
   assert.ok(volunteerEnabled);
   assert.equal(volunteerEnabled.checked, true);
+  assert.equal(volunteerEnabled.disabled, true, 'private validation builds never run shared-coordinator jobs');
   assert.ok(suppliedTest);
   assert.ok(status);
   assert.ok(save);
   assert.ok(volunteerStatus);
-  assert.equal(enabled.disabled, true);
   assert.equal(suppliedTest.disabled, false);
   assert.equal(dom.window.document.querySelector<HTMLInputElement>('#localModelTestAudio')!.disabled, false,
     'A verified ready bundle unlocks own-audio selection, but not activation before e2e WebGPU evidence');
+  assert.match(status.textContent ?? '', /PRIVATE VALIDATION ONLY.*productionApproved:false/);
 
   suppliedTest.click();
   await waitForLocalOperation(dom);
   assert.equal(inferenceCalls, 1);
-  assert.equal(enabled.disabled, true);
+  assert.equal((await getLocalModelStatus(FIXED_BASE_URL)).tested, false);
   assert.match(status.textContent ?? '', /Local model test failed: inference rejected the sample/);
 
   inferenceSucceeds = true;
   suppliedTest.click();
   await waitForLocalOperation(dom);
   assert.equal(inferenceCalls, 2);
-  assert.equal(enabled.disabled, true, 'A diagnostic naming a different checkpoint cannot enable the model');
-  assert.equal('webgpuTestedAt' in Object(storageData[POINTER_KEY]), false);
+  assert.equal((await getLocalModelStatus(FIXED_BASE_URL)).tested, false);
   modelMatches = true;
   suppliedTest.click();
   await waitForLocalOperation(dom);
   assert.equal(inferenceCalls, 3);
-  assert.equal(enabled.disabled, true, 'The released graph must include a verified first-session run');
-  assert.equal('webgpuTestedAt' in Object(storageData[POINTER_KEY]), false);
+  assert.equal((await getLocalModelStatus(FIXED_BASE_URL)).tested, false);
   profileRuns = 1;
   suppliedTest.click();
   await waitForLocalOperation(dom);
   assert.equal(inferenceCalls, 4);
-  assert.equal(enabled.disabled, false);
-  enabled.checked = true;
-  enabled.dispatchEvent(new dom.window.Event('change'));
+  assert.equal((await getLocalModelStatus(FIXED_BASE_URL)).tested, true);
+  assert.match(status.textContent ?? '', /PRIVATE VALIDATION ONLY.*productionApproved:false/);
+  assert.equal((await getCachedBundleDescriptor(FIXED_BASE_URL))!.verification.productionApproved, false,
+    'actual hardware readiness cannot upgrade quality approval');
   save.click();
   await waitForImmediate();
   const storedSettings = storage.getStoredSettings();
-  assert.equal(storedSettings?.localModelsEnabled, true);
+  assert.equal(storedSettings?.executionLocation, 'local');
   assert.equal('localModelBaseUrl' in (storedSettings ?? {}), false);
   volunteerEnabled.checked = false;
   volunteerEnabled.dispatchEvent(new dom.window.Event('change'));
   save.click();
   await waitForImmediate();
-  assert.equal(storage.getStoredSettings()?.localModelsEnabled, true);
-  assert.equal(storage.getStoredSettings()?.volunteerInferenceEnabled, false);
-  assert.equal(enabled.checked, true);
+  assert.equal(storage.getStoredSettings()?.executionLocation, 'local');
+  assert.equal(storage.getStoredSettings()?.volunteerInferenceEnabled, true, 'private build preserves the stored public-build preference');
   volunteerEnabled.checked = true;
   volunteerEnabled.dispatchEvent(new dom.window.Event('change'));
   save.click();
@@ -393,13 +400,11 @@ test('supplied public-domain sample unlocks enable only after successful inferen
   volunteerState = 'error';
   save.click();
   await waitForImmediate();
-  enabled.checked = false;
-  enabled.dispatchEvent(new dom.window.Event('change'));
-  assert.match(volunteerStatus.textContent ?? '', /Save Settings to stop new volunteer work/);
+  assert.match(volunteerStatus.textContent ?? '', /shared coordinator not enabled/);
   save.click();
   await waitForImmediate();
-  assert.equal(storage.getStoredSettings()?.localModelsEnabled, false);
-  assert.match(volunteerStatus.textContent ?? '', /Not volunteering/);
+  assert.equal(storage.getStoredSettings()?.executionLocation, 'local');
+  assert.match(volunteerStatus.textContent ?? '', /shared coordinator not enabled/);
 });
 
 test('supplied sample fetch failures are actionable and never run inference', async (t) => {
@@ -421,16 +426,14 @@ test('supplied sample fetch failures are actionable and never run inference', as
     }
   });
 
-  const enabled = dom.window.document.querySelector<HTMLInputElement>('#localModelsEnabled');
   const suppliedTest = dom.window.document.querySelector<HTMLButtonElement>('[data-role="local-model-supplied-test"]');
   const status = dom.window.document.querySelector<HTMLElement>('[data-role="local-model-status"]');
-  assert.ok(enabled);
   assert.ok(suppliedTest);
   assert.ok(status);
   suppliedTest.click();
   await waitForLocalOperation(dom);
   assert.equal(inferenceCalls, 0);
-  assert.equal(enabled.disabled, true);
+  assert.equal((await getLocalModelStatus(FIXED_BASE_URL)).tested, false);
   assert.match(status.textContent ?? '', /Babel model supplier returned HTTP 404/);
   assert.equal(status.getAttribute('role'), 'alert');
 });
@@ -444,7 +447,6 @@ test('settings controls use canonical enum normalization and retain unsaved edit
       serviceTier: 'priority',
       reasoningEffort: 'high',
       aiBrokerProvider: 'remote-openrouter',
-      l0ReplacementPreviewEnabled: false,
       audioEnhancementBackend: 'invalid'
     }
   };
@@ -505,124 +507,79 @@ test('settings controls use canonical enum normalization and retain unsaved edit
   assert.equal(storage.getStoredSettings()?.serviceTier, 'default');
 });
 
-test('explicit Simple options save only the key without local setup or optional permissions', async (t) => {
+test('remote execution avoids local setup and requires an explicit compatible endpoint', async (t) => {
   const dom = createDom();
   t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); });
-  const previousFetch = globalThis.fetch;
-  const previousCaches = globalThis.caches;
+  const previousFetch = globalThis.fetch, previousCaches = globalThis.caches;
   t.after(() => Object.assign(globalThis, { fetch: previousFetch, caches: previousCaches }));
-  const storage = installChromeStorage({ [SETTINGS_KEY]: { ...defaultSettings(), mode: 'simple' } });
+  const storage = installChromeStorage({ [SETTINGS_KEY]: { ...defaultSettings(), executionLocation: 'remote' } });
   let localSideEffects = 0;
   Object.assign(globalThis, {
-    fetch: () => { localSideEffects += 1; throw new Error('No Simple setup fetch'); },
-    caches: new Proxy({}, { get() { localSideEffects += 1; throw new Error('No Simple cache access'); } })
+    fetch: () => { localSideEffects += 1; throw new Error('No remote options setup fetch'); },
+    caches: new Proxy({}, { get() { localSideEffects += 1; throw new Error('No remote options cache access'); } })
   });
-  await boot({
-    ...unusedDependencies(),
-    volunteerStatus: async () => { localSideEffects += 1; throw new Error('No Simple volunteer worker'); }
-  });
+  await boot(unusedDependencies());
   const document = dom.window.document;
-  const mode = document.querySelector<HTMLSelectElement>('#mode')!;
-  const advanced = document.querySelector<HTMLFieldSetElement>('[data-role="advanced-settings"]')!;
-  const simple = document.querySelector<HTMLElement>('[data-role="simple-settings"]')!;
-  const key = document.querySelector<HTMLInputElement>('#openRouterApiKey')!;
-  assert.equal(mode.value, 'simple');
-  assert.equal(simple.hidden, false);
-  assert.equal(advanced.hidden, true);
-  assert.equal(advanced.disabled, true);
-  key.value = ' simple-key ';
+  assert.equal(document.querySelector<HTMLElement>('[data-role="local-model-setup"]')!.hidden, true);
+  assert.equal(document.querySelector<HTMLElement>('[data-role="remote-settings"]')!.hidden, false);
   document.querySelector<HTMLButtonElement>('[data-role="local-model-download"]')!.click();
   document.querySelector<HTMLButtonElement>('[data-role="local-model-supplied-test"]')!.click();
   document.querySelector<HTMLButtonElement>('[data-role="save"]')!.click();
   await waitForImmediate();
-  assert.equal(storage.getStoredSettings()?.mode, 'simple');
-  assert.equal(storage.getStoredSettings()?.openRouterApiKey, 'simple-key');
-  assert.equal(storage.getStoredSettings()?.localModelsEnabled, false);
-  assert.deepEqual(storage.getPermissionRequests(), []);
+  assert.match(document.querySelector('[data-role="status"]')!.textContent ?? '', /Enter a compatible Remote GPU/);
+  assert.equal(storage.getStoredSettings(), undefined);
   assert.equal(localSideEffects, 0);
+  assert.deepEqual(storage.getPermissionRequests(), []);
+  document.querySelector<HTMLInputElement>('#l0CustomBaseUrl')!.value = 'https://gpu.example/base';
+  document.querySelector<HTMLInputElement>('#remoteInferenceApiKey')!.value = ' remote-secret ';
+  document.querySelector<HTMLButtonElement>('[data-role="save"]')!.click();
+  await waitForImmediate();
+  assert.equal(storage.getStoredSettings()?.executionLocation, 'remote');
+  assert.equal(storage.getStoredSettings()?.remoteInferenceApiKey, 'remote-secret');
+  assert.equal(storage.getStoredSettings()?.llmRefinementEnabled, false);
+  assert.deepEqual(storage.getPermissionRequests(), [['https://gpu.example/*']]);
 });
 
-test('Simple saves preserve configured Advanced preferences and switching restores controls and permission behavior', async (t) => {
+test('stored keys never enable refinement and independent opt-in preserves preferences across locations', async (t) => {
   const dom = createDom();
   t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); });
-  const previousFetch = globalThis.fetch;
-  const previousCaches = globalThis.caches;
-  t.after(() => Object.assign(globalThis, { fetch: previousFetch, caches: previousCaches }));
-  const configured = {
-    ...defaultSettings(true),
-    mode: 'simple',
-    backendBaseUrl: 'https://backend.example',
-    l0CustomBaseUrl: 'http://localhost:9010',
-    l0DontRunLlm: true,
-    volunteerInferenceEnabled: true,
-    model: 'configured/model',
-    serviceTier: 'priority',
-    reasoningEffort: 'xhigh',
-    aiBrokerProvider: 'local-gemini-nano'
-  };
-  const cacheName = 'babel-gold-local-models:bundle:installed';
-  const storage = installChromeStorage({
-    [SETTINGS_KEY]: configured,
-    [POINTER_KEY]: readyPointer(cacheName, true)
-  });
-  let cacheAccesses = 0;
-  let workerRequests = 0;
-  installReadyCache(readyPointer(cacheName, true), () => { cacheAccesses += 1; });
-  Object.assign(globalThis, {
-    fetch: () => { throw new Error('No setup network request expected'); }
-  });
-  await boot({
-    ...unusedDependencies(),
-    volunteerStatus: async () => { workerRequests += 1; return { state: 'connected' }; }
-  });
+  const configured = { ...defaultSettings(), openRouterApiKey: 'saved-key',
+    remoteInferenceApiKey: 'remote-secret', model: 'configured/model', serviceTier: 'priority',
+    reasoningEffort: 'xhigh', l0CustomBaseUrl: 'https://gpu.example/base' };
+  const storage = installChromeStorage({ [SETTINGS_KEY]: configured });
+  await boot(unusedDependencies());
   const document = dom.window.document;
-  const selectMode = document.querySelector<HTMLSelectElement>('#mode')!;
+  const refinement = document.querySelector<HTMLInputElement>('#llmRefinementEnabled')!;
+  const fields = document.querySelector<HTMLFieldSetElement>('[data-role="llm-settings"]')!;
+  const location = document.querySelector<HTMLSelectElement>('#executionLocation')!;
   const save = document.querySelector<HTMLButtonElement>('[data-role="save"]')!;
-  const key = document.querySelector<HTMLInputElement>('#openRouterApiKey')!;
-  const localEnabled = document.querySelector<HTMLInputElement>('#localModelsEnabled')!;
-  const model = document.querySelector<HTMLInputElement>('#model')!;
-  key.value = 'new-key';
+  assert.equal(refinement.checked, false);
+  assert.equal(fields.hidden, true);
+  assert.equal(fields.disabled, true);
+  assert.equal(document.querySelector('#localModelsEnabled'), null);
+  assert.equal(document.querySelector('#l0DontRunLlm'), null);
+  assert.equal(document.querySelector('#mode'), null);
+  refinement.checked = true;
+  refinement.dispatchEvent(new dom.window.Event('change'));
+  assert.equal(fields.hidden, false);
+  assert.equal(fields.disabled, false);
+  for (const executionLocation of ['local', 'remote', 'local']) {
+    location.value = executionLocation;
+    location.dispatchEvent(new dom.window.Event('change'));
+    await waitForImmediate();
+    save.click();
+    await waitForImmediate();
+    assert.deepEqual(storage.getStoredSettings(), { ...configured, executionLocation, llmRefinementEnabled: true });
+  }
+  refinement.checked = false;
+  refinement.dispatchEvent(new dom.window.Event('change'));
   save.click();
   await waitForImmediate();
-  assert.deepEqual(storage.getStoredSettings(), { ...configured, openRouterApiKey: 'new-key' });
-  assert.equal(cacheAccesses, 0);
-  assert.equal(workerRequests, 0);
-  assert.deepEqual(storage.getPermissionRequests(), []);
-
-  selectMode.value = 'advanced';
-  selectMode.dispatchEvent(new dom.window.Event('change'));
-  await waitForImmediate();
-  assert.equal(document.querySelector<HTMLFieldSetElement>('[data-role="advanced-settings"]')!.disabled, false);
-  assert.equal(model.value, 'configured/model');
-  assert.equal(localEnabled.checked, true);
-  assert.equal(localEnabled.disabled, false);
-  assert.ok(cacheAccesses > 0);
-
-  model.value = 'edited/model';
-  selectMode.value = 'simple';
-  selectMode.dispatchEvent(new dom.window.Event('change'));
-  const previousCacheAccesses = cacheAccesses;
-  const previousWorkerRequests = workerRequests;
-  save.click();
-  await waitForImmediate();
-  assert.equal(storage.getStoredSettings()?.model, 'configured/model');
-  assert.equal(model.value, 'edited/model');
-  assert.equal(cacheAccesses, previousCacheAccesses);
-  assert.equal(workerRequests, previousWorkerRequests);
-
-  selectMode.value = 'advanced';
-  selectMode.dispatchEvent(new dom.window.Event('change'));
-  await waitForImmediate();
-  localEnabled.checked = false;
-  save.click();
-  await waitForImmediate();
-  assert.equal(storage.getStoredSettings()?.mode, 'advanced');
-  assert.equal(storage.getStoredSettings()?.model, 'edited/model');
-  assert.equal(storage.getStoredSettings()?.localModelsEnabled, false);
-  assert.deepEqual(storage.getPermissionRequests(), [['http://localhost:9010/*']]);
+  assert.deepEqual(storage.getStoredSettings(), configured);
+  assert.equal(fields.disabled, true);
 });
 
-test('new Local mode exposes setup without requesting cloud permissions or activating untested weights', async (t) => {
+test('new local defaults expose setup without network requests or untested readiness', async (t) => {
   const dom = createDom();
   t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); });
   const storage = installChromeStorage({});
@@ -630,32 +587,17 @@ test('new Local mode exposes setup without requesting cloud permissions or activ
   Object.assign(globalThis, { fetch: async () => { networkCalls += 1; throw new Error('No automatic network'); } });
   await boot(unusedDependencies());
   const document = dom.window.document;
-  assert.equal(document.querySelector<HTMLSelectElement>('#mode')!.value, 'local');
+  assert.equal(document.querySelector<HTMLSelectElement>('#executionLocation')!.value, 'local');
   assert.equal(document.querySelector<HTMLElement>('[data-role="local-model-setup"]')!.hidden, false);
-  assert.equal(document.querySelector<HTMLElement>('[data-role="cloud-key-settings"]')!.hidden, true);
-  assert.equal(document.querySelector<HTMLInputElement>('#openRouterApiKey')!.disabled, true);
+  assert.equal(document.querySelector<HTMLFieldSetElement>('[data-role="llm-settings"]')!.disabled, true);
+  assert.equal(document.querySelector<HTMLInputElement>('#llmRefinementEnabled')!.checked, false);
   assert.equal(document.querySelector<HTMLInputElement>('#volunteerInferenceEnabled')!.checked, false);
-  assert.equal(document.querySelector<HTMLInputElement>('#localModelsEnabled')!.disabled, true);
-  assert.match(document.querySelector<HTMLElement>('[data-role="local-model-status"]')!.textContent ?? '',
-    /Download the e2e-tag model once \(about 470 MB\)/);
-  assert.match(document.querySelector<HTMLElement>('[data-role="local-model-setup"]')!.textContent ?? '',
-    /about 470 MB: one 425 MB GigaAM-v3 e2e-tag WebGPU graph/);
   document.querySelector<HTMLButtonElement>('[data-role="save"]')!.click();
   await waitForImmediate();
-  assert.equal(storage.getStoredSettings()?.mode, 'local');
-  assert.equal(storage.getStoredSettings()?.volunteerInferenceEnabled, false);
-  assert.equal(storage.getStoredSettings()?.localModelsEnabled, false);
+  assert.equal(storage.getStoredSettings()?.executionLocation, 'local');
+  assert.equal(storage.getStoredSettings()?.llmRefinementEnabled, false);
   assert.equal(networkCalls, 0);
   assert.deepEqual(storage.getPermissionRequests(), []);
-  assert.equal(document.querySelector<HTMLElement>('[data-role="gold-llm-settings"]')!.hidden, true);
-  assert.equal(document.querySelector<HTMLInputElement>('#l0DontRunLlm')!.disabled, true);
-  // Hidden remote controls cannot modify saved Cloud/Advanced preferences.
-  document.querySelector<HTMLInputElement>('#openRouterApiKey')!.value = 'ignored-local-key';
-  document.querySelector<HTMLInputElement>('#l0DontRunLlm')!.checked = true;
-  document.querySelector<HTMLButtonElement>('[data-role="save"]')!.click();
-  await waitForImmediate();
-  assert.equal(storage.getStoredSettings()?.openRouterApiKey, '');
-  assert.equal(storage.getStoredSettings()?.l0DontRunLlm, false);
 });
 
 test('successful text without complete current-bundle WebGPU evidence cannot activate local models', async (t) => {
@@ -671,28 +613,34 @@ test('successful text without complete current-bundle WebGPU evidence cannot act
   });
   dom.window.document.querySelector<HTMLButtonElement>('[data-role="local-model-supplied-test"]')!.click();
   await waitForLocalOperation(dom);
-  assert.equal(dom.window.document.querySelector<HTMLInputElement>('#localModelsEnabled')!.disabled, true);
+  assert.equal(dom.window.document.querySelector('#localModelsEnabled'), null);
   assert.equal(dom.window.document.querySelector<HTMLElement>('[data-role="local-model-status"]')!.getAttribute('role'), 'alert');
-  assert.equal('webgpuTestedAt' in Object(data[POINTER_KEY]), false);
+  assert.equal((await getLocalModelStatus(FIXED_BASE_URL)).tested, false);
 });
 
 test('sample proof requires the e2e-tag diagnostic bound to the installed release and graph', () => {
   const descriptor = (pins: Record<string, string> = RELEASE_FILES, source = SOURCE): CachedBundleDescriptor => ({
     identity: 'fixture-identity', releaseId: INFERENCE_RELEASE.id,
-    baseUrl: FIXED_BASE_URL, tested: false, source,
-    files: Object.entries(pins).map(([path, sha256]) => ({ path, sha256, bytes: 1 })),
-    totalBytes: Object.keys(pins).length
+    baseUrl: FIXED_BASE_URL, tested: false, source, verification: { ...TEST_BUNDLE.verification },
+    files: Object.entries(pins).map(([path, sha256]) => ({ path, sha256, bytes: TEST_BUNDLE.contents[path]?.byteLength ?? 1 })),
+    totalBytes: Object.keys(pins).reduce((sum, path) => sum + (TEST_BUNDLE.contents[path]?.byteLength ?? 1), 0)
   });
   const proof = e2eExecution('fixture-identity');
-  assert.equal(GRAPH_PATHS.length, 1);
+  assert.equal(GRAPH_PATHS.length, 3);
   assert.doesNotThrow(() => assertLocalModelTestEvidence(proof, descriptor()));
   const faults: Array<[string, ExecutionDiagnostic, CachedBundleDescriptor?]> = [
     ['missing diagnostic', undefined as unknown as ExecutionDiagnostic],
     ['other architecture', { ...proof, model: { ...proof.model, architecture: 'babel-other-v1' } } as unknown as ExecutionDiagnostic],
     ['other release', { ...proof, model: { ...proof.model, releaseId: 'previous-release' } }],
     ['other checkpoint', { ...proof, model: { ...proof.model, checkpointSha256: '0'.repeat(64) } }],
+    ['other compiled application', { ...proof, applicationSourceSha256: '0'.repeat(64) }],
     ['other graph identity', { ...proof, model: { ...proof.model, graphSha256: '0'.repeat(64) } }],
     ['other sidecar', { ...proof, model: { ...proof.model, sidecarSha256: '0'.repeat(64) } }],
+    ['other frontend', { ...proof, model: { ...proof.model, frontendSha256: '0'.repeat(64) } }],
+    ['other segmentation', { ...proof, model: { ...proof.model, segmentationSha256: '0'.repeat(64) } }],
+    ['hardware cannot upgrade deployment approval', { ...proof, verification: { ...proof.verification, productionApproved: true } } as unknown as ExecutionDiagnostic],
+    ['unverified later run', { ...proof, placementAudit: { ...proof.placementAudit,
+      graphs: proof.placementAudit.graphs.map(graph => ({ ...graph, executedRuns: graph.verifiedRuns + 1 })) } }],
     ['stale bundle', { ...proof, bundleIdentity: 'previous-identity' }],
     ['CPU fallback', { ...proof, observedNeuralCpuFallback: true } as unknown as ExecutionDiagnostic],
     ['fallback adapter', { ...proof, adapter: { ...proof.adapter, isFallbackAdapter: true } } as unknown as ExecutionDiagnostic],
@@ -743,18 +691,18 @@ test('default Options sample dependency sends audio to offscreen and does not tr
   dom.window.document.querySelector<HTMLButtonElement>('[data-role="local-model-supplied-test"]')!.click();
   await waitForLocalOperation(dom);
   assert.deepEqual(requests.map(message => message.operation), ['upload', 'sampleTest', 'release']);
-  assert.equal(dom.window.document.querySelector<HTMLInputElement>('#localModelsEnabled')!.disabled, true);
+  assert.equal(dom.window.document.querySelector('#localModelsEnabled'), null);
   assert.match(dom.window.document.querySelector<HTMLElement>('[data-role="local-model-status"]')!.textContent ?? '', /did not prove complete local e2e-tag model/);
-  assert.equal('webgpuTestedAt' in Object(data[POINTER_KEY]), false);
+  assert.equal((await getLocalModelStatus(FIXED_BASE_URL)).tested, false);
 });
 
-for (const mode of ['simple', 'advanced']) {
-  test(`ZipEnhancer remote processing saves and reloads independently in ${mode} mode`, async (t) => {
+for (const executionLocation of ['local', 'remote']) {
+  test(`ZipEnhancer remote processing saves and reloads independently in ${executionLocation}`, async (t) => {
     const dom = createDom();
     t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); });
     const configured = {
-      ...defaultSettings(), mode, model: 'configured/model', reasoningEffort: 'xhigh',
-      l0CustomBaseUrl: 'https://coordinator.example/base', l0ReplacementPreviewEnabled: false
+      ...defaultSettings(), executionLocation, model: 'configured/model', reasoningEffort: 'xhigh',
+      l0CustomBaseUrl: 'https://asr.example/base', audioEnhancementBaseUrl: 'https://coordinator.example/base'
     };
     const storage = installChromeStorage({ [SETTINGS_KEY]: configured });
     await boot(unusedDependencies());
@@ -764,17 +712,19 @@ for (const mode of ['simple', 'advanced']) {
     assert.equal(backend.value, 'auto');
     assert.equal(backend.matches(':disabled'), false);
     assert.equal(backend.closest('[hidden], fieldset'), null);
-    if (mode !== 'advanced') {
-      document.querySelector<HTMLInputElement>('#l0CustomBaseUrl')!.value = 'https://unsaved.example';
-      document.querySelector<HTMLInputElement>('#model')!.value = 'unsaved/model';
-    }
     backend.value = 'swarm';
+    backend.dispatchEvent(new dom.window.Event('change'));
+    assert.equal(document.querySelector<HTMLElement>('[data-role="enhancement-remote-settings"]')!.hidden, false);
+    assert.equal(document.querySelector<HTMLInputElement>('#audioEnhancementBaseUrl')!.value, 'https://coordinator.example/base');
     save.click();
     await waitForImmediate();
     const remote = { ...configured, audioEnhancementBackend: 'swarm' };
     assert.deepEqual(storage.getStoredSettings(), remote);
     assert.deepEqual(await loadSettings(), remote);
-    assert.deepEqual(storage.getPermissionRequests(), [['https://coordinator.example/*']]);
+    assert.deepEqual(storage.getPermissionRequests(), [
+      ...(executionLocation === 'remote' ? [['https://asr.example/*']] : []),
+      ['https://coordinator.example/*']
+    ]);
     assert.match(document.querySelector('[data-role="status"]')!.textContent ?? '', /next enhancement.*reload the current task/);
 
     dom.window.dispatchEvent(new dom.window.Event('pagehide'));
@@ -783,20 +733,22 @@ for (const mode of ['simple', 'advanced']) {
     await boot(unusedDependencies());
     const reloadedBackend = reopened.window.document.querySelector<HTMLSelectElement>('#audioEnhancementBackend')!;
     assert.equal(reloadedBackend.value, 'swarm');
-    assert.equal(reopened.window.document.querySelector<HTMLSelectElement>('#mode')!.value, mode);
+    assert.equal(reopened.window.document.querySelector<HTMLSelectElement>('#executionLocation')!.value, executionLocation);
     reloadedBackend.value = 'auto';
+    reloadedBackend.dispatchEvent(new reopened.window.Event('change'));
+    assert.equal(reopened.window.document.querySelector<HTMLElement>('[data-role="enhancement-remote-settings"]')!.hidden, true);
     reopened.window.document.querySelector<HTMLButtonElement>('[data-role="save"]')!.click();
     await waitForImmediate();
     assert.deepEqual(await loadSettings(), configured);
-    assert.equal(storage.getPermissionRequests().length, 1);
+    assert.equal(storage.getPermissionRequests().length, executionLocation === 'remote' ? 3 : 1);
   });
 
-  test(`ZipEnhancer permission refusal preserves saved settings and the remote edit in ${mode} mode`, async (t) => {
+  test(`ZipEnhancer permission refusal preserves saved settings and the remote edit in ${executionLocation}`, async (t) => {
     const dom = createDom();
     t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); });
     const configured = {
-      ...defaultSettings(), mode, l0CustomBaseUrl: 'https://private-coordinator.example/base',
-      l0ReplacementPreviewEnabled: false
+      ...defaultSettings(), executionLocation, l0CustomBaseUrl: 'https://asr.example/base',
+      audioEnhancementBaseUrl: 'https://private-coordinator.example/base'
     };
     const storage = installChromeStorage({ [SETTINGS_KEY]: configured }, false);
     await boot(unusedDependencies());
@@ -809,12 +761,14 @@ for (const mode of ['simple', 'advanced']) {
     assert.deepEqual(await loadSettings(), configured);
     assert.equal(backend.value, 'swarm');
     assert.equal(document.querySelector('[data-role="status"]')!.getAttribute('role'), 'alert');
-    assert.match(document.querySelector('[data-role="status"]')!.textContent ?? '', /Host access is required.*remote ZipEnhancer/);
-    assert.deepEqual(storage.getPermissionRequests(), [['https://private-coordinator.example/*']]);
+    assert.match(document.querySelector('[data-role="status"]')!.textContent ?? '', /Host access is required/);
+    assert.deepEqual(storage.getPermissionRequests(), [
+      [executionLocation === 'remote' ? 'https://asr.example/*' : 'https://private-coordinator.example/*']
+    ]);
   });
 }
 
-test('Local hides remote enhancement without deleting saved Cloud and Advanced preferences', async (t) => {
+test('remote enhancement remains available independently of This PC ASR', async (t) => {
   const dom = createDom();
   t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); });
   const previousCaches = globalThis.caches;
@@ -822,24 +776,45 @@ test('Local hides remote enhancement without deleting saved Cloud and Advanced p
   const pointer = readyPointer('babel-gold-local-models:bundle:remote-options', true);
   installReadyCache(pointer);
   const configured = {
-    ...defaultSettings(true), mode: 'advanced', volunteerInferenceEnabled: true,
-    l0CustomBaseUrl: 'https://coordinator.example/base', audioEnhancementBackend: 'swarm'
+    ...defaultSettings(), executionLocation: 'remote', volunteerInferenceEnabled: true,
+    l0CustomBaseUrl: 'https://asr.example/base', audioEnhancementBackend: 'auto',
+    audioEnhancementBaseUrl: 'https://coordinator.example/base'
   };
   const storage = installChromeStorage({ [SETTINGS_KEY]: configured, [POINTER_KEY]: pointer });
   await boot({ ...unusedDependencies(), volunteerStatus: async () => ({ state: 'connected' }) });
   const document = dom.window.document;
-  const modeSelect = document.querySelector<HTMLSelectElement>('#mode')!;
+  const locationSelect = document.querySelector<HTMLSelectElement>('#executionLocation')!;
   const backend = document.querySelector<HTMLSelectElement>('#audioEnhancementBackend')!;
-  for (const mode of ['local', 'simple', 'advanced']) {
-    modeSelect.value = mode;
-    modeSelect.dispatchEvent(new dom.window.Event('change'));
+  for (const executionLocation of ['local', 'remote', 'local']) {
+    locationSelect.value = executionLocation;
+    locationSelect.dispatchEvent(new dom.window.Event('change'));
     await waitForImmediate();
-    assert.equal(backend.value, 'swarm');
-    assert.equal(backend.matches(':disabled'), mode === 'local');
-    assert.equal(document.querySelector<HTMLElement>('[data-role="enhancement-network-settings"]')!.hidden, mode === 'local');
+    assert.equal(backend.matches(':disabled'), false);
+    assert.equal(document.querySelector<HTMLElement>('[data-role="enhancement-network-settings"]')!.hidden, false);
+    backend.value = 'swarm';
+    backend.dispatchEvent(new dom.window.Event('change'));
+    assert.equal(document.querySelector<HTMLElement>('[data-role="enhancement-remote-settings"]')!.hidden, false);
     document.querySelector<HTMLButtonElement>('[data-role="save"]')!.click();
     await waitForImmediate();
-    assert.deepEqual(await loadSettings(), { ...configured, mode });
+    assert.deepEqual(await loadSettings(), { ...configured, executionLocation, audioEnhancementBackend: 'swarm' });
   }
-  assert.deepEqual(storage.getPermissionRequests(), Array.from({ length: 2 }, () => ['https://coordinator.example/*']));
+  assert.deepEqual(storage.getPermissionRequests(), [
+    ['https://coordinator.example/*'], ['https://asr.example/*'],
+    ['https://coordinator.example/*'], ['https://coordinator.example/*']
+  ]);
+});
+
+test('private build authority is restricted to the exact pinned loopback supplier', () => {
+  assert.equal(permitsPrivateLocalValidation(FIXED_BASE_URL), true);
+  assert.equal(permitsPrivateLocalValidation('https://models.example.test/local-model'), false);
+  for (const mutate of [
+    (url: URL) => { url.port = url.port === '8799' ? '8798' : '8799'; },
+    (url: URL) => { url.search = '?private=true'; },
+    (url: URL) => { url.username = 'owner'; },
+    (url: URL) => { url.hash = '#approved'; },
+    (url: URL) => { url.pathname = '/other-model'; }
+  ]) {
+    const url = new URL(FIXED_BASE_URL); mutate(url);
+    assert.equal(permitsPrivateLocalValidation(url.toString()), false, url.toString());
+  }
 });

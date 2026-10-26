@@ -30,7 +30,7 @@ async function coordinatorBaseUrl(override?: string): Promise<string> {
   }
   const settings: unknown = await chrome.runtime.sendMessage({ type: 'babel-l0-volunteer', target: 'background', action: 'settings' });
   if (!swarmRecord(settings)) throw new Error('Saved swarm coordinator settings are unavailable.');
-  return normalizeL0CustomBaseUrl(settings.l0CustomBaseUrl);
+  return normalizeL0CustomBaseUrl(settings.audioEnhancementBaseUrl);
 }
 
 async function waitForPoll(signal: AbortSignal): Promise<void> {

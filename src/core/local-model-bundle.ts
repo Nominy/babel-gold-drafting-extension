@@ -1,4 +1,8 @@
 import { INFERENCE_RELEASE } from './inference-release';
+import { parseAsrFrontend } from './local-asr-frontend';
+import { parseSegmentationModel, validatePublicE2EVerification, validatePublicE2ELmVerification } from './local-e2e-shared';
+import { permitsPrivateLocalValidation } from './settings';
+import type { LocalModelVerification } from './types';
 import {
   MODEL_CACHE_CHUNK_BYTES, copyModelResponseChunks, isCachedModelFileComplete,
   openCachedModelFile, storeModelFileChunks, verifyModelResponse,
@@ -6,14 +10,14 @@ import {
 } from './local-model-file-cache';
 export const LOCAL_MODEL_CACHE_NAME = 'babel-gold-local-models';
 const pinnedFiles = (): Readonly<Record<string, string>> => ({ ...INFERENCE_RELEASE.graphs, ...INFERENCE_RELEASE.resources });
-const GRAPH_PATH = Object.keys(INFERENCE_RELEASE.graphs)[0];
+const GRAPH_PATH = 'e2e/e2e-tag.fp16.onnx';
 const SIDECAR_PATH = 'e2e/e2e-tag.json';
 const SIDECAR_SCHEMA = 'babel-e2e-tag-webgpu-v1';
 const MANIFEST_SCHEMA = INFERENCE_RELEASE.bundleSchema;
 const MANIFEST_TARGET_BYTES = INFERENCE_RELEASE.bundleTargetBytes;
 const POINTER_STORAGE_KEY = 'babel_gold_local_model_bundle_pointer';
 const STATUS_STORAGE_KEY = 'babel_gold_local_model_bundle_status';
-const POINTER_VERSION = 5;
+const POINTER_VERSION = 6;
 const DOWNLOAD_STALE_AFTER_MS = 30 * 60 * 1000;
 const DOWNLOAD_CHUNK_BYTES = MODEL_CACHE_CHUNK_BYTES;
 
@@ -34,6 +38,7 @@ export type LocalModelStatus = {
   error?: string;
   tested?: boolean;
   source?: ModelSource;
+  verification?: LocalModelVerification;
 };
 
 type ModelSource = { e2e: typeof INFERENCE_RELEASE.e2e };
@@ -55,6 +60,7 @@ export type CachedBundleDescriptor = ModelManifest & {
   identity: string;
   baseUrl: string;
   tested: boolean;
+  verification: LocalModelVerification;
 };
 
 type ActiveBundlePointer = {
@@ -139,7 +145,9 @@ function validateSource(value: unknown): ModelSource {
   const source = requireRecord(value, 'Local model source');
   const e2e = requireRecord(source.e2e, 'Local e2e-tag model source'), pinned = pinnedFiles();
   if (Object.keys(source).length !== 1 || bundleMetadataJson(e2e) !== bundleMetadataJson(INFERENCE_RELEASE.e2e) ||
-      e2e.graphSha256 !== pinned[GRAPH_PATH] || e2e.sidecarSha256 !== pinned[SIDECAR_PATH]) {
+      e2e.graphSha256 !== pinned[GRAPH_PATH] || e2e.sidecarSha256 !== pinned[SIDECAR_PATH] ||
+      e2e.frontendSha256 !== pinned['e2e/asr-frontend.json'] || e2e.segmentationSha256 !== pinned['e2e/segmentation.json'] ||
+      e2e.verificationSha256 !== pinned['e2e/verification.json'] || INFERENCE_RELEASE.bundleSchema !== 'babel-e2e-tag-bundle-v2') {
     throw new Error('Local e2e-tag model source does not match this extension release.');
   }
   return { e2e: { ...INFERENCE_RELEASE.e2e } };
@@ -193,8 +201,27 @@ function validateManifest(value: unknown): ModelManifest {
   return { releaseId: INFERENCE_RELEASE.id, files, totalBytes: manifest.totalBytes as number, source };
 }
 
-// The sidecar's own sha is pinned; this binds its declared graph to the downloaded graph bytes.
-async function assertSidecarIdentity(cache: Cache, baseUrl: string, files: readonly ManifestFile[]): Promise<void> {
+// Re-authenticate approval resources for each cache generation; a hardware stamp cannot change the deployment tier.
+async function readVerificationAdmission(cache: Cache, baseUrl: string, files: readonly ManifestFile[]): Promise<LocalModelVerification> {
+  const document = async (path: string) => {
+    const file = files.find(item => item.path === path), pins = pinnedFiles();
+    const response = file && await openCachedModelFile(cache, fileUrl(baseUrl, path), file);
+    if (!file || !response) throw new Error(`Missing verification resource: ${path}.`);
+    const bytes = await response.arrayBuffer();
+    if (bytes.byteLength !== file.bytes || file.sha256 !== pins[path] || await sha256Hex(bytes) !== pins[path]) {
+      throw new Error(`Verification resource does not match its release pin: ${path}.`);
+    }
+    return requireRecord(JSON.parse(new TextDecoder().decode(bytes)), path);
+  };
+  const [verification, lmVerification, decoder] = await Promise.all([
+    document('e2e/verification.json'), document('e2e/lm-verification.json'), document('e2e/decoder.json')
+  ]);
+  validatePublicE2ELmVerification(lmVerification, decoder, pinnedFiles());
+  return validatePublicE2EVerification(verification, INFERENCE_RELEASE.e2e.checkpointSha256, pinnedFiles(),
+    { allowPrivateValidation: permitsPrivateLocalValidation(baseUrl), lmVerification });
+}
+
+async function assertSidecarIdentity(cache: Cache, baseUrl: string, files: readonly ManifestFile[]): Promise<LocalModelVerification> {
   const graph = files.find(file => file.path === GRAPH_PATH), sidecarFile = files.find(file => file.path === SIDECAR_PATH);
   const response = sidecarFile && await openCachedModelFile(cache, fileUrl(baseUrl, SIDECAR_PATH), sidecarFile);
   let sidecar: Record<string, unknown> | null = null;
@@ -202,6 +229,20 @@ async function assertSidecarIdentity(cache: Cache, baseUrl: string, files: reado
   if (!graph || !sidecar || sidecar.schema !== SIDECAR_SCHEMA || sidecar.graphSha256 !== graph.sha256 || sidecar.graphBytes !== graph.bytes) {
     throw new Error('Local e2e-tag sidecar identity does not match the downloaded graph; no bundle was activated');
   }
+  const document = async (path: string) => {
+    const file = files.find(item => item.path === path);
+    const response = file && await openCachedModelFile(cache, fileUrl(baseUrl, path), file);
+    if (!response) throw new Error(`Missing shared encoder resource ${path}; no bundle was activated.`);
+    return requireRecord(JSON.parse(await response.text()), path);
+  };
+  parseAsrFrontend(await document('e2e/asr-frontend.json'), INFERENCE_RELEASE.e2e.checkpointSha256);
+  const verification = await readVerificationAdmission(cache, baseUrl, files);
+  const segmentation = parseSegmentationModel(await document('e2e/segmentation.json'), INFERENCE_RELEASE.e2e.checkpointSha256, pinnedFiles());
+  for (const name of ['segmentation', 'edges'] as const) {
+    const graph = files.find(file => file.path === `e2e/${name}.onnx`);
+    if (graph?.bytes !== segmentation.graphs[name].bytes) throw new Error(`Shared ${name} graph size does not match its sidecar.`);
+  }
+  return verification;
 }
 
 function isActiveBundlePointer(value: unknown): value is ActiveBundlePointer {
@@ -309,7 +350,7 @@ async function cacheIsComplete(pointer: ActiveBundlePointer): Promise<boolean> {
   return true;
 }
 
-type BundleGeneration = { identity: string; files: ManifestFile[] };
+type BundleGeneration = { identity: string; files: ManifestFile[]; verification: LocalModelVerification };
 
 // An activated cache generation is never modified, so this realm runs the
 // O(files) whole-bundle scan once per generation instead of once per file read.
@@ -333,7 +374,8 @@ async function validatedGeneration(pointer: ActiveBundlePointer): Promise<Bundle
     const identity = await sha256Hex(new TextEncoder().encode(bundleMetadataJson({
       baseUrl: pointer.baseUrl, source: pointer.source, files
     })).buffer);
-    return { identity, files };
+    const verification = await readVerificationAdmission(await getCacheStorage().open(pointer.cacheName), pointer.baseUrl, files);
+    return { identity, files, verification };
   })();
   validatedGenerations.set(key, pending);
   try {
@@ -400,7 +442,7 @@ export async function getCachedBundleDescriptor(baseUrl: string): Promise<Cached
   if (!bundle) return null;
   const { pointer, generation, tested } = bundle;
   return { identity: generation.identity, releaseId: pointer.releaseId, baseUrl: pointer.baseUrl, files: generation.files,
-    source: pointer.source, totalBytes: pointer.totalBytes, tested };
+    source: pointer.source, totalBytes: pointer.totalBytes, tested, verification: generation.verification };
 }
 
 function makeOperationId(): string {
@@ -515,7 +557,8 @@ async function readBundleState(normalizedBaseUrl: string): Promise<{ status: Loc
     if (generation) {
       const tested = await cacheHasWebGpuTest(pointer);
       return {
-        status: { state: 'ready', completedBytes: pointer.totalBytes, totalBytes: pointer.totalBytes, tested, source: pointer.source },
+        status: { state: 'ready', completedBytes: pointer.totalBytes, totalBytes: pointer.totalBytes, tested, source: pointer.source,
+          verification: generation.verification },
         ready: { pointer, generation, tested }
       };
     }
@@ -600,10 +643,12 @@ export async function setupLocalModels(
     // An explicit install always rescans the active bundle; it never trusts this realm's memo.
     validatedGenerations.clear();
     const active = await readPointer();
-    if (active?.baseUrl === normalizedBaseUrl && bundleMetadataJson(active.files) === bundleMetadataJson(manifest.files) &&
-        bundleMetadataJson(active.source) === bundleMetadataJson(manifest.source) && await cacheIsComplete(active)) {
+    const activeGeneration = active?.baseUrl === normalizedBaseUrl && bundleMetadataJson(active.files) === bundleMetadataJson(manifest.files) &&
+      bundleMetadataJson(active.source) === bundleMetadataJson(manifest.source) ? await validatedGeneration(active) : null;
+    if (active && activeGeneration) {
       await clearStatus(operationId);
-      return { state: 'ready', completedBytes: totalBytes, totalBytes, tested: await cacheHasWebGpuTest(active), source: manifest.source };
+      return { state: 'ready', completedBytes: totalBytes, totalBytes, tested: await cacheHasWebGpuTest(active), source: manifest.source,
+        verification: activeGeneration.verification };
     }
     const previousCacheNames = (await cacheStorage.keys()).filter(name =>
       name === LOCAL_MODEL_CACHE_NAME || name.startsWith(`${LOCAL_MODEL_CACHE_NAME}:`));
@@ -668,14 +713,15 @@ export async function setupLocalModels(
       baseUrl: normalizedBaseUrl, totalBytes, files: manifest.files, source: manifest.source };
     if (!(await cacheIsComplete(pointer))) throw new Error('Verified model cache is incomplete; no partial bundle was activated');
     currentPath = SIDECAR_PATH;
-    await assertSidecarIdentity(stageCache, normalizedBaseUrl, manifest.files);
+    const verification = await assertSidecarIdentity(stageCache, normalizedBaseUrl, manifest.files);
     await stageCache.put(fileUrl(normalizedBaseUrl, '__bundle-pointer.json'),
       new Response(JSON.stringify(pointer), { headers: { 'content-type': 'application/json' } }));
     await storage.set({ [POINTER_STORAGE_KEY]: pointer });
     await clearStatus(operationId).catch(() => undefined);
     await Promise.all(previousCacheNames.filter(name => name !== cacheName).map(name => cacheStorage.delete(name).catch(() => false)));
     validatedGenerations.clear();
-    return { state: 'ready', completedBytes, totalBytes, tested: false, source: manifest.source };
+    return { state: 'ready', completedBytes, totalBytes, tested: false, source: manifest.source,
+      verification };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     await writeStatus({ baseUrl: normalizedBaseUrl, operationId, startedAt, updatedAt: Date.now(),

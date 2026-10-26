@@ -1,6 +1,6 @@
 import { assertL0WavAudio, type PreparedL0Track } from '../core/l0-client';
 import { INFERENCE_RELEASE, INFERENCE_HEADERS, assertReleasedGraphs } from '../core/inference-release';
-import { IS_DEV_LOCAL_MODEL, isBrowserLocalMode, LOCAL_MODEL_BASE_URL, normalizeL0CustomBaseUrl, normalizeSettings } from '../core/settings';
+import { IS_DEV_LOCAL_MODEL, LOCAL_MODEL_BASE_URL, PUBLIC_L0_BASE_URL, normalizeL0CustomBaseUrl, normalizeSettings } from '../core/settings';
 import { getCachedBundleDescriptor } from '../core/local-model-bundle';
 import type { CapturedAudioTrack, ExtensionSettings, L0DraftResponse, L0TimingResponse, TranscriptJob, TranscriptRow } from '../core/types';
 import type { VolunteerStatus } from '../core/volunteer-protocol';
@@ -63,7 +63,8 @@ export async function loadVolunteerSettings(): Promise<ExtensionSettings> {
   const settings: unknown = await chrome.runtime.sendMessage({
     type: 'babel-l0-volunteer', target: 'background', action: 'settings'
   });
-  if (!record(settings) || typeof settings.localModelsEnabled !== 'boolean') {
+  if (!record(settings) || (settings.executionLocation !== 'local' && settings.executionLocation !== 'remote') ||
+      typeof settings.llmRefinementEnabled !== 'boolean') {
     throw new Error('The background worker could not read saved local model settings.');
   }
   return normalizeSettings(settings);
@@ -266,10 +267,8 @@ export function createVolunteer(dependencies: VolunteerDependencies = defaultVol
     while (!signal.aborted) {
       try {
         const settings = await dependencies.settings();
-        if (IS_DEV_LOCAL_MODEL || !isBrowserLocalMode(settings)) {
-          status = { state: 'disabled', detail: IS_DEV_LOCAL_MODEL
-            ? 'Own-task local e2e-tag WebGPU trial; the shared coordinator is not enabled.'
-            : 'Local browser model settings are disabled.' };
+        if (IS_DEV_LOCAL_MODEL) {
+          status = { state: 'disabled', detail: 'Own-task local e2e-tag WebGPU trial; the shared coordinator is not enabled.' };
           return;
         }
         if (!settings.volunteerInferenceEnabled) {
@@ -285,7 +284,7 @@ export function createVolunteer(dependencies: VolunteerDependencies = defaultVol
           status = { state: 'disabled', detail: 'No verified local inference capability is available.' };
           return;
         }
-        const baseUrl = normalizeL0CustomBaseUrl(settings.l0CustomBaseUrl);
+        const baseUrl = normalizeL0CustomBaseUrl(settings.audioEnhancementBaseUrl) || PUBLIC_L0_BASE_URL;
         const registration = { modelBundleSchema: SCHEMA, protocolVersion: INFERENCE_RELEASE.protocolVersion, modelRelease: INFERENCE_RELEASE.id,
           clientId: getEnhancementClientId(), maxLeaseBytes: LEASE_RESPONSE_BYTES, operations,
           ...(readiness.enhancementModel ? { enhancementModel: readiness.enhancementModel } : {}) };

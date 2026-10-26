@@ -51,7 +51,7 @@ function dependencies(overrides: Partial<L0TimingServiceDependencies> = {}): L0T
     currentTaskId: () => taskId,
     currentPathname: () => '/tasks/current',
     captureAudio: async () => tracks,
-    getSettings: async () => ({ ...DEFAULT_SETTINGS, mode: 'advanced' }),
+    getSettings: async () => ({ ...DEFAULT_SETTINGS, executionLocation: 'remote', l0CustomBaseUrl: 'https://gpu.example' }),
     lookupTiming: async () => null,
     requestLocalDraft: async () => ({ rows: [], summary: {}, models: {} }),
     requestTiming: async () => response,
@@ -87,7 +87,7 @@ test('Local timing validates model readiness in the worker, never the task-origi
     get: () => { throw new Error('Task-origin CacheStorage must not determine extension model readiness'); }
   });
   try {
-    const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, mode: 'local' };
+    const settings: ExtensionSettings = { ...DEFAULT_SETTINGS };
     const service = new L0TimingService(dependencies({ getSettings: async () => settings }));
     await service.waitForTiming(job, settings, { publishPlayback: true });
     assert.deepEqual(getL0TimingAvailability(), { taskId, status: 'available' });
@@ -98,7 +98,7 @@ test('Local timing validates model readiness in the worker, never the task-origi
 });
 
 test('Local Draft joins completed automatic timing without a second lookup, capture, or upload', async () => {
-  const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, mode: 'local' };
+  const settings: ExtensionSettings = { ...DEFAULT_SETTINGS };
   const pending = Promise.withResolvers<L0TimingResponse>();
   let lookups = 0, captures = 0, requests = 0;
   const service = new L0TimingService(dependencies({
@@ -120,7 +120,7 @@ test('Local Draft joins completed automatic timing without a second lookup, capt
 });
 
 test('Local validates its exact task cache before any audio capture or upload', async () => {
-  const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, mode: 'local' };
+  const settings: ExtensionSettings = { ...DEFAULT_SETTINGS };
   let lookups = 0;
   const published: unknown[] = [];
   const service = new L0TimingService(dependencies({
@@ -177,7 +177,7 @@ test('startup Original timing survives Generate and mix commits without inferrin
 });
 
 test('Original Draft rejects a new selection while its startup timing can still finish truthfully', async () => {
-  const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, mode: 'advanced', localModelsEnabled: false };
+  const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, executionLocation: 'remote', l0CustomBaseUrl: 'https://gpu.example' };
   let currentJob = job;
   const pending = Promise.withResolvers<L0TimingResponse>();
   const published: string[] = [];
@@ -189,7 +189,7 @@ test('Original Draft rejects a new selection while its startup timing can still 
     publish: message => published.push(message.taskId)
   }));
   const waiting = service.waitForTiming(job, settings);
-  const rejection = assert.rejects(waiting, /task changed/);
+  const rejection = assert.rejects(waiting, /task.*changed/);
   await flushAsyncWork();
   currentJob = { ...job, audioVariantKey: 'c'.repeat(64) };
   service.onLifecycleOpportunity();
@@ -199,14 +199,14 @@ test('Original Draft rejects a new selection while its startup timing can still 
   assert.deepEqual(published, [taskId]);
 });
 
-test('explicit timing regeneration still publishes genuinely inferred selected-source pins', async () => {
+test('explicit timing publication consumes Original audio even when playback has an enhanced selection', async () => {
   const selectedJob = { ...job, audioVariantKey: 'c'.repeat(64) };
   const selectedId = buildCanonicalTaskIdentity(selectedJob);
   const published: string[] = [];
   const service = new L0TimingService(dependencies({
     captureTranscript: () => selectedJob,
     currentTaskId: () => selectedId,
-    captureAudio: async selection => { assert.equal(selection, 'active'); return tracks; },
+    captureAudio: async selection => { assert.equal(selection, 'original'); return tracks; },
     requestTiming: async (_settings, captured) => {
       assert.equal(buildCanonicalTaskIdentity(captured), selectedId);
       return { ...response, taskId: selectedId };
@@ -218,12 +218,11 @@ test('explicit timing regeneration still publishes genuinely inferred selected-s
   assert.deepEqual(published, [selectedId]);
 });
 
-for (const engine of ['remote', 'advanced-local', 'local', 'mai'] as const) {
-  test(`${engine} prepares only the explicitly requested selected-source cache and never reuses Original ASR`, async () => {
+for (const engine of ['remote', 'local'] as const) {
+  test(`${engine} retains requested task ownership while inference always consumes complete Originals`, async () => {
     const settings: ExtensionSettings = {
       ...DEFAULT_SETTINGS,
-      mode: engine === 'mai' ? 'simple' : engine === 'local' ? 'local' : 'advanced',
-      localModelsEnabled: engine === 'advanced-local',
+      executionLocation: engine,
       openRouterApiKey: 'test-key'
     };
     let currentJob = job;
@@ -242,7 +241,8 @@ for (const engine of ['remote', 'advanced-local', 'local', 'mai'] as const) {
       requestTiming: async (_settings, captured, audio) => {
         const key = buildCanonicalTaskIdentity(captured);
         requested.push(key);
-        assert.deepEqual(audio, key === selectedId ? selectedTracks : tracks);
+        assert.deepEqual(audio, tracks);
+        assert.ok(audio.every(track => track.originalBlob === track.blob && track.originalSource === track.source));
         const result = { ...response, taskId: key };
         cache.set(key, result);
         return result;
@@ -272,45 +272,12 @@ for (const engine of ['remote', 'advanced-local', 'local', 'mai'] as const) {
   });
 }
 
-for (const originalLookupPending of [false, true]) {
-  test(`Simple enhanced Draft publishes its genuine first pins after a ${originalLookupPending ? 'pending' : 'completed'} Original cache miss`, async () => {
-    const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, mode: 'simple', openRouterApiKey: 'test-key' };
-    const selectedJob = { ...job, audioVariantKey: 'c'.repeat(64) };
-    const selectedId = buildCanonicalTaskIdentity(selectedJob);
-    const originalLookup = Promise.withResolvers<L0TimingResponse | null>();
-    const published: string[] = [];
-    const requested: string[] = [];
-    const service = new L0TimingService(dependencies({
-      captureTranscript: () => selectedJob,
-      currentTaskId: () => selectedId,
-      getSettings: async () => settings,
-      lookupTiming: async (_settings, key) => originalLookupPending && key === taskId ? originalLookup.promise : null,
-      captureAudio: async selection => { assert.equal(selection, 'active'); return tracks; },
-      requestTiming: async (_settings, captured) => {
-        requested.push(buildCanonicalTaskIdentity(captured));
-        return { ...response, taskId: selectedId };
-      },
-      publish: message => published.push(message.taskId)
-    }));
-    service.onLifecycleOpportunity();
-    await flushAsyncWork();
-    assert.deepEqual(requested, [], 'startup cannot start paid inference');
-    await service.waitForTiming(selectedJob, settings);
-    if (originalLookupPending) {
-      assert.deepEqual(published, [], 'preserve the pending startup anchor until its cache lookup finishes');
-      originalLookup.resolve(null);
-      await flushAsyncWork();
-    }
-    assert.deepEqual(requested, [selectedId]);
-    assert.deepEqual(published, [selectedId], 'never relabel selected ASR as Original');
-  });
-}
 
 for (const interruption of ['selected-source', 'pending-source', 'abort'] as const) {
   test(`explicit selected-source preparation rejects ${interruption} before inference completes`, async () => {
     const selectedJob = { ...job, audioVariantKey: 'c'.repeat(64) };
     const selectedId = buildCanonicalTaskIdentity(selectedJob);
-    const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, mode: 'advanced', localModelsEnabled: false };
+    const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, executionLocation: 'remote', l0CustomBaseUrl: 'https://gpu.example' };
     let currentJob = selectedJob;
     let ready = true;
     const pending = Promise.withResolvers<L0TimingResponse>();
@@ -326,7 +293,7 @@ for (const interruption of ['selected-source', 'pending-source', 'abort'] as con
       publish: message => published.push(message.taskId)
     }));
     const waiting = service.waitForTiming(selectedJob, settings, { signal: controller.signal });
-    const rejection = assert.rejects(waiting, /task changed|cancelled/);
+    const rejection = assert.rejects(waiting, /task.*changed|cancelled/);
     await flushAsyncWork();
     if (interruption === 'selected-source') currentJob = { ...job, audioVariantKey: 'd'.repeat(64) };
     else if (interruption === 'pending-source') ready = false;
@@ -340,7 +307,7 @@ for (const interruption of ['selected-source', 'pending-source', 'abort'] as con
 }
 
 test('Local timing failures retain the cause in the popup and Draft rejection', async () => {
-  const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, mode: 'local' };
+  const settings: ExtensionSettings = { ...DEFAULT_SETTINGS };
   const failure = new Error('Local WebGPU e2e-tag bundle has not been tested.');
   const service = new L0TimingService(dependencies({
     getSettings: async () => settings,
@@ -360,7 +327,7 @@ test('usable timing jobs accept transcripts with one or more speaker lanes', () 
   assert.equal(isUsableL0TimingJob({ ...job, rows: [job.rows[0]] }), true);
 });
 
-test('timing waits for both nonempty speaker tracks without starting a model or exhausting retries', async (t) => {
+test('timing waits for nonempty Original audio without starting a model or exhausting retries', async (t) => {
   const scheduled: Array<() => void> = [];
   const delays: number[] = [];
   let captured: CapturedAudioTrack[] = [];
@@ -375,7 +342,7 @@ test('timing waits for both nonempty speaker tracks without starting a model or 
   service.onLifecycleOpportunity();
   await flushAsyncWork();
   for (let index = 0; index < 5; index += 1) {
-    captured = index < 3 ? [tracks[0]] : [tracks[0], { ...tracks[1], blob: new Blob([]) }];
+    captured = index < 3 ? [] : tracks.map(track => ({ ...track, blob: new Blob([]) }));
     service.onLifecycleOpportunity();
     assert.equal(scheduled.length, 1, 'DOM churn must not schedule duplicate captures');
     scheduled.shift()!();
@@ -396,7 +363,7 @@ test('transcript redraw cannot invalidate a running shared timing request', asyn
   const scopedJob = { ...job, taskScoped: true };
   let captured = scopedJob;
   const pending = deferred<L0TimingResponse>();
-  const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, mode: 'advanced', localModelsEnabled: false };
+  const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, executionLocation: 'remote', l0CustomBaseUrl: 'https://gpu.example' };
   const service = new L0TimingService(dependencies({
     captureTranscript: () => captured,
     currentTaskId: () => buildCanonicalTaskIdentity(scopedJob),
@@ -423,7 +390,7 @@ test('transcript redraw cannot invalidate a running shared timing request', asyn
 });
 
 test('shared timing reports the server cause after retries rather than a generic task error', async () => {
-  const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, mode: 'advanced', localModelsEnabled: false };
+  const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, executionLocation: 'remote', l0CustomBaseUrl: 'https://gpu.example' };
   const timers: Array<() => void> = [];
   const failure = new Error('L0 transcription failed: trusted backend unavailable');
   const service = new L0TimingService(dependencies({
@@ -691,7 +658,7 @@ test('timing lifecycle exposes unavailable after bounded retries and gates manua
   await flushAsyncWork();
   assert.equal(requestCount, 5);
   assert.deepEqual(getL0TimingAvailability(), { taskId, status: 'available' });
-  assert.equal(service.retryCurrentTask(), false);
+  assert.equal(service.retryCurrentTask(), true, 'completed timing remains explicitly republishable');
 });
 
 
@@ -715,12 +682,12 @@ for (const mode of ['new-task-event', 'unmounted-route', 'stale-task-identity'] 
         return current;
       },
       requestTiming: async () => pending.promise,
-      getSettings: async () => ({ ...DEFAULT_SETTINGS, mode: 'advanced', localModelsEnabled: true }),
+      getSettings: async () => ({ ...DEFAULT_SETTINGS }),
     }));
     publishL0TimingAvailability({ taskId, status: 'preparing' });
-    const wait = service.waitForTiming(job, { ...DEFAULT_SETTINGS, mode: 'advanced', localModelsEnabled: true })
+    const wait = service.waitForTiming(job, { ...DEFAULT_SETTINGS })
       .finally(() => { busy = false; });
-    const rejected = assert.rejects(wait, /task changed/);
+    const rejected = assert.rejects(wait, /task.*changed/);
     await flushAsyncWork();
     current = mode === 'stale-task-identity' ? taskId : 'next-task';
     if (mode === 'new-task-event') {
@@ -741,184 +708,61 @@ for (const mode of ['new-task-event', 'unmounted-route', 'stale-task-identity'] 
   });
 }
 
-const simpleSettings: ExtensionSettings = {
-  ...DEFAULT_SETTINGS, mode: 'simple', openRouterApiKey: 'test-key',
-  localModelsEnabled: true, l0DontRunLlm: false, l0ReplacementPreviewEnabled: false
-};
-
-test('Simple page lifecycle only looks up cached timing and never captures, uploads or starts transcription', async () => {
-  let lookups = 0;
-  let captures = 0;
-  let paidRequests = 0;
-  let cached: L0TimingResponse | null = null;
-  const published: unknown[] = [];
-  const service = new L0TimingService(dependencies({
-    getSettings: async () => simpleSettings,
-    lookupTiming: async () => { lookups += 1; return cached; },
-    captureAudio: async () => { captures += 1; return tracks; },
-    requestTiming: async () => { paidRequests += 1; return response; },
-    publish: (message) => published.push(message)
-  }));
-  service.onLifecycleOpportunity();
-  await flushAsyncWork();
-  assert.deepEqual(getL0TimingAvailability(), { taskId, status: 'unavailable' });
-  cached = response;
-  service.onLifecycleOpportunity();
-  await flushAsyncWork();
-  assert.equal(lookups, 2);
-  assert.equal(captures, 0);
-  assert.equal(paidRequests, 0);
-  assert.deepEqual(published, [{
-    type: L0_TIMING_UPDATE_MESSAGE_TYPE, version: 1, taskId,
-    tracks: response.tracks.map(({ lane, tokens }) => ({ lane, tokens }))
-  }]);
-});
-
-test('Simple explicit actions deduplicate transcription and await real completion rather than the running event', async () => {
-  const pending = deferred<L0TimingResponse>();
-  let paidRequests = 0;
-  let finished = false;
-  let cached: L0TimingResponse | null = null;
-  const service = new L0TimingService(dependencies({
-    getSettings: async () => simpleSettings,
-    lookupTiming: async () => cached,
-    requestTiming: async (_settings, _job, _tracks, callbacks) => {
-      paidRequests += 1;
-      callbacks.onQueueStatus?.({ requestId: 'mai-1', status: 'running', position: 0, queuedCount: 0 });
-      cached = await pending.promise;
-      return cached;
-    }
-  }));
-  const first = service.waitForTiming(job, simpleSettings).then(() => { finished = true; });
-  const concurrent = service.waitForTiming(job, simpleSettings);
-  await flushAsyncWork();
-  assert.equal(paidRequests, 1);
-  assert.equal(finished, false);
-  pending.resolve(response);
-  await Promise.all([first, concurrent]);
-  assert.equal(finished, true);
-  assert.deepEqual(getL0TimingAvailability(), { taskId, status: 'available' });
-  await service.waitForTiming(job, simpleSettings);
-  assert.equal(paidRequests, 1, 'repeated explicit actions reuse durable timing');
-});
-
-test('Simple failures surface to the explicit caller and never schedule automatic paid retries', async () => {
-  let paidRequests = 0;
-  let timers = 0;
-  const failure = new Error('OpenRouter rejected the key');
-  const service = new L0TimingService(dependencies({
-    getSettings: async () => simpleSettings,
-    requestTiming: async () => { paidRequests += 1; throw failure; },
-    schedule: () => { timers += 1; }
-  }));
-  await assert.rejects(service.waitForTiming(job, simpleSettings), (error) => error === failure);
-  for (let index = 0; index < 3; index += 1) {
-    service.onLifecycleOpportunity();
-    await flushAsyncWork();
-  }
-  assert.equal(paidRequests, 1);
-  assert.equal(timers, 0);
-});
-
-test('Simple requires a key before audio capture or a paid request even with legacy local settings enabled', async () => {
-  const settings = { ...simpleSettings, openRouterApiKey: '' };
-  const service = new L0TimingService(dependencies({
-    getSettings: async () => settings,
-    captureAudio: async () => { assert.fail('missing key must not capture audio'); },
-    requestTiming: async () => { assert.fail('missing key must not start paid transcription'); }
-  }));
-  await assert.rejects(service.waitForTiming(job, settings), /OpenRouter API key.*extension options/i);
-});
-
-test('lost Simple session timing is regenerated only by an explicit action, not a stale completed flag', async () => {
-  let cached: L0TimingResponse | null = response;
-  let paidRequests = 0;
-  const service = new L0TimingService(dependencies({
-    getSettings: async () => simpleSettings,
-    lookupTiming: async () => cached,
-    requestTiming: async () => { paidRequests += 1; cached = response; return response; }
-  }));
-  await service.waitForTiming(job, simpleSettings);
-  cached = null;
-  service.onLifecycleOpportunity();
-  await flushAsyncWork();
-  assert.equal(paidRequests, 0);
-  assert.deepEqual(getL0TimingAvailability(), { taskId, status: 'unavailable' });
-  await service.waitForTiming(job, simpleSettings);
-  assert.equal(paidRequests, 1);
-  assert.deepEqual(getL0TimingAvailability(), { taskId, status: 'available' });
-});
-
-test('mode changes on the same task invalidate in-flight ownership and do not reuse Advanced timing as Simple timing', async () => {
-  let settings: ExtensionSettings = { ...DEFAULT_SETTINGS, mode: 'advanced', localModelsEnabled: true };
-  const oldResult = deferred<L0TimingResponse>();
-  const published: unknown[] = [];
-  let paidSimple = 0;
-  const service = new L0TimingService(dependencies({
-    getSettings: async () => settings,
-    requestTiming: async (requestedSettings) => {
-      if (requestedSettings.mode === 'advanced') return oldResult.promise;
-      paidSimple += 1;
-      return response;
-    },
-    publish: (message) => published.push(message)
-  }));
-  const oldWait = service.waitForTiming(job, settings);
-  const rejected = assert.rejects(oldWait, /mode changed/);
-  await flushAsyncWork();
-  settings = simpleSettings;
-  service.onLifecycleOpportunity();
-  await rejected;
-  await flushAsyncWork();
-  assert.equal(paidSimple, 0);
-  assert.deepEqual(getL0TimingAvailability(), { taskId, status: 'unavailable' });
-  oldResult.resolve(response);
-  await flushAsyncWork();
-  assert.deepEqual(published, []);
-  await service.waitForTiming(job, settings);
-  assert.equal(paidSimple, 1);
-  assert.equal(published.length, 1);
-});
-
-test('Simple stale-task completion cannot publish timing or keep an explicit action waiting', async () => {
-  let current = taskId;
+test('execution location changes invalidate an in-flight result even after switching back', async () => {
+  let settings: ExtensionSettings = { ...DEFAULT_SETTINGS };
   const pending = deferred<L0TimingResponse>();
   const published: unknown[] = [];
   const service = new L0TimingService(dependencies({
-    getSettings: async () => simpleSettings,
-    currentTaskId: () => current,
-    requestTiming: async () => pending.promise,
-    publish: (message) => published.push(message)
-  }));
-  const waiting = service.waitForTiming(job, simpleSettings);
-  const rejected = assert.rejects(waiting, /task changed/);
-  await flushAsyncWork();
-  current = 'new-task';
-  service.onLifecycleOpportunity();
-  await rejected;
-  pending.resolve(response);
-  await flushAsyncWork();
-  assert.deepEqual(published, []);
-});
-
-test('switching modes away and back cannot revive an earlier Simple in-flight result', async () => {
-  let settings: ExtensionSettings = simpleSettings;
-  const pending = deferred<L0TimingResponse>();
-  const published: unknown[] = [];
-  const service = new L0TimingService(dependencies({
+    isErrorTask: () => true,
     getSettings: async () => settings,
     requestTiming: async () => pending.promise,
-    publish: (message) => published.push(message)
+    publish: message => published.push(message)
   }));
   const waiting = service.waitForTiming(job, settings);
-  const rejected = assert.rejects(waiting, /mode changed/);
+  const rejected = assert.rejects(waiting, /execution location changed/);
   await flushAsyncWork();
-  settings = { ...DEFAULT_SETTINGS, mode: 'advanced' };
+  settings = { ...DEFAULT_SETTINGS, executionLocation: 'remote', l0CustomBaseUrl: 'https://gpu.example' };
   service.onSettingsChanged(settings);
-  settings = simpleSettings;
+  settings = { ...DEFAULT_SETTINGS };
   service.onSettingsChanged(settings);
   await rejected;
   pending.resolve(response);
   await flushAsyncWork();
   assert.deepEqual(published, []);
+});
+
+test('changing a remote endpoint invalidates its pending timing without publishing stale output', async () => {
+  let settings: ExtensionSettings = { ...DEFAULT_SETTINGS, executionLocation: 'remote', l0CustomBaseUrl: 'https://first.example' };
+  const pending = deferred<L0TimingResponse>();
+  const published: unknown[] = [];
+  const service = new L0TimingService(dependencies({
+    isErrorTask: () => true,
+    getSettings: async () => settings,
+    requestTiming: async () => pending.promise,
+    publish: message => published.push(message)
+  }));
+  const waiting = service.waitForTiming(job, settings);
+  const rejected = assert.rejects(waiting, /execution location changed/);
+  await flushAsyncWork();
+  settings = { ...settings, l0CustomBaseUrl: 'https://second.example' };
+  service.onSettingsChanged(settings);
+  await rejected;
+  pending.resolve(response);
+  await flushAsyncWork();
+  assert.deepEqual(published, []);
+});
+
+test('cached Local timing retains validation-only warning flags when no inference progress is replayed', async () => {
+  const validation = { validationOnly: true, strictNumericPass: false, productionApproved: false };
+  const service = new L0TimingService(dependencies({
+    getSettings: async () => ({ ...DEFAULT_SETTINGS }),
+    lookupTiming: async () => ({ ...response, validation }),
+    captureAudio: async () => { throw new Error('Validated cached timing should not recapture audio'); }
+  }));
+  service.onLifecycleOpportunity();
+  await flushAsyncWork();
+  assert.deepEqual(getL0TimingAvailability(), { taskId, status: 'available', ...validation });
+  service.onLifecycleOpportunity();
+  await flushAsyncWork();
+  assert.deepEqual(getL0TimingAvailability(), { taskId, status: 'available', ...validation });
 });

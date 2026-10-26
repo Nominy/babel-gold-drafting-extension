@@ -66,7 +66,7 @@ test('broker transports preserve admission, failure policy and disconnect framin
     Object.assign(globalThis, { chrome: previousChrome, fetch: previousFetch });
     console.error = previousConsoleError;
   });
-  let settings: ExtensionSettings = { ...DEFAULT_SETTINGS, mode: 'advanced', openRouterApiKey: 'test-key' };
+  let settings: ExtensionSettings = { ...DEFAULT_SETTINGS, openRouterApiKey: 'test-key' };
   let storageFailure = false;
   const onMessageExternal = event<[unknown, chrome.runtime.MessageSender, (response: AiBrokerResponse) => void]>();
   const onConnectExternal = event<[TestPort]>();
@@ -78,6 +78,7 @@ test('broker transports preserve admission, failure policy and disconnect framin
   Object.assign(globalThis, {
     chrome: {
       runtime: { onMessageExternal, onConnectExternal, onMessage, onConnect, onInstalled,
+        getManifest: () => ({ content_scripts: [] }),
         openOptionsPage: async () => { openedOptions += 1; } },
       storage: { local: { get(_key: string, callback?: (items: object) => void) {
         if (storageFailure) throw new Error('Storage unavailable');
@@ -113,17 +114,15 @@ test('broker transports preserve admission, failure policy and disconnect framin
     return message;
   };
 
-  await t.test('install opens setup for Local without weights, but respects Simple and Advanced modes', async () => {
-    settings = { ...DEFAULT_SETTINGS, mode: 'local' };
+  await t.test('install opens missing-model setup only for on-device execution', async () => {
+    settings = { ...DEFAULT_SETTINGS, executionLocation: 'local' };
     onInstalled.emit();
     await waitForImmediate();
     assert.equal(openedOptions, 1);
-    for (const mode of ['simple', 'advanced'] as const) {
-      settings = { ...DEFAULT_SETTINGS, mode, localModelsEnabled: false };
-      onInstalled.emit();
-      await waitForImmediate();
-      assert.equal(openedOptions, 1);
-    }
+    settings = { ...DEFAULT_SETTINGS, executionLocation: 'remote' };
+    onInstalled.emit();
+    await waitForImmediate();
+    assert.equal(openedOptions, 1);
   });
 
   await t.test('ping and rejected admissions agree across transports, with accepted before port results', async () => {
@@ -133,9 +132,9 @@ test('broker transports preserve admission, failure policy and disconnect framin
       { provider: 'auto', key: '', operation: 'redistributeText', reason: 'remote-not-configured', fallback: true },
       { provider: 'remote-openrouter', key: '', operation: 'redistributeText', reason: 'remote-not-configured', fallback: false },
       { provider: 'remote-openrouter', key: 'key', operation: 'redistributeText', reason: 'missing-tab', fallback: false },
-      { provider: 'local-gemini-nano', key: '', operation: 'transcribeSegmentL0', reason: 'missing-tab', fallback: false }
+      { provider: 'local-gemini-nano', key: '', operation: 'transcribeSegmentL0', reason: 'local-models-unavailable', fallback: false }
     ] as const) {
-      settings = { ...DEFAULT_SETTINGS, mode: 'advanced', aiBrokerProvider: scenario.provider, openRouterApiKey: scenario.key };
+      settings = { ...DEFAULT_SETTINGS, aiBrokerProvider: scenario.provider, openRouterApiKey: scenario.key };
       const message = { ...request, operation: scenario.operation };
       const response = await sendMessage(message, {});
       const connection = await sendPort(message, {});
@@ -150,7 +149,7 @@ test('broker transports preserve admission, failure policy and disconnect framin
       } else {
         assert.deepEqual(response, {
           ok: true, provider: 'auto', remoteConfigured: false,
-          capabilities: { transcribeSegment: false, transcribeSegmentL0: true, redistributeText: false, enhanceAudio: true }
+          capabilities: { transcribeSegment: false, transcribeSegmentL0: false, redistributeText: false, enhanceAudio: true }
         });
       }
     }
@@ -167,7 +166,7 @@ test('broker transports preserve admission, failure policy and disconnect framin
   });
 
   await t.test('tab failure keeps remote-only policy and disconnected forwarding emits one terminal error', async () => {
-    settings = { ...DEFAULT_SETTINGS, mode: 'advanced', aiBrokerProvider: 'remote-openrouter', openRouterApiKey: 'key' };
+    settings = { ...DEFAULT_SETTINGS, aiBrokerProvider: 'remote-openrouter', openRouterApiKey: 'key' };
     const response = await sendMessage(request);
     assert.equal(response.ok, false);
     if (response.ok) throw new Error('Expected tab failure');
@@ -203,8 +202,8 @@ test('broker transports preserve admission, failure policy and disconnect framin
 
   await t.test('enhancement bypasses ASR/provider/key setup and relays bounded audio chunks over the port only', async () => {
     const enhancement = { type: AI_BROKER_EXTERNAL_MESSAGE_TYPE, version: 1, operation: 'enhanceAudio', taskId: 'native-review-1' };
-    for (const mode of ['simple', 'advanced', 'local'] as const) {
-      settings = { ...DEFAULT_SETTINGS, mode, openRouterApiKey: '', aiBrokerProvider: 'local-gemini-nano' };
+    for (const executionLocation of ['remote', 'local'] as const) {
+      settings = { ...DEFAULT_SETTINGS, executionLocation, openRouterApiKey: '', aiBrokerProvider: 'local-gemini-nano' };
       const nonStreaming = await sendMessage(enhancement);
       assert.equal(nonStreaming.ok, false);
       if (nonStreaming.ok) throw new Error('Enhancement must use the audio stream');
@@ -238,7 +237,7 @@ test('broker transports preserve admission, failure policy and disconnect framin
     console.error = (...args) => { logged.push(args); };
     for (const internalPort of [false, true]) {
       for (const reloadFails of [false, true]) {
-        settings = { ...DEFAULT_SETTINGS, mode: 'advanced', aiBrokerProvider: 'auto', openRouterApiKey: 'key' };
+        settings = { ...DEFAULT_SETTINGS, aiBrokerProvider: 'auto', openRouterApiKey: 'key' };
         storageFailure = false;
         globalThis.fetch = async () => {
           settings.aiBrokerProvider = 'remote-openrouter';
@@ -260,7 +259,7 @@ test('broker transports preserve admission, failure policy and disconnect framin
   });
 
   await t.test('content rechecks provider policy independently and frames ordinary rejections as results', async () => {
-    settings = { ...DEFAULT_SETTINGS, mode: 'advanced', aiBrokerProvider: 'local-gemini-nano', openRouterApiKey: 'key' };
+    settings = { ...DEFAULT_SETTINGS, aiBrokerProvider: 'local-gemini-nano', openRouterApiKey: 'key' };
     globalThis.fetch = async () => { throw new Error('Backend must not be called'); };
     const message = { ...request, type: AI_BROKER_INTERNAL_MESSAGE_TYPE };
     const response = await sendMessage(message, sender, true);
@@ -273,32 +272,5 @@ test('broker transports preserve admission, failure policy and disconnect framin
     assert.equal(response.fallbackAllowed, true);
   });
 
-  await t.test('Simple key errors never permit a local fallback for either segment shortcut or redistribution', async () => {
-    settings = { ...DEFAULT_SETTINGS, mode: 'simple', openRouterApiKey: '', localModelsEnabled: true, aiBrokerProvider: 'local-gemini-nano' };
-    for (const operation of ['transcribeSegment', 'transcribeSegmentL0', 'redistributeText']) {
-      const message = { ...request, operation, type: AI_BROKER_INTERNAL_MESSAGE_TYPE };
-      const response = await sendMessage(message, sender, true);
-      assert.equal(response.ok, false);
-      if (response.ok) throw new Error('Expected missing Simple key');
-      assert.equal(response.reason, 'remote-not-configured');
-      assert.equal(response.fallbackAllowed, false);
-      assert.match(response.message ?? '', /OpenRouter API key.*extension options/i);
-    }
-  });
-
-  await t.test('a Simple action that fails after switching to Advanced still cannot fall back to local rewriting', async () => {
-    settings = { ...DEFAULT_SETTINGS, mode: 'simple', openRouterApiKey: 'key' };
-    Object.assign(chrome.runtime, {
-      sendMessage: async () => {
-        settings = { ...DEFAULT_SETTINGS, mode: 'advanced', aiBrokerProvider: 'auto' };
-        throw new Error('Background disconnected during mode change');
-      }
-    });
-    const response = await sendMessage({ ...request, type: AI_BROKER_INTERNAL_MESSAGE_TYPE }, sender, true);
-    assert.equal(response.ok, false);
-    if (response.ok) throw new Error('Expected Simple cloud failure');
-    assert.equal(response.reason, 'broker-error');
-    assert.equal(response.fallbackAllowed, false);
-  });
 
 });

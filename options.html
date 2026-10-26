@@ -12,80 +12,60 @@
 <header class="bui-header">
 <div>
 <h1 class="bui-title">Babel Gold Drafting settings</h1>
-<p class="bui-hint">Draft with the offline e2e-tag model on WebGPU, or explicitly select a Cloud or Advanced workflow.</p>
+<p class="bui-hint">One GigaAM E2E pipeline, on this PC or a compatible remote GPU. Optional LLM refinement is off by default.</p>
 </div>
 </header>
 <div class="bui-body">
 <div class="bui-stack">
 <div class="bui-card">
-<label for="mode" class="bui-label">Mode</label>
-<select id="mode" name="mode" class="bui-select">
-  <option value="local">Local — offline e2e-tag model on WebGPU</option>
-  <option value="simple">Cloud (Simple) — MAI transcription</option>
-  <option value="advanced">Advanced</option>
+<label for="executionLocation" class="bui-label">Execution location</label>
+<select id="executionLocation" name="executionLocation" class="bui-select">
+  <option value="local">This PC (default)</option>
+  <option value="remote">Remote GPU</option>
 </select>
 </div>
 <div data-role="enhancement-network-settings" class="bui-card">
 <label for="audioEnhancementBackend" class="bui-label">ZipEnhancer processing</label>
 <select id="audioEnhancementBackend" name="audioEnhancementBackend" class="bui-select" aria-describedby="audio-enhancement-description">
-  <option value="auto">Automatic (prefer local GPU)</option>
-  <option value="swarm">Remote inference (official first, then swarm)</option>
+  <option value="auto">This PC (automatic GPU selection)</option>
+  <option value="swarm">Remote GPU (uploads Original audio)</option>
 </select>
-<p id="audio-enhancement-description" class="bui-hint">Remote inference uses official inference services first, then the GPU swarm, even when your local GPU is available. On a cache miss, original task audio is uploaded off-device to the configured L0 coordinator and remote inference worker; a cached enhancement is reused without uploading again. Automatic prefers your local GPU and can use remote inference when local enhancement is unavailable.</p>
-<p class="bui-hint">This preference applies in Cloud and Advanced modes only. Local always keeps enhancement on this device and never falls back to a remote worker. Volunteering is a separate opt-in. Save Settings to apply this preference to the next enhancement; reload the task to restart it with the saved choice.</p>
+<p id="audio-enhancement-description" class="bui-hint">This PC uses your local GPU and fails visibly if unsupported; it never switches to remote processing automatically. Remote GPU explicitly uploads both Original tracks to the configured trusted coordinator on a cache miss. Cached enhancement is reused without uploading again.</p>
+<p class="bui-hint">Independent of transcription location and LLM refinement. Playback can mix Original and Enhanced, but transcription always consumes Original. Volunteering is a separate opt-in. Save Settings to apply the next enhancement.</p>
+<div data-role="enhancement-remote-settings" hidden>
+<label for="audioEnhancementBaseUrl" class="bui-label">ZipEnhancer coordinator base URL</label>
+<input id="audioEnhancementBaseUrl" name="audioEnhancementBaseUrl" inputmode="url" class="bui-input">
+<p class="bui-hint">Separate from the GigaAM E2E Remote GPU address. Remote enhancement sends Original audio to this trusted coordinator. The ASR access key is never sent here.</p>
 </div>
-<div data-role="cloud-key-settings" class="bui-card" hidden>
+</div>
+<section data-role="local-settings" class="bui-card" aria-labelledby="local-heading">
+<h2 id="local-heading" class="bui-title">GigaAM E2E on this PC</h2>
+<p class="bui-hint">The shared GigaAM E2E model transcribes Original audio with punctuation, case, numerals, event and angle tags. Download and verify the matching bundle, then pass its WebGPU audio test. Hardware WebGPU with shader-f16 is required; there is no automatic CPU or remote fallback.</p>
+<p class="bui-hint">ASR stays on this device. LLM refinement is a separate opt-in below; without it, no OpenRouter key is needed. Babel Helper is required for native editor integration.</p>
+</section>
+<section data-role="remote-settings" class="bui-card" hidden>
+<h2 class="bui-title">Same GigaAM E2E pipeline on a remote GPU</h2>
+<label for="l0CustomBaseUrl" class="bui-label">Remote GPU base URL</label>
+<input id="l0CustomBaseUrl" name="l0CustomBaseUrl" inputmode="url" placeholder="https://your-gpu.example" class="bui-input">
+<label for="remoteInferenceApiKey" class="bui-label">Remote GPU access key (optional)</label>
+<input id="remoteInferenceApiKey" name="remoteInferenceApiKey" type="password" autocomplete="off" class="bui-input">
+<p class="bui-hint">Sent only to this remote endpoint in the X-Babel-Remote-Key header, never in its URL. Leave empty if the server does not require a key.</p>
+<p class="bui-hint">Original audio is sent off-device. The endpoint must prove the matching deployed checkpoint, decoder and heads. A saved legacy L0/ensemble address is not proof of compatibility; there is no legacy fallback.</p>
+</section>
+<label class="checkbox-row bui-label bui-card bui-setting-toggle" for="llmRefinementEnabled">
+<input id="llmRefinementEnabled" name="llmRefinementEnabled" type="checkbox" class="bui-checkbox">
+<span>Optional LLM refinement (off by default)</span>
+</label>
+<p class="bui-hint">When enabled, the draft and optionally audio are sent off-device for paid refinement. A saved API key never enables this automatically.</p>
+<fieldset data-role="llm-settings" class="bui-stack bui-card" hidden disabled>
+<legend class="bui-label">OpenRouter refinement</legend>
+<div class="bui-card">
 <label for="openRouterApiKey" class="bui-label">OpenRouter API Key</label>
 <input id="openRouterApiKey" name="openRouterApiKey" type="password" autocomplete="off" placeholder="sk-or-..." class="bui-input">
 </div>
-<section data-role="local-settings" class="bui-card" aria-labelledby="local-heading">
-<h2 id="local-heading" class="bui-title">Local offline e2e-tag drafting</h2>
-<p class="bui-hint">One GigaAM-v3 e2e CTC model transcribes the original audio in this browser with punctuation, case, numerals (SKAZ), event and angle tags. Local drafting never calls an LLM or cloud inference provider, even if an OpenRouter key is saved or the Advanced LLM preference is enabled. No API key or Python server is needed. Babel Helper is required for native editor integration.</p>
-<p class="bui-hint">Download the complete matching model bundle once, then pass its WebGPU audio test below. Selecting Local does not install assets or prove readiness. A supported hardware WebGPU adapter and enough GPU memory are required. After setup, inference uses cached model files without an LLM, Python server or further model download.</p>
-<p class="bui-hint">Local keeps enhancement, transcription and drafting on this device, with no CPU/WASM neural or automatic cloud/LLM fallback. Missing assets, a failed test or unavailable WebGPU stop Local with an error. Cloud text redistribution is unavailable in Local. Choose Cloud or Advanced explicitly for remote tools. GPU volunteering remains a separate opt-in.</p>
-</section>
-<section data-role="simple-settings" class="bui-card" aria-labelledby="simple-heading">
-<h2 id="simple-heading" class="bui-title">Cloud (Simple) transcription</h2>
-<p class="bui-hint">With Babel Helper installed for editor integration, only an OpenRouter key is needed. Microsoft MAI Transcribe 2 (<code class="bui-code">microsoft/mai-transcribe-2</code>) produces verbatim text with native punctuation and word timestamps in the same editor. There is no hidden Gold rewriting pass.</p>
-<p class="bui-hint">Task audio is sent to OpenRouter and its cloud transcription provider. The estimated price is about $0.10 per audio hour; both audio lanes are billed, so two one-hour lanes cost about $0.20. Provider pricing can change.</p>
-<p class="bui-hint">Paid transcription runs only when you explicitly use the transcription wand, Helper transcription, or retry action, never when a task page opens. No backend setup or local-model download is required.</p>
-<p class="bui-hint">Helper text redistribution is a separate, explicitly requested paid text-model action using the same key. MAI transcription does not add Babel-specific vocal-event tags or guarantee Gold rule-pack compliance; review the draft before saving.</p>
-</section>
-<div data-role="gold-llm-settings" class="bui-card" hidden>
-          <label class="checkbox-row bui-label bui-card bui-setting-toggle" for="l0DontRunLlm">
-            <input id="l0DontRunLlm" name="l0DontRunLlm" type="checkbox" class="bui-checkbox">
-            <span>Advanced: stop after L0 (don't run the LLM)</span>
-          </label>
-<p class="bui-hint">Advanced only: after L0 replacement, leave this unchecked to run Gold rewriting with the saved backend, OpenRouter key and model. When L0 replacement is disabled, Advanced runs Gold rewriting directly regardless of this checkbox. The paid pass sends the draft and, when enabled below, audio off-device. Local always ends with the offline e2e-tag model; Cloud (Simple) always keeps native MAI output.</p>
-</div>
-<fieldset data-role="advanced-settings" class="bui-stack bui-card" hidden disabled>
-<legend class="bui-label">Advanced workflow</legend>
 <div class="bui-card">
-<label for="backendBaseUrl" class="bui-label">Backend Base URL</label>
-<input id="backendBaseUrl" name="backendBaseUrl" placeholder="https://reviewgen.ovh" class="bui-input">
-</div>
-<label class="checkbox-row bui-label bui-card bui-setting-toggle" for="l0ReplacementPreviewEnabled">
-          <input id="l0ReplacementPreviewEnabled" name="l0ReplacementPreviewEnabled" type="checkbox" class="bui-checkbox">
-          <span>
-            L0 replacement
-            <span class="field-help bui-hint">Enabled by default. Replaces current segments from two captured audio lanes before optional Gold LLM drafting.</span>
-          </span>
-        </label>
-<div data-role="l0-replacement-settings" hidden="" class="bui-stack">
-          <div class="bui-card">
-<label for="l0CustomBaseUrl" class="bui-label">L0 Base URL</label>
-<input id="l0CustomBaseUrl" name="l0CustomBaseUrl" inputmode="url" placeholder="https://reviewgen.ovh/a3f73d6cf25fa138be653daaf2d7cd0702c0b2d69c40fb9eaee4e07d4b067dd5" class="bui-input">
-<p class="field-help bui-hint">Uses the free hosted L0 service by default and posts to <code class="bui-code">/v1/draft</code>. Enter a self-hosted base URL to override it.</p>
-</div>
-
-
-
-        </div>
-<div class="bui-card">
-<label for="projectPreset" class="bui-label">Project Preset</label>
-<select id="projectPreset" name="projectPreset" class="bui-select">
-          <option value="ru-gold-2sp-v1">Russian Gold 2-speaker v1</option>
-        </select>
+<label for="backendBaseUrl" class="bui-label">Refinement backend base URL</label>
+<input id="backendBaseUrl" name="backendBaseUrl" class="bui-input">
 </div>
 <div class="bui-card">
 <label for="model" class="bui-label">Model</label>
@@ -117,31 +97,29 @@
           Low preserves the current drafting default. Provider default omits the reasoning parameter and lets OpenRouter choose.
         </p>
 </div>
-<div class="bui-card">
-<label for="aiBrokerProvider" class="bui-label">Helper AI Broker</label>
-<select id="aiBrokerProvider" name="aiBrokerProvider" class="bui-select">
-          <option value="auto">Auto: remote if configured, else Gemini Nano</option>
-          <option value="remote-openrouter">Remote OpenRouter model only</option>
-          <option value="local-gemini-nano">Local Gemini Nano only</option>
-        </select>
-<p class="field-help bui-hint">
-          Controls how Babel Helper AI shortcuts use this extension when Gold Drafting is installed.
-        </p>
-</div>
 <label class="checkbox-row bui-label bui-card bui-setting-toggle" for="audioInputEnabled">
           <input id="audioInputEnabled" name="audioInputEnabled" type="checkbox" class="bui-checkbox">
           <span>
-            Audio-enhanced drafting
+            Include audio in LLM refinement
             <span class="field-help bui-hint">
-              Enabled by default. Sends available task audio with drafting requests so audio-capable models can add audible-event and vocal-style tags.
+              Sends available task audio with the optional refinement request.
             </span>
           </span>
         </label>
 </fieldset>
+<div class="bui-card">
+<label for="aiBrokerProvider" class="bui-label">Helper AI Broker</label>
+<select id="aiBrokerProvider" name="aiBrokerProvider" class="bui-select">
+<option value="auto">Auto: remote if configured, else Gemini Nano</option>
+<option value="remote-openrouter">Remote OpenRouter model only</option>
+<option value="local-gemini-nano">Local Gemini Nano only</option>
+</select>
+<p class="bui-hint">Independent provider preference for explicitly requested Helper AI shortcuts.</p>
+</div>
 <section class="local-model-panel bui-card" data-role="local-model-setup" aria-labelledby="local-model-heading">
-          <h2 id="local-model-heading" class="bui-title">Local e2e-tag model</h2>
+          <h2 id="local-model-heading" class="bui-title">Shared GigaAM E2E model</h2>
           <p class="field-help bui-hint">
-            Download the matching release once (about 470 MB: one 425 MB GigaAM-v3 e2e-tag WebGPU graph plus its text and morphology resources). It runs on WebGPU from the original audio and outputs punctuation, case, numerals (SKAZ), event and angle tags directly. Subsequent drafting runs fully locally in this browser, with no LLM or API key required. Hardware WebGPU with shader-f16 is required. Other users' audio is processed here only if you explicitly opt in below.
+            Download the matching release once. It runs on hardware WebGPU from Original audio and outputs punctuation, case, numerals, event and angle tags directly. No LLM or API key is required for ASR. Other users' audio is processed here only if you explicitly opt in below.
           </p>
           <p class="field-help bui-hint">
 <strong>1. Download models</strong>: allow access to the model supplier when Chrome asks. Files are size- and SHA-256-verified before atomic activation. Stop download drains the active operation before unlocking controls; click Download models again to resume verified progress.</p>
@@ -157,13 +135,6 @@
           <label for="localModelTestAudio" class="bui-label">Or choose your own short audio</label>
           <input id="localModelTestAudio" name="localModelTestAudio" type="file" accept="audio/*,.wav" class="bui-input">
           <button type="button" data-role="local-model-test" disabled="" class="bui-button">Test selected audio</button>
-          <label class="checkbox-row bui-label bui-card bui-setting-toggle" for="localModelsEnabled">
-            <input id="localModelsEnabled" name="localModelsEnabled" type="checkbox" disabled="" class="bui-checkbox">
-            <span>
-              3. Enable installed models in Advanced mode
-              <span class="field-help bui-hint">Local always uses the verified, tested e2e-tag model. This preference selects browser-local L0 inside Advanced, whose separate Gold LLM preference still applies. Both require the current bundle to pass its WebGPU audio test.</span>
-            </span>
-          </label>
           <label class="checkbox-row bui-label bui-card bui-setting-toggle" for="volunteerInferenceEnabled">
             <input id="volunteerInferenceEnabled" name="volunteerInferenceEnabled" type="checkbox" class="bui-checkbox">
             <span>

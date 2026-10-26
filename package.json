@@ -14,8 +14,9 @@
     "publish:cws": "node scripts/publish-cws.mjs",
     "setup:github-secrets": "node scripts/setup-github-secrets.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test tests/*.test.ts",
+    "test": "node --import tsx --test --test-concurrency=2 tests/*.test.ts",
     "models:serve-dev": "node scripts/serve-dev-local-model.mjs",
+    "announcement:schedule": "node --import tsx scripts/schedule-update-announcement.mjs",
     "build:backend": "node scripts/build-inference-backend.mjs",
     "prepare:inference-release": "node scripts/prepare-inference-release.mjs"
   },

@@ -9,9 +9,8 @@ const sample = (page) => page.locator('[data-role="local-model-supplied-test"]')
 
 async function openOptions(babel) {
   await babel.setExtensionSettings('gold', {
-    mode: 'advanced',
+    executionLocation: 'local', llmRefinementEnabled: false,
     backendBaseUrl: babel.apiURL, l0CustomBaseUrl: babel.apiURL,
-    l0ReplacementPreviewEnabled: false, localModelsEnabled: false,
   });
   const options = await babel.options('gold');
   await expect(download(options)).toBeEnabled();
@@ -19,7 +18,7 @@ async function openOptions(babel) {
 }
 async function install(options) {
   await download(options).click();
-  await expect(options.locator(STATUS)).toContainText('Download complete and verified.', { timeout: 120_000 });
+  await expect(options.locator(STATUS)).toContainText(/Installation complete and verified|Installation verified/, { timeout: 120_000 });
   await expect(remove(options)).toBeEnabled();
 }
 async function cachesIn(options) {
@@ -34,6 +33,8 @@ test.describe('Gold actual options, cache, and offscreen controls', () => {
 
   test('saves normalized settings through the UI and retains them after options reload', async ({ babel }) => {
     const options = await openOptions(babel);
+    await options.locator('#executionLocation').selectOption('remote');
+    await options.locator('#llmRefinementEnabled').check();
     await options.locator('#backendBaseUrl').fill(`${babel.apiURL}/`);
     await options.locator('#openRouterApiKey').fill('  e2e-non-secret-admission-key  ');
     await options.locator('#model').fill('e2e-model-choice');
@@ -41,10 +42,7 @@ test.describe('Gold actual options, cache, and offscreen controls', () => {
     await options.locator('#reasoningEffort').selectOption('high');
     await options.locator('#aiBrokerProvider').selectOption('auto');
     await options.locator('#audioInputEnabled').uncheck();
-    await options.locator('#l0ReplacementPreviewEnabled').check();
-    await expect(options.locator('[data-role="l0-replacement-settings"]')).toBeVisible();
     await options.locator('#l0CustomBaseUrl').fill(`${babel.apiURL}/?discard=query#discard`);
-    await options.locator('#l0DontRunLlm').check();
     await options.locator('[data-role="save"]').click();
     await expect(options.locator('[data-role="status"]')).toContainText('Saved.');
     const granted = await options.evaluate((origin) => chrome.permissions.contains({ origins: [`${origin}/*`] }), new URL(babel.apiURL).origin);
@@ -57,7 +55,7 @@ test.describe('Gold actual options, cache, and offscreen controls', () => {
     await expect(options.locator('#serviceTier')).toHaveValue('priority');
     await expect(options.locator('#reasoningEffort')).toHaveValue('high');
     await expect(options.locator('#audioInputEnabled')).not.toBeChecked();
-    await expect(options.locator('#l0DontRunLlm')).toBeChecked();
+    await expect(options.locator('#llmRefinementEnabled')).toBeChecked();
     await options.close();
   });
 
@@ -70,7 +68,7 @@ test.describe('Gold actual options, cache, and offscreen controls', () => {
     // This HTTPS origin is optional, unlike the runner's required loopback host.
     // Fail before Save if staging or profile setup has accidentally pregranted it.
     expect(await options.evaluate((origin) => chrome.permissions.contains({ origins: [origin] }), deniedPattern)).toBe(false);
-    await options.locator('#l0ReplacementPreviewEnabled').check();
+    await options.locator('#executionLocation').selectOption('remote');
     await options.locator('#l0CustomBaseUrl').fill(deniedOrigin);
     // Save must receive a real native denial; an ungranted origin alone is not
     // enough. Keep chrome.permissions and the user-gesture Save handler real.
@@ -79,6 +77,7 @@ test.describe('Gold actual options, cache, and offscreen controls', () => {
     await expect(options.locator('[data-role="status"][role="alert"]')).toContainText('Host access is required');
     expect(await options.evaluate((origin) => chrome.permissions.contains({ origins: [origin] }), deniedPattern)).toBe(false);
     await options.reload();
+    await options.locator('#executionLocation').selectOption('remote');
     await expect(options.locator('#l0CustomBaseUrl')).toHaveValue(babel.apiURL);
     await options.close();
   });
@@ -86,7 +85,7 @@ test.describe('Gold actual options, cache, and offscreen controls', () => {
 
   test('download progress disables unsafe controls and an integrity failure cannot activate staged data', { tag: '@browser-models' }, async ({ page, babel }) => {
     const options = await openOptions(babel);
-    await expect(options.locator('#localModelsEnabled')).toBeDisabled();
+    await expect(options.locator('#localModelsEnabled')).toHaveCount(0);
     await expect(sample(options)).toBeDisabled();
     await babel.control({ routes: { [`${babel.modelPath}/asr/v3_ctc.onnx`]: { delayMs: 1000, corrupt: true, times: 1 } } });
     await download(options).click();
@@ -95,9 +94,8 @@ test.describe('Gold actual options, cache, and offscreen controls', () => {
     await expect(download(options)).toBeDisabled();
     await expect(options.locator(STATUS)).toContainText(/SHA-256|size .*expected/, { timeout: 30_000 });
     await expect(options.locator(STATUS)).toHaveAttribute('role', 'alert');
-    await expect(options.locator('#localModelsEnabled')).toBeDisabled();
+    await expect(options.locator('#executionLocation')).toHaveValue('local');
     await expect(sample(options)).toBeDisabled();
-    await expect(options.locator('#localModelsEnabled')).not.toBeChecked();
     await babel.control({ routes: {} });
     await install(options);
     expect(await cachesIn(options)).toHaveLength(1);
@@ -114,7 +112,7 @@ test.describe('Gold actual options, cache, and offscreen controls', () => {
     await options.reload();
     await expect(options.locator(STATUS)).toContainText('verified and cached');
     await expect(sample(options)).toBeEnabled();
-    await expect(options.locator('#localModelsEnabled')).toBeDisabled();
+    await expect(options.locator('#executionLocation')).toHaveValue('local');
     await babel.control({ routes: { [`${babel.modelPath}/manifest.json`]: { error: { status: 503, message: 'E2E model supplier unavailable' }, times: 1 } } });
     await download(options).click();
     await expect(options.locator(STATUS)).toContainText('HTTP 503');
@@ -131,9 +129,9 @@ test.describe('Gold actual options, cache, and offscreen controls', () => {
     await expect(options.locator(STATUS)).toContainText('removed');
     expect(await cachesIn(options)).toEqual([]);
     await expect(sample(options)).toBeDisabled();
-    await expect(options.locator('#localModelsEnabled')).not.toBeChecked();
+    await expect(options.locator('#executionLocation')).toHaveValue('local');
     await options.reload();
-    await expect(options.locator(STATUS)).toContainText('Not downloaded');
+    await expect(options.locator(STATUS)).toContainText('Not installed');
     await options.close();
   });
 
@@ -143,7 +141,7 @@ test.describe('Gold actual options, cache, and offscreen controls', () => {
     await babel.control({ routes: { [`${babel.modelPath}/sample-russian-15s.wav`]: { error: { status: 502, message: 'E2E sample offline' }, times: 1 } } });
     await sample(options).click();
     await expect(options.locator(STATUS)).toContainText('HTTP 502');
-    await expect(options.locator('#localModelsEnabled')).toBeDisabled();
+    await expect(options.locator('#executionLocation')).toHaveValue('local');
     await expect(sample(options)).toBeEnabled();
     await options.close();
   });
@@ -161,7 +159,7 @@ test.describe('Gold actual options, cache, and offscreen controls', () => {
     await options.locator('#localModelTestAudio').setInputFiles({ name: 'sixteen-seconds.wav', mimeType: 'audio/wav', buffer: wav });
     await options.locator('[data-role="local-model-test"]').click();
     await expect(options.locator(STATUS)).toContainText('no longer than 15 seconds');
-    await expect(options.locator('#localModelsEnabled')).toBeDisabled();
+    await expect(options.locator('#executionLocation')).toHaveValue('local');
     await expect(options.locator('[data-role="local-model-test"]')).toBeEnabled();
     await options.close();
   });
@@ -170,7 +168,7 @@ test.describe('Gold actual options, cache, and offscreen controls', () => {
     test.use({ extensions: ['helper', 'gold'] });
   test('persisted enabled but absent weights reject admission safely on each explicit retry', { tag: '@browser-models' }, async ({ page, babel }) => {
     const options = await openOptions(babel);
-    await babel.setExtensionSettings('gold', { localModelsEnabled: true, l0ReplacementPreviewEnabled: true, l0DontRunLlm: true });
+    await babel.setExtensionSettings('gold', { executionLocation: 'local', llmRefinementEnabled: false });
     await babel.reset();
     await expect(page.locator('#babel-gold-drafting-magic-button')).toBeVisible();
     const original = await page.evaluate(() => window.__BABEL_E2E__.snapshot().annotations);
@@ -209,14 +207,12 @@ test.describe('Gold enabled browser models with real Helper replacement', () => 
     if (babel.browserModels === 'placeholder') {
       await expect(options.locator(STATUS)).toContainText(/E2E|placeholder/i);
     }
-    await expect(options.locator('#localModelsEnabled')).toBeEnabled();
-    await options.locator('#localModelsEnabled').check();
-    await options.locator('#l0ReplacementPreviewEnabled').check();
-    await options.locator('#l0DontRunLlm').check();
+    await expect(options.locator('#executionLocation')).toHaveValue('local');
+    await expect(options.locator('#llmRefinementEnabled')).not.toBeChecked();
     await options.locator('[data-role="save"]').click();
     await expect(options.locator('[data-role="status"]')).toContainText('Saved.');
     await options.reload();
-    await expect(options.locator('#localModelsEnabled')).toBeChecked();
+    await expect(options.locator('#executionLocation')).toHaveValue('local');
     const audio = babel.browserModels === 'real' ? { audio: { fixture: 'speech' } } : {};
     const state = await babel.reset('baseline', audio);
     const rows = page.locator(TEXT);
@@ -300,7 +296,7 @@ test.describe('Gold installed-model inference failure boundary', () => {
     await install(options);
     await sample(options).click();
     await expect(options.locator(STATUS)).toContainText('Local model test failed:', { timeout: 120_000 });
-    await expect(options.locator('#localModelsEnabled')).toBeDisabled();
+    await expect(options.locator('#executionLocation')).toHaveValue('local');
     await expect(sample(options)).toBeEnabled();
     // The verified artifact is still installed; inference failure must not
     // silently select remote inference or pretend the user enabled it.
@@ -313,7 +309,7 @@ test.describe('Gold installed-model inference failure boundary', () => {
     await install(options);
     await sample(options).click();
     await expect(options.locator(STATUS)).toContainText('Test succeeded', { timeout: 120_000 });
-    await expect(options.locator('#localModelsEnabled')).toBeEnabled();
+    await expect(options.locator('#executionLocation')).toHaveValue('local');
     await options.close();
   });
 });
