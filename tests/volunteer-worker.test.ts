@@ -4,51 +4,13 @@ import { setImmediate } from 'node:timers/promises';
 import { createVolunteer, defaultVolunteerDependencies, parseLease, type VolunteerDependencies } from '../src/offscreen/volunteer';
 import { createVolunteerLifecycle } from '../src/background/local-model-offscreen';
 import { DEFAULT_SETTINGS, PUBLIC_L0_BASE_URL } from '../src/core/settings';
-import type { L0DraftResponse, L0TimingResponse } from '../src/core/types';
 import { encodeEnhancementWav } from '../src/core/audio-enhancement-dsp';
 import { enhancementSha256 } from '../src/core/audio-enhancement-cache';
 import { ENHANCEMENT_MAX_TRACK_BYTES, ENHANCEMENT_MODEL_ID, ENHANCEMENT_SOURCE_GRAPH_SHA256, getEnhancementClientId } from '../src/core/audio-enhancement-swarm-protocol';
 import type { EnhancedAudioBatch } from '../src/core/audio-enhancement-runtime';
-import { __localModelRuntimeTesting as runtime, hydrateE2ETiming } from '../src/core/local-model-runtime';
 import { INFERENCE_RELEASE } from '../src/core/inference-release';
-import { readFileSync } from 'node:fs';
 
-// Explicit unit-test backend identity for portable Local e2e decode records.
-const TEST_RUNTIME_BUILD_SHA256 = '5'.repeat(64);
-const TEST_APPLICATION_SOURCE_SHA256 = '6'.repeat(64);
-const TEST_BUNDLE_IDENTITY = 'declared-unit-model-bundle';
-Object.assign(globalThis, { __BABEL_ORT_RUNTIME_BUILD_SHA256__: TEST_RUNTIME_BUILD_SHA256,
-  __BABEL_APPLICATION_SOURCE_SHA256__: TEST_APPLICATION_SOURCE_SHA256 });
-
-const wav = new Blob([new Uint8Array([82, 73, 70, 70, 0, 0, 0, 0, 87, 65, 86, 69, 0])], { type: 'audio/wav' });
-const lease = (operation: 'draft' | 'transcribe', options?: Record<string, unknown>) => ({
-  jobId: 'job-1', leaseToken: 'lease-secret', operation,
-  payload: operation === 'draft'
-    ? { taskId: 'remote-task', timing: timingResult, ...(options ? { options } : {}) }
-    : {
-      taskId: 'remote-task', tracks: [
-        { lane: 'A', fieldName: 'audio:1', originalFieldName: 'original:audio:1' },
-        { lane: 'B', fieldName: 'audio:2', originalFieldName: 'original:audio:2' }
-      ]
-    },
-  audio: operation === 'draft' ? [] : [
-    { fieldName: 'audio:1', url: '/v1/jobs/job-1/audio/audio%3A1' },
-    { fieldName: 'audio:2', url: '/v1/jobs/job-1/audio/audio%3A2' },
-    { fieldName: 'original:audio:1', url: '/v1/jobs/job-1/audio/original%3Aaudio%3A1' },
-    { fieldName: 'original:audio:2', url: '/v1/jobs/job-1/audio/original%3Aaudio%3A2' }
-  ]
-});
-const draftResult: L0DraftResponse = {
-  rows: [{ id: 'row', lane: 'A', startSeconds: 0, endSeconds: 1, text: 'Hello' }],
-  summary: {}, models: {}
-};
-const timingResult: L0TimingResponse = {
-  taskId: 'remote-task', summary: { taskId: 'remote-task' }, models: {},
-  tracks: [
-    { lane: 'A', tokens: [{ id: 'remote-task:A:0', text: 'Hello', startSeconds: 0, endSeconds: 1 }], segments: [{ id: 'segment-1', startSeconds: 0, endSeconds: 1, startSample: 0, endSample: 16000, sampleRate: 16000 }], pcmSha256: 'a'.repeat(64), sampleRate: 16000 },
-    { lane: 'B', tokens: [], segments: [], pcmSha256: 'b'.repeat(64), sampleRate: 16000 }
-  ]
-};
+const enhancementModel = { id: ENHANCEMENT_MODEL_ID, sha256: 'e'.repeat(64), sourceGraphSha256: ENHANCEMENT_SOURCE_GRAPH_SHA256 };
 
 async function until(check: () => boolean): Promise<void> {
   for (let attempt = 0; attempt < 50; attempt += 1) {
@@ -66,27 +28,9 @@ function fixture(jobs: unknown[], ready = true) {
   const idle = Promise.withResolvers<void>();
   const dependencies: VolunteerDependencies = {
     settings: async () => ({ ...DEFAULT_SETTINGS, volunteerInferenceEnabled: true }),
-    ready: async () => ({ transcribe: ready, draft: ready }),
+    ready: async () => ready ? { enhancementModel } : {},
     runExclusive: async (action) => { calls.push('exclusive'); return action(); },
-    draft: async (timing, preserveRows) => {
-      assert.deepEqual(timing, timingResult);
-      calls.push('draft');
-      return preserveRows ? {
-        ...draftResult,
-        rows: preserveRows.map((row) => ({
-          id: row.rowId, lane: row.speakerKey,
-          startSeconds: row.startSeconds!, endSeconds: row.endSeconds!,
-          text: 'Preserved text'
-        }))
-      } : draftResult;
-    },
-    transcribe: async (_settings, _job, audio, _callbacks, taskId) => {
-      assert.equal(taskId, 'remote-task');
-      assert.deepEqual(audio.map((track) => track.speakerKey), ['A', 'B']);
-      calls.push('transcribe');
-      return timingResult;
-    },
-    enhance: async () => { assert.fail('ASR-only fixture must not enhance.'); },
+    enhance: async () => { assert.fail('The control-only fixture must not start GPU inference.'); },
     wait: async (_ms, signal) => {
       idle.resolve();
       if (signal.aborted) return;
@@ -103,8 +47,7 @@ function fixture(jobs: unknown[], ready = true) {
         return next ? Response.json(next) : new Response(null, { status: 204 });
       }
       if (path.includes('/audio/')) {
-        assert.equal((init.headers as Record<string, string>).Authorization, 'Bearer lease-secret');
-        return new Response(wav, { headers: { 'Content-Type': 'audio/wav' } });
+        assert.fail('The control-only fixture must not download audio.');
       }
       if (path === '/v1/jobs/job-1/complete') {
         completed.push(JSON.parse(init.body as string) as Record<string, unknown>);
@@ -116,116 +59,34 @@ function fixture(jobs: unknown[], ready = true) {
   return { dependencies, requests, completed, calls, idle: idle.promise };
 }
 
-test('punctuation lease uses cached timing without downloading audio and completes with credentials', async () => {
-  const harness = fixture([lease('draft')]);
-  const worker = createVolunteer(harness.dependencies);
-  assert.equal(worker.start().state, 'connecting');
-  assert.equal(worker.start().state, 'connecting');
-  await harness.idle;
-  assert.equal(worker.getStatus().state, 'connected');
-  assert.deepEqual(harness.calls, ['exclusive', 'draft']);
-  assert.deepEqual(harness.completed, [{
-    workerId: 'volunteer-1', token: 'worker-secret', leaseToken: 'lease-secret', result: draftResult
-  }]);
-  assert.deepEqual(harness.requests.map((request) => request.url.slice(PUBLIC_L0_BASE_URL.length)), [
-    '/v1/workers/register', '/v1/workers/lease', '/v1/jobs/job-1/complete'
-  ]);
-  worker.stop();
-  assert.equal(worker.getStatus().state, 'disabled');
-});
-
-for (const declaredLength of [true, false]) {
-  test(`fresh transcription hands a large cached-word draft lease through to completion (${declaredLength ? 'declared' : 'streamed'} size)`, async () => {
-    const sidecar = JSON.parse(readFileSync(new URL('./fixtures/e2e/e2e-tag.json', import.meta.url), 'utf8'));
-    const model = runtime.createE2EModel({ ...sidecar, geometry: { sample_rate: 16000, frame_stride_samples: 640 } });
-    const classes = model.config.angleClasses.length;
-    const units = Array.from({ length: 1000 }, (_, index) => ({ text: index === 0 ? 'Слово' : index === 999 ? 'слово.' : 'слово',
-      startFrame: 6 * index, endFrame: 6 * index + 5, angleProbs: Array(classes).fill(0) }));
-    const expectedText = units.map(unit => unit.text).join(' ');
-    const inputAudio = { decoder: 'native-wav' as const, decodedSampleRate: 16000, exactNativeRate: true };
-    const laneA = await runtime.assembleLane('remote-task', 'A', 'a'.repeat(64), [{ startSample: 0, endSample: 4_000_000 }],
-      [{ segmentIndex: 0, startSample: 0, endSample: 4_000_000, frameOriginSample: 0, frames: 6250, units }], model,
-      TEST_BUNDLE_IDENTITY, TEST_RUNTIME_BUILD_SHA256, inputAudio);
-    const laneB = await runtime.assembleLane('remote-task', 'B', 'b'.repeat(64), [], [], model,
-      TEST_BUNDLE_IDENTITY, TEST_RUNTIME_BUILD_SHA256, inputAudio);
-    const timing: L0TimingResponse = {
-      ...timingResult, models: { release: INFERENCE_RELEASE.id, execution: { bundleIdentity: TEST_BUNDLE_IDENTITY,
-        runtimeBuildSha256: TEST_RUNTIME_BUILD_SHA256, applicationSourceSha256: TEST_APPLICATION_SOURCE_SHA256 } },
-      tracks: [laneA.track, laneB.track]
-    };
-    const draftLease = { ...lease('draft'), payload: { taskId: timing.taskId, timing } };
-    const bytes = new TextEncoder().encode(JSON.stringify(draftLease));
-    assert.ok(bytes.byteLength > 64 * 1024 && bytes.byteLength < 16 * 1024 * 1024);
-    const harness = fixture([lease('transcribe')]);
-    const originalFetch = harness.dependencies.fetch, originalWait = harness.dependencies.wait;
-    harness.dependencies.transcribe = async () => timing;
-    harness.dependencies.draft = async cached => ({ ...draftResult, rows: runtime.renderTimingRows(cached, hydrateE2ETiming(cached, model), model).rows });
-    let leases = 0;
-    harness.dependencies.fetch = async (url, init) => {
-      if (url.endsWith('/v1/workers/lease') && ++leases === 2) {
-        let offset = 0;
-        return new Response(new ReadableStream({
-          pull(controller) {
-            if (offset === bytes.length) { controller.close(); return; }
-            const end = Math.min(offset + 4096, bytes.length);
-            controller.enqueue(bytes.slice(offset, end)); offset = end;
-          }
-        }), { headers: declaredLength ? { 'Content-Length': String(bytes.byteLength) } : {} });
-      }
-      return originalFetch(url, init);
-    };
-    harness.dependencies.wait = async (delay, signal) => {
-      if (delay === 1000 && harness.completed.length === 1) return;
-      return originalWait(delay, signal);
-    };
-    const worker = createVolunteer(harness.dependencies);
-    try {
-      worker.start();
-      await harness.idle;
-      assert.equal(harness.completed.length, 2, worker.getStatus().detail);
-      assert.equal(worker.getStatus().state, 'connected');
-      const draft = harness.completed[1].result as L0DraftResponse;
-      assert.equal(draft.rows[0].text, expectedText);
-      assert.equal(draft.rows[0].endSeconds, 250);
-    } finally { worker.stop(); }
-  });
-}
-
-test('preserveRows punctuates cached words while unsupported options report an error to the coordinator', async () => {
-  const row = { rowId: 'existing', speakerKey: 'A', startSeconds: 0, endSeconds: 1, text: '', index: 0 };
-  const first = fixture([lease('draft', { preserveRows: [row] })]);
-  const volunteer = createVolunteer(first.dependencies);
-  volunteer.start();
-  await first.idle;
-  assert.deepEqual(first.calls, ['exclusive', 'draft']);
-  assert.deepEqual((first.completed[0].result as L0DraftResponse).rows, [
-    { id: 'existing', lane: 'A', startSeconds: 0, endSeconds: 1, text: 'Preserved text' }
-  ]);
-  volunteer.stop();
-
-  const second = fixture([lease('draft', { preprocessing: 'afftdn' })]);
-  const rejected = createVolunteer(second.dependencies);
-  rejected.start();
-  await second.idle;
-  assert.match(second.completed[0].error as string, /Unsupported draft options/);
-  assert.deepEqual(second.calls, ['exclusive']);
-  rejected.stop();
-});
 
 
-test('no ready local models means no registration and unleased audio URLs are rejected', async () => {
+test('no ready ZipEnhancer means no registration even when ASR is available elsewhere', async () => {
   const harness = fixture([], false);
   const worker = createVolunteer(harness.dependencies);
   worker.start();
   await until(() => worker.getStatus().state === 'disabled');
   assert.equal(harness.requests.length, 0);
-  assert.throws(() => parseLease({
-    ...lease('draft'), audio: [{ fieldName: 'audio:1', url: 'https://other.example/audio.wav' }]
-  }), /cannot include audio/);
 });
 
+for (const operation of ['draft', 'transcribe']) {
+  test(`${operation} coordinator leases are rejected before downloading any audio`, async () => {
+    const unsupported = { jobId: 'job-1', leaseToken: 'lease-secret', operation,
+      payload: { taskId: 'remote-task' }, audio: [{ fieldName: 'audio:1', url: '/v1/jobs/job-1/audio/audio%3A1' }] };
+    assert.throws(() => parseLease(unsupported), /Invalid volunteer lease/);
+    const harness = fixture([unsupported]);
+    const worker = createVolunteer(harness.dependencies);
+    worker.start();
+    await harness.idle;
+    assert.equal(worker.getStatus().state, 'error');
+    assert.equal(harness.requests.some(request => request.url.includes('/audio/')), false);
+    assert.deepEqual(harness.calls, []);
+    worker.stop();
+  });
+}
+
 test('saved swarm opt-out prevents registration even with ready local models', async () => {
-  const harness = fixture([lease('draft')]);
+  const harness = fixture([]);
   harness.dependencies.settings = async () => ({
     ...DEFAULT_SETTINGS, volunteerInferenceEnabled: false
   });
@@ -271,24 +132,18 @@ test('expired worker credentials re-register before another lease and back off b
   worker.stop();
 });
 
-test('a busy volunteer does not request a second lease before finishing the first', async () => {
-  const harness = fixture([lease('draft'), lease('draft')]);
-  const { promise, resolve } = Promise.withResolvers<void>();
-  const draftStarted = Promise.withResolvers<void>();
-  const originalDraft = harness.dependencies.draft;
-  harness.dependencies.draft = async (...args) => {
-    draftStarted.resolve();
-    await promise;
-    return originalDraft(...args);
-  };
+test('a busy enhancement volunteer cannot admit a second lease before the first completes', async () => {
+  const harness = await enhancementFixture();
+  const pending = Promise.withResolvers<EnhancedAudioBatch>();
+  const started = Promise.withResolvers<void>();
+  harness.dependencies.enhance = async () => { started.resolve(); return pending.promise; };
   const worker = createVolunteer(harness.dependencies);
   worker.start();
-  await draftStarted.promise;
+  await started.promise;
   assert.equal(worker.getStatus().state, 'busy');
-  assert.ok(harness.calls.includes('exclusive'));
-  assert.equal(harness.requests.filter((request) => request.url.endsWith('/v1/workers/lease')).length, 1);
+  assert.equal(harness.requests.filter(request => request.url.endsWith('/v1/workers/lease')).length, 1);
   assert.equal(harness.completed.length, 0);
-  resolve();
+  pending.resolve(harness.result);
   await harness.idle;
   assert.equal(harness.completed.length, 1);
   worker.stop();
@@ -324,7 +179,6 @@ test('service worker defers capability admission to offscreen and stops on disab
 });
 
 
-const enhancementModel = { id: ENHANCEMENT_MODEL_ID, sha256: 'e'.repeat(64), sourceGraphSha256: ENHANCEMENT_SOURCE_GRAPH_SHA256 };
 
 async function enhancementFixture() {
   const bytes = encodeEnhancementWav(new Float32Array([0, 0.25, -0.25, 0]), 16000, 4);
@@ -334,7 +188,8 @@ async function enhancementFixture() {
     sourceSha256: sha256, sampleRate: 16000, frameCount: 4
   }));
   const enhancementLease = { jobId: 'job-1', leaseToken: 'lease-secret', operation: 'enhance',
-    payload: { taskId: 'remote-task', model: enhancementModel, tracks }, audio: lease('transcribe').audio.filter(entry => entry.fieldName.startsWith('audio:')) };
+    payload: { taskId: 'remote-task', model: enhancementModel, tracks },
+    audio: tracks.map(track => ({ fieldName: track.fieldName, url: `/v1/jobs/job-1/audio/${encodeURIComponent(track.fieldName)}` })) };
   const result: EnhancedAudioBatch = { provider: 'browser-local', model: enhancementModel.id, modelSha256: enhancementModel.sha256,
     tracks: tracks.map(({ fieldName: _fieldName, ...track }) => ({
       bytes, metadata: { ...track, mimeType: 'audio/wav', wavSha256: sha256, totalBytes: bytes.byteLength, chunkCount: 1 }
@@ -345,7 +200,7 @@ async function enhancementFixture() {
   });
   const progress: unknown[] = [];
   let uploaded: FormData | undefined;
-  harness.dependencies.ready = async () => ({ transcribe: false, draft: false, enhancementModel });
+  harness.dependencies.ready = async () => ({ enhancementModel });
   harness.dependencies.enhance = async (audio, onProgress, options) => {
     harness.calls.push('enhance');
     assert.deepEqual(audio.map(track => track.trackId), tracks.map(track => track.trackId));
@@ -392,6 +247,11 @@ test('enhancement-only GPU volunteer registers without ASR, reports real chunks,
   assert.deepEqual(JSON.parse(String(harness.requests[0].init.body)).operations, ['enhance']);
   assert.deepEqual(JSON.parse(String(harness.requests[0].init.body)).enhancementModel, enhancementModel);
   assert.equal(JSON.parse(String(harness.requests[0].init.body)).clientId, getEnhancementClientId());
+  const registration = JSON.parse(String(harness.requests[0].init.body));
+  assert.equal(registration.modelBundleSchema, 'babel-browser-model-bundle-v3');
+  assert.equal(registration.protocolVersion, 3);
+  assert.equal(registration.modelRelease, INFERENCE_RELEASE.remoteReleaseId);
+  assert.equal(new Headers(harness.requests[0].init.headers).get('X-Babel-Inference-Release'), INFERENCE_RELEASE.remoteReleaseId);
   assert.deepEqual(harness.calls, ['exclusive', 'enhance']);
   assert.equal(harness.progress.length, 6);
   assert.deepEqual(harness.progress[0], { workerId: 'volunteer-1', token: 'worker-secret', leaseToken: 'lease-secret',
@@ -401,6 +261,13 @@ test('enhancement-only GPU volunteer registers without ASR, reports real chunks,
   assert.deepEqual(Array.from(uploaded.keys()).sort(), ['audio:1', 'audio:2', 'payload']);
   assert.deepEqual(new Uint8Array(await (uploaded.get('audio:1') as Blob).arrayBuffer()), harness.bytes);
   assert.equal((harness.completed[0].result as EnhancedAudioBatch).modelSha256, enhancementModel.sha256);
+  const status = worker.getStatus();
+  assert.equal(status.completedJobs, 1);
+  assert.equal(status.failedJobs, 0);
+  assert.equal(status.receipts?.[0].jobId, 'job-1');
+  assert.equal(status.receipts?.[0].ok, true);
+  assert.equal(JSON.stringify(status).includes('lease-secret'), false);
+  assert.equal(JSON.stringify(status).includes('worker-secret'), false);
   worker.stop();
 });
 
@@ -409,10 +276,13 @@ test('volunteer uses only the normalized saved coordinator for registration, aud
   const originalFetch = harness.dependencies.fetch;
   const urls: string[] = [];
   harness.dependencies.settings = async () => ({ ...DEFAULT_SETTINGS, volunteerInferenceEnabled: true,
+    l0CustomBaseUrl: 'https://asr-only.example', remoteInferenceApiKey: 'never-for-sharing',
     audioEnhancementBaseUrl: 'http://127.0.0.1:8976/private/?discard=yes#fragment' });
   harness.dependencies.fetch = async (url, init) => {
     urls.push(url);
     assert.equal(init.redirect, 'error');
+    assert.equal(new Headers(init.headers).has('X-Babel-Remote-Key'), false);
+    assert.equal(String(JSON.stringify(init.body)).includes('never-for-sharing'), false);
     return originalFetch(url.replace('http://127.0.0.1:8976/private', PUBLIC_L0_BASE_URL), init);
   };
   const worker = createVolunteer(harness.dependencies);
@@ -425,7 +295,7 @@ test('volunteer uses only the normalized saved coordinator for registration, aud
 
 test('enhancement lease rejects mismatched model admission before fetching audio or invoking inference', async () => {
   const harness = await enhancementFixture();
-  harness.dependencies.ready = async () => ({ transcribe: false, draft: false, enhancementModel: { ...enhancementModel, sha256: 'f'.repeat(64) } });
+  harness.dependencies.ready = async () => ({ enhancementModel: { ...enhancementModel, sha256: 'f'.repeat(64) } });
   const worker = createVolunteer(harness.dependencies);
   worker.start();
   await harness.idle;
@@ -512,8 +382,7 @@ test('volunteer admits GPU-only enhancement without an external provider or ASR 
   assert.equal((await defaultVolunteerDependencies.ready()).enhancementModel, undefined);
   available = true;
   const admission = await defaultVolunteerDependencies.ready();
-  assert.equal(admission.transcribe, false);
-  assert.equal(admission.draft, false);
+  assert.deepEqual(Object.keys(admission), ['enhancementModel']);
   assert.ok(admission.enhancementModel);
   assert.equal(requested, 2);
 });

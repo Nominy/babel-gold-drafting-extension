@@ -904,7 +904,12 @@ test('public verification rejects private schemas, partial counts and foreign co
   const document = JSON.parse(new TextDecoder().decode(bundle.contents['e2e/verification.json']));
   const pins = Object.fromEntries(bundle.manifest.files.map(file => [file.path, file.sha256]));
   await validatePublicE2EVerification(document, INFERENCE_RELEASE.e2e.checkpointSha256, pins, { allowPrivateValidation: true });
-  await assert.rejects(validatePublicE2EVerification(document, INFERENCE_RELEASE.e2e.checkpointSha256, pins), /private\/development build/);
+  const unapproved = { ...document, productionApproved: false, validationOnly: true };
+  delete unapproved.qualityApproval;
+  delete unapproved.qualityApprovalSha256;
+  delete unapproved.inferenceClosureSha256;
+  await assert.rejects(validatePublicE2EVerification(unapproved, INFERENCE_RELEASE.e2e.checkpointSha256, pins), /private\/development build/);
+  await validatePublicE2EVerification(unapproved, INFERENCE_RELEASE.e2e.checkpointSha256, pins, { allowPrivateValidation: true });
   const changes: Array<(value: typeof document) => void> = [
     value => { value.schema = 'babel-e2e-private-verification-v1'; },
     value => { value.pass = false; },
@@ -987,6 +992,9 @@ test('production approval schema binds the exact inference closure and executing
   Object.assign(globalThis, { __BABEL_APPLICATION_SOURCE_SHA256__: applicationSourceSha256, __BABEL_ORT_RUNTIME_BUILD_SHA256__: runtimeBuildSha256 });
   try {
     receipt.productionApproved = true; receipt.validationOnly = false;
+    delete receipt.qualityApproval;
+    delete receipt.qualityApprovalSha256;
+    delete receipt.inferenceClosureSha256;
     await assert.rejects(validatePublicE2EVerification(receipt, INFERENCE_RELEASE.e2e.checkpointSha256, pins, { allowPrivateValidation: true }), /quality approval/);
     const closure = { schema: 'babel-e2e-inference-closure-v1',
       assets: Object.fromEntries(Object.entries(pins).filter(([name]) => !excluded.includes(name))),

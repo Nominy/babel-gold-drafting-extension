@@ -7,9 +7,9 @@ import { JSDOM } from 'jsdom';
 
 import type { OptionsDependencies } from '../src/options/options';
 import type { CachedBundleDescriptor } from '../src/core/local-model-bundle';
-import { createSyntheticPrivateBundle } from './fixtures/local-model-bundle';
+import { createSyntheticPrivateBundle, SYNTHETIC_APPLICATION_SOURCE_SHA256 } from './fixtures/local-model-bundle';
 // Intentionally exercise module initialization with private-build defines before settings is evaluated.
-Object.assign(globalThis, { __BABEL_PRIVATE_VALIDATION_BUILD__: true, __BABEL_APPLICATION_SOURCE_SHA256__: '6'.repeat(64) });
+Object.assign(globalThis, { __BABEL_PRIVATE_VALIDATION_BUILD__: true, __BABEL_APPLICATION_SOURCE_SHA256__: SYNTHETIC_APPLICATION_SOURCE_SHA256 });
 const TEST_BUNDLE = createSyntheticPrivateBundle('options-admission');
 const { assertLocalModelTestEvidence, boot } = await import('../src/options/options');
 const { getCachedBundleDescriptor, getLocalModelStatus } = await import('../src/core/local-model-bundle');
@@ -57,7 +57,7 @@ function e2eExecution(bundleIdentity: string, graphs: Record<string, string> = I
       segmentationSha256: (SOURCE.e2e as Record<string, string>).segmentationSha256 },
     bundleIdentity,
     runtimeBuildSha256: '5'.repeat(64), // Declared unit-test backend, not production GPU evidence.
-    applicationSourceSha256: '6'.repeat(64),
+    applicationSourceSha256: SYNTHETIC_APPLICATION_SOURCE_SHA256,
     stageTimingsMs: {},
     adapter: { isFallbackAdapter: false, shaderF16: true, vendor: 'unit-fixture', architecture: 'unit-fixture',
       device: 'unit-fixture', description: 'Admission fixture, not WebGPU proof',
@@ -352,7 +352,6 @@ test('supplied public-domain sample marks readiness only after complete current-
   assert.equal(suppliedTest.disabled, false);
   assert.equal(dom.window.document.querySelector<HTMLInputElement>('#localModelTestAudio')!.disabled, false,
     'A verified ready bundle unlocks own-audio selection, but not activation before e2e WebGPU evidence');
-  assert.match(status.textContent ?? '', /PRIVATE VALIDATION ONLY.*productionApproved:false/);
 
   suppliedTest.click();
   await waitForLocalOperation(dom);
@@ -375,9 +374,8 @@ test('supplied public-domain sample marks readiness only after complete current-
   await waitForLocalOperation(dom);
   assert.equal(inferenceCalls, 4);
   assert.equal((await getLocalModelStatus(FIXED_BASE_URL)).tested, true);
-  assert.match(status.textContent ?? '', /PRIVATE VALIDATION ONLY.*productionApproved:false/);
-  assert.equal((await getCachedBundleDescriptor(FIXED_BASE_URL))!.verification.productionApproved, false,
-    'actual hardware readiness cannot upgrade quality approval');
+  assert.equal((await getCachedBundleDescriptor(FIXED_BASE_URL))!.verification.productionApproved, TEST_BUNDLE.verification.productionApproved,
+    'hardware readiness cannot change the independently admitted quality approval');
   save.click();
   await waitForImmediate();
   const storedSettings = storage.getStoredSettings();
@@ -638,7 +636,7 @@ test('sample proof requires the e2e-tag diagnostic bound to the installed releas
     ['other sidecar', { ...proof, model: { ...proof.model, sidecarSha256: '0'.repeat(64) } }],
     ['other frontend', { ...proof, model: { ...proof.model, frontendSha256: '0'.repeat(64) } }],
     ['other segmentation', { ...proof, model: { ...proof.model, segmentationSha256: '0'.repeat(64) } }],
-    ['hardware cannot upgrade deployment approval', { ...proof, verification: { ...proof.verification, productionApproved: true } } as unknown as ExecutionDiagnostic],
+    ['hardware cannot change deployment approval', { ...proof, verification: { ...proof.verification, productionApproved: !proof.verification.productionApproved } } as unknown as ExecutionDiagnostic],
     ['unverified later run', { ...proof, placementAudit: { ...proof.placementAudit,
       graphs: proof.placementAudit.graphs.map(graph => ({ ...graph, executedRuns: graph.verifiedRuns + 1 })) } }],
     ['stale bundle', { ...proof, bundleIdentity: 'previous-identity' }],
@@ -804,8 +802,8 @@ test('remote enhancement remains available independently of This PC ASR', async 
   ]);
 });
 
-test('private build authority is restricted to the exact pinned loopback supplier', () => {
-  assert.equal(permitsPrivateLocalValidation(FIXED_BASE_URL), true);
+test('a private build flag cannot admit an unapproved public release or its old loopback supplier', () => {
+  assert.equal(permitsPrivateLocalValidation('http://127.0.0.1:8798/local-model'), false);
   assert.equal(permitsPrivateLocalValidation('https://models.example.test/local-model'), false);
   for (const mutate of [
     (url: URL) => { url.port = url.port === '8799' ? '8798' : '8799'; },

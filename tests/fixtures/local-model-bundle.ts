@@ -3,6 +3,14 @@ import { readFileSync } from 'node:fs';
 import { INFERENCE_RELEASE } from '../../src/core/inference-release';
 import type { LocalModelVerification } from '../../src/core/types';
 
+const fixtureSources = Object.fromEntries(['src/core/local-e2e-lm.ts', 'src/core/local-e2e-decoder.ts',
+  'src/core/local-e2e-text.ts', 'src/core/local-e2e-tag.ts', 'src/core/local-e2e-numerals.ts',
+  'scripts/e2e-tag-parity.ts'].map(name => [name, 'a'.repeat(64)]));
+const canonicalFixtureSha = (value: unknown) => createHash('sha256').update(JSON.stringify(value, (_key, item) =>
+  item && typeof item === 'object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item)).digest('hex');
+export const SYNTHETIC_APPLICATION_SOURCE_SHA256 = canonicalFixtureSha({ schema: 'babel-e2e-inference-sources-v1', files: fixtureSources });
+
 export interface SyntheticPrivateBundle {
   manifest: { schema: string; releaseId: string; targetBytes: number; totalBytes: number;
     files: Array<{ path: string; bytes: number; sha256: string }>; source: { e2e: Record<string, string> } };
@@ -54,7 +62,7 @@ export function createSyntheticPrivateBundle(label: string, options: {
       hann: new Array(400).fill(0), filterbank: new Array(64 * 257).fill(0) }, parity: { pass: true } }));
   const comparison = { testedClips: 1, passedClips: 1, shapeAgreementClips: 1, finiteClips: 1, maxAbsError: 0, atol: 0, rtol: 0 };
   const publicVerification = { schema: 'babel-e2e-public-verification-v1', profile: 'strict-tensor-parity-v1',
-    pass: true, complete: true, strictNumericPass: true, validationOnly: true, productionApproved: false,
+    pass: true, complete: true, strictNumericPass: true, validationOnly: false, productionApproved: true,
     privateVerificationSha256: sha(bytes(`synthetic-private-verification:${label}`)), checkpointSha256: INFERENCE_RELEASE.e2e.checkpointSha256,
     files: { 'e2e-tag.fp16.onnx': graph.sha256, 'e2e-tag.json': sidecarSha256, 'asr-frontend.json': frontendSha256 },
     counts: { requestedClips: 1, completedClips: 1, passedClips: 1 },
@@ -69,6 +77,28 @@ export function createSyntheticPrivateBundle(label: string, options: {
   contents['e2e/lm-verification.json'] = bytes(JSON.stringify({ schema: 'babel-e2e-public-lm-verification-v1', pass: true, complete: true,
     privateParitySha256: sha(bytes(`synthetic-private-lm-parity:${label}`)), lmSha256, sidecarSha256, decoderContractSha256, search, searchSha256,
     counts: { clips: 1, identical: 1, frames: 10, fallbackClips: 0, mismatches: 0 } }));
+  // In-memory test authority, not a release approval or evidence generated from real recordings.
+  // Public supplier tests exercise production admission, not a localhost-only exception.
+  const metadata: Record<string, true> = { 'manifest.json': true, 'e2e/verification.json': true,
+    'e2e/lm-verification.json': true, 'e2e/quality-approval.json': true,
+    'e2e/opmath-derivation.json': true, 'e2e/linear-derivation.json': true };
+  const closure = { schema: 'babel-e2e-inference-closure-v1',
+    assets: Object.fromEntries(paths.filter(name => !Object.hasOwn(metadata, name)).map(name => [name, sha(contents[name])])),
+    runtimeBuildSha256: '5'.repeat(64), applicationSources: fixtureSources };
+  const inferenceClosureSha256 = canonicalFixtureSha(closure), qualityApprovalSha256 = sha(bytes(`synthetic-owner-approval:${label}`));
+  Object.assign(globalThis, { __BABEL_APPLICATION_SOURCE_SHA256__: SYNTHETIC_APPLICATION_SOURCE_SHA256,
+    __BABEL_ORT_RUNTIME_BUILD_SHA256__: closure.runtimeBuildSha256 });
+  Object.assign(publicVerification, { qualityApprovalSha256, inferenceClosureSha256, qualityApproval: {
+    schema: 'babel-e2e-public-owner-release-approval-v1', method: 'explicit-owner-test-drive-approval', complete: true,
+    privateApprovalSha256: qualityApprovalSha256, ownerDecisionSha256: sha(bytes(`synthetic-owner-decision:${label}`)),
+    inferenceClosure: closure, inferenceClosureSha256, applicationSourceSha256: SYNTHETIC_APPLICATION_SOURCE_SHA256,
+    evidence: Object.fromEntries(['historicalBrowserResultsSha256', 'historicalBrowserIdentitySha256',
+      'historicalBrowserScoreSha256', 'corpusSha256', 'segmentationReportSha256'].map(name => [name, 'd'.repeat(64)])),
+    coverage: { historicalBrowserClips: 2760, segmentationTasks: 112, automatedCurrentBuildNativeProof: false, ownerReleaseApproved: true },
+    historicalApplicationSourceSha256: 'e'.repeat(64), historicalEvidenceMatchesCurrentApplication: false,
+    historicalRegressionsObserved: 1, scoringMode: 'historical-literal-hypothesis'
+  } });
+  contents['e2e/verification.json'] = bytes(JSON.stringify(publicVerification));
   const files = paths.map(path => ({ path, bytes: contents[path].byteLength, sha256: sha(contents[path]) }));
   const graphPins = INFERENCE_RELEASE.graphs as Record<string, string>, resourcePins = INFERENCE_RELEASE.resources as Record<string, string>;
   for (const file of files) (Object.hasOwn(graphPins, file.path) ? graphPins : resourcePins)[file.path] = file.sha256;
@@ -78,7 +108,8 @@ export function createSyntheticPrivateBundle(label: string, options: {
   const manifest = { schema: INFERENCE_RELEASE.bundleSchema, releaseId: INFERENCE_RELEASE.id, targetBytes: INFERENCE_RELEASE.bundleTargetBytes,
     totalBytes: files.reduce((total, file) => total + file.bytes, 0), files, source: { e2e: { ...e2e } } };
   const verification: LocalModelVerification = { profile: 'strict-tensor-parity-v1', strictNumericPass: true,
-    validationOnly: true, productionApproved: false, evaluatedClips: 1, strictComparisonPassedClips: 1,
-    privateVerificationSha256: publicVerification.privateVerificationSha256 };
+    validationOnly: false, productionApproved: true, evaluatedClips: 1, strictComparisonPassedClips: 1,
+    privateVerificationSha256: publicVerification.privateVerificationSha256, qualityApprovalSha256, inferenceClosureSha256,
+    approvalMethod: 'explicit-owner-test-drive-approval' };
   return { manifest, contents, verification };
 }

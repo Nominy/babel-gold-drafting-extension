@@ -20,8 +20,8 @@ runs:
         test -n "$HELPER_CHECKOUT_KEY"
         key_dir="$(mktemp -d)"
         trap 'rm -rf "$key_dir"' EXIT
-        printf '%s\n' "$SHARED_CHECKOUT_KEY" > "$key_dir/shared"
-        printf '%s\n' "$HELPER_CHECKOUT_KEY" > "$key_dir/helper"
+        printf '%s\n' "$SHARED_CHECKOUT_KEY" | tr -d '\r' > "$key_dir/shared"
+        printf '%s\n' "$HELPER_CHECKOUT_KEY" | tr -d '\r' > "$key_dir/helper"
         chmod 600 "$key_dir/shared" "$key_dir/helper"
         mkdir -p ~/.ssh ../../shared
         ssh-keyscan github.com >> ~/.ssh/known_hosts

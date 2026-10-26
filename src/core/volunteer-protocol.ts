@@ -1,7 +1,18 @@
+import type { EnhancementWorkerProgress } from './audio-enhancement-swarm-protocol';
+
 export type VolunteerState = 'disabled' | 'connecting' | 'connected' | 'busy' | 'error';
 export interface VolunteerStatus {
   state: VolunteerState;
   detail?: string;
+  jobId?: string;
+  downloadedTracks?: number;
+  totalTracks?: number;
+  progress?: EnhancementWorkerProgress;
+  lastActivityAt?: string;
+  sessionId?: string;
+  completedJobs?: number;
+  failedJobs?: number;
+  receipts?: Array<{ sequence: number; jobId: string; ok: boolean; completedAt: string }>;
 }
 
 export type VolunteerMessage =
