@@ -11,6 +11,7 @@ export interface ErrorTaskComparison {
   humanText: string; humanSpanStart: number; humanSpanEnd: number;
   machineText: string; machineSpanStart: number; machineSpanEnd: number;
   styleGuide?: ErrorTaskStyleGuide;
+  asrText?: string;
 }
 export interface ErrorLabelDraft {
   capturesWholeError: boolean; meaningChanged: boolean; humanTranscriptWrong: boolean; categoryKeys: string[];
@@ -31,7 +32,7 @@ export interface ErrorTaskCancelEnvelope { type: 'cancel'; version: 1; requestId
 export interface ErrorTaskProgress {
   phase: 'validating' | 'cache' | 'waiting-provider' | 'persisting' | 'adapting';
   elapsedMs: number; completed: number; total: 1;
-  // Decisions and MAI are nonstreaming. No generated-token progress is available.
+  // Decisions and MAI use complete responses. Generated-token progress is unavailable.
   providerStreaming: false;
 }
 export type ErrorTaskResponseEnvelope =
@@ -69,9 +70,11 @@ export function isErrorTaskRequest(value: unknown): value is ErrorTaskRequest {
       audio.startSeconds < 0 || audio.endSeconds <= audio.startSeconds || audio.endSeconds - audio.startSeconds > 10) return false;
   const c = value.comparison;
   if (c === undefined) return value.operation === 'align';
-  if (!object(c) || !exact(c, ['language', 'humanText', 'humanSpanStart', 'humanSpanEnd', 'machineText', 'machineSpanStart', 'machineSpanEnd', 'styleGuide']) ||
+  if (!object(c) || !exact(c, ['language', 'humanText', 'humanSpanStart', 'humanSpanEnd', 'machineText', 'machineSpanStart', 'machineSpanEnd', 'styleGuide', 'asrText']) ||
       typeof c.language !== 'string' || !/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/u.test(c.language)) return false;
-  if (value.operation === 'draft' ? !isErrorTaskStyleGuide(c.styleGuide) : c.styleGuide !== undefined) return false;
+  if (value.operation === 'draft'
+    ? !isErrorTaskStyleGuide(c.styleGuide) || typeof c.asrText !== 'string' || !c.asrText.trim() || c.asrText.length > 16_000
+    : c.styleGuide !== undefined || c.asrText !== undefined) return false;
   return ['human', 'machine'].every((side) => {
     const text = c[`${side}Text`], start = c[`${side}SpanStart`], end = c[`${side}SpanEnd`];
     return typeof text === 'string' && text.length <= 16_000 && typeof start === 'number' && typeof end === 'number' &&

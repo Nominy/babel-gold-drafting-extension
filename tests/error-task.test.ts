@@ -2,12 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import {
-  createErrorTaskBroker, validateErrorTaskWav, parseErrorTaskDecisions, buildErrorTaskDecisionsBody,
+  createErrorTaskBroker, validateErrorTaskWav, parseErrorTaskDraftResponse, buildErrorTaskDraftBody,
   assertErrorTaskSender, ERROR_TASK_MAI_MODEL, ERROR_TASK_CLEF_MODEL
 } from '../src/background/error-task-broker';
 import { createErrorTaskClient } from '../src/core/error-task-client';
 import {
-  ERROR_TASK_CATEGORY_KEYS, ERROR_TASK_PORT_NAME, ErrorTaskError, isErrorTaskRequest, validErrorTaskCategories, parseErrorLabelDraft,
+  ERROR_TASK_PORT_NAME, ErrorTaskError, isErrorTaskRequest, parseErrorLabelDraft,
   type ErrorTaskRequest, type ErrorTaskProgress
 } from '../src/core/error-task-protocol';
 import type { MaiStore } from '../src/background/mai-store';
@@ -33,16 +33,17 @@ function request(operation: 'align' | 'draft' = 'draft'): ErrorTaskRequest {
   return { operation, identity: { reviewActionId: 'review-1', diffId: 'diff-1', annotationId: 'segment-1', trackId: 'speaker-1' },
     audio: { wavBase64: Buffer.from(wav()).toString('base64'), startSeconds: 20, endSeconds: 21 },
     comparison: { language: 'ru', humanText: 'да', humanSpanStart: 0, humanSpanEnd: 2, machineText: 'нет', machineSpanStart: 0, machineSpanEnd: 3,
-      ...(operation === 'draft' ? { styleGuide: { ...styleGuide } } : {}) } };
+      ...(operation === 'draft' ? { styleGuide: { ...styleGuide }, asrText: 'да' } : {}) } };
 }
-function decisions(positive = ['different_word'], capturesWholeError = true) {
-  const answers: Record<string, { type: string; noul: number }> = {
-    capturesWholeError: { type: 'noul', noul: capturesWholeError ? 0.9 : 0.1 },
-    meaningChanged: { type: 'noul', noul: 0.8 }, humanTranscriptWrong: { type: 'noul', noul: 0.2 }
-  };
-  for (const key of ERROR_TASK_CATEGORY_KEYS) answers[`category_${key}`] = { type: 'noul', noul: positive.includes(key) ? 0.9 : 0.1 };
-  return { answers, id: 'gen-dec-test', model: ERROR_TASK_CLEF_MODEL, provider: 'Cloudflare',
-    usage: { input_tokens: 500, output_tokens: 0, cost: 0.001 } };
+function decisions(categoryKeys = ['different_word'], capturesWholeError = true) {
+  const choice = (value: string) => ({ type: 'choice', choice: value });
+  return { id: 'gen-dec-test', model: ERROR_TASK_CLEF_MODEL, answers: {
+    errorOutsideHighlight: choice(capturesWholeError ? 'no' : 'yes'),
+    onlyNonSemanticDifference: choice('no'), humanTranscriptWrong: choice('no'),
+    primaryCategory: choice(categoryKeys[0] ?? 'none'),
+    hasSecondaryCategory: choice(categoryKeys.length > 1 ? 'yes' : 'no'),
+    secondaryCategory: choice(categoryKeys[1] ?? 'none')
+  }, usage: { input_tokens: 500, output_tokens: 0, cost: 0.001 } };
 }
 function storeHarness() {
   const records = new Map<string, unknown>();
@@ -60,51 +61,51 @@ function firstRecordStatus(records: Map<string, unknown>) {
 function harness(provider: (url: string, init: RequestInit) => Response | Promise<Response>, store = storeHarness().store) {
   let calls = 0;
   const broker = createErrorTaskBroker({ extensionId: sender.id!, store,
-    loadSettings: async () => ({ executionLocation: 'local', openRouterApiKey: secret }),
+    loadSettings: async () => ({ openRouterApiKey: secret }),
     fetch: (async (url: string | URL | Request, init: RequestInit) => { calls++; return provider(String(url), init); }) as typeof fetch });
   return { broker, calls: () => calls };
 }
 const native = { model: ERROR_TASK_MAI_MODEL, text: 'Да.', words: [{ word: 'Да.', start: 0.1, end: 0.6 }] };
 
 // The tests below use only injected fetch implementations; no provider calls.
-test('complete choices-only questions, native order, threshold and all pair restrictions', () => {
-  const input = request();
-  const body = buildErrorTaskDecisionsBody(input.comparison!, input.audio);
-  assert.equal(body.model, ERROR_TASK_CLEF_MODEL);
-  assert.equal(Object.keys(body.questions).length, ERROR_TASK_CATEGORY_KEYS.length + 3);
-  assert.equal(Object.hasOwn(body.questions, 'notes'), false);
-  assert.equal(Object.hasOwn(body.questions, 'otherIssues'), false);
-  assert.deepEqual(body.provider, { allow_fallbacks: false });
-  assert.deepEqual(parseErrorTaskDecisions(decisions()), { capturesWholeError: true, meaningChanged: true, humanTranscriptWrong: false, categoryKeys: ['different_word'] });
-  assert.deepEqual(parseErrorTaskDecisions(decisions(['false_starts', 'dates', 'different_word'])).categoryKeys, ['false_starts', 'dates']);
-  assert.deepEqual(parseErrorTaskDecisions(decisions(['hard_to_hear', 'dates'])).categoryKeys, ['hard_to_hear']);
-  assert.deepEqual(parseErrorTaskDecisions(decisions([], false)).categoryKeys, []);
-  assert.throws(() => parseErrorTaskDecisions(decisions([])), /no applicable category/);
-  const malformed = decisions();
-  delete malformed.answers.category_typo;
-  assert.throws(() => parseErrorTaskDecisions(malformed), /incomplete/);
-  const invalid = decisions(); invalid.answers.meaningChanged.noul = NaN;
-  assert.throws(() => parseErrorTaskDecisions(invalid), /probabilities/);
-  const extra = decisions(); extra.answers.notes = { type: 'noul', noul: 1 };
-  assert.throws(() => parseErrorTaskDecisions(extra), /unexpected/);
-  const boundary = decisions(); boundary.answers.humanTranscriptWrong.noul = 0.5;
-  assert.equal(parseErrorTaskDecisions(boundary).humanTranscriptWrong, true);
-  assert.equal(validErrorTaskCategories(['dates', 'affix']), false);
-  assert.equal(validErrorTaskCategories(['word_added_or_dropped', 'affix']), true);
-  assert.equal(validErrorTaskCategories(['different_word', 'not_sure']), true);
-  assert.equal(validErrorTaskCategories(['hard_to_hear', 'not_sure']), false);
-  assert.equal(validErrorTaskCategories(['named_entities', 'homophones']), false);
-  assert.equal(validErrorTaskCategories(['dates', 'dates']), false);
-  assert.equal(validErrorTaskCategories(['unknown']), false);
-  assert.equal(validErrorTaskCategories(['dates', 'times', 'currency']), false);
-  // Every possible double-positive output obeys the recovered native predicate.
-  for (const first of ERROR_TASK_CATEGORY_KEYS) for (const second of ERROR_TASK_CATEGORY_KEYS) {
-    assert.ok(validErrorTaskCategories(parseErrorTaskDecisions(decisions([first, second])).categoryKeys));
+test('atomic choices compose the native booleans and gate a separate second error type', () => {
+  const payload = decisions(['spelling', 'affix']);
+  payload.answers.hasSecondaryCategory.choice = 'no';
+  payload.answers.onlyNonSemanticDifference.choice = 'yes';
+  assert.deepEqual(parseErrorTaskDraftResponse(payload), {
+    capturesWholeError: true, meaningChanged: false, humanTranscriptWrong: false, categoryKeys: ['spelling']
+  });
+  payload.answers.errorOutsideHighlight.choice = 'yes';
+  payload.answers.onlyNonSemanticDifference.choice = 'no';
+  payload.answers.humanTranscriptWrong.choice = 'yes';
+  assert.deepEqual(parseErrorTaskDraftResponse(payload), {
+    capturesWholeError: false, meaningChanged: true, humanTranscriptWrong: true, categoryKeys: []
+  });
+  assert.deepEqual(parseErrorTaskDraftResponse(decisions(['word_added_or_dropped', 'affix'])).categoryKeys, ['word_added_or_dropped', 'affix']);
+});
+
+test('missing or incompatible category choices are rejected rather than repaired', () => {
+  for (const keys of [[], ['hard_to_hear', 'dates'], ['dates', 'affix'], ['named_entities', 'homophones'], ['dates', 'dates'], ['unknown']]) {
+    assert.throws(() => parseErrorTaskDraftResponse(decisions(keys)), (error) => error instanceof ErrorTaskError && error.code === 'invalid-provider-response');
   }
+  const absent = decisions(); absent.answers.hasSecondaryCategory.choice = 'yes';
+  assert.throws(() => parseErrorTaskDraftResponse(absent), (error) => error instanceof ErrorTaskError && error.code === 'invalid-provider-response');
+});
+
+test('incomplete answers, unrequested free text and legacy response types cannot fill choices', () => {
+  const valid = decisions();
+  const { secondaryCategory: _removed, ...incomplete } = valid.answers;
+  for (const payload of [
+    { choices: [{ message: { role: 'assistant', content: '{}' } }] },
+    { ...valid, answers: incomplete },
+    { ...valid, answers: { ...valid.answers, notes: { type: 'choice', choice: 'yes' } } },
+    { ...valid, answers: { ...valid.answers, errorOutsideHighlight: { type: 'noul', noul: 0.7 } } },
+    { ...valid, answers: { ...valid.answers, humanTranscriptWrong: { type: 'choice', choice: 'maybe' } } }
+  ]) assert.throws(() => parseErrorTaskDraftResponse(payload), (error) => error instanceof ErrorTaskError && error.code === 'invalid-provider-response');
 });
 
 test('native application parser validates exact choices and returns an independent snapshot', () => {
-  const draft = parseErrorTaskDecisions(decisions());
+  const draft = parseErrorTaskDraftResponse(decisions());
   const parsed = parseErrorLabelDraft(draft);
   assert.deepEqual(parsed, draft);
   assert.notEqual(parsed, draft);
@@ -112,7 +113,7 @@ test('native application parser validates exact choices and returns an independe
   for (const invalid of [null, {}, { ...draft, meaningChanged: null }, { ...draft, notes: 'untouched' },
     { ...draft, otherIssues: 'untouched' }, { ...draft, categoryKeys: [] },
     { ...draft, categoryKeys: ['hard_to_hear', 'dates'] }, { ...draft, categoryKeys: ['unknown'] },
-    { ...draft, capturesWholeError: false }]) {
+    { ...draft, categoryKeys: ['dates', 'times', 'currency'] }, { ...draft, capturesWholeError: false }]) {
     assert.throws(() => parseErrorLabelDraft(invalid), (error) => error instanceof ErrorTaskError && error.code === 'invalid-draft');
   }
   assert.deepEqual(parseErrorLabelDraft({ ...draft, capturesWholeError: false, categoryKeys: [] }).categoryKeys, []);
@@ -133,6 +134,11 @@ test('strict mono PCM validation and UTF-16 comparison bounds', async () => {
   assert.equal(isErrorTaskRequest({ ...input, comparison: undefined }), false);
   assert.equal(isErrorTaskRequest({ ...input, comparison: { ...input.comparison, humanSpanEnd: 99 } }), false);
   assert.equal(isErrorTaskRequest({ ...input, identity: { ...input.identity, trackId: '' } }), false);
+  for (const asrText of [undefined, '', ' '.repeat(3), 'x'.repeat(16_001)]) {
+    assert.equal(isErrorTaskRequest({ ...input, comparison: { ...input.comparison, asrText } }), false);
+  }
+  const alignment = request('align');
+  assert.equal(isErrorTaskRequest({ ...alignment, comparison: { ...alignment.comparison, asrText: 'unbound ASR' } }), false);
 });
 
 test('same-extension sender and source origin must both be trusted', () => {
@@ -144,7 +150,7 @@ test('same-extension sender and source origin must both be trusted', () => {
   }
 });
 
-test('local mode explicitly permits this Clef path; receipts are sanitized and successes persist before adaptation', async () => {
+test('explicit audio-model requests retain sanitized receipts and cache successful output before adaptation', async () => {
   const storage = storeHarness();
   const payload = decisions();
   payload.model = `${ERROR_TASK_CLEF_MODEL}-20261025`;
@@ -153,6 +159,9 @@ test('local mode explicitly permits this Clef path; receipts are sanitized and s
     assert.equal(new Headers(init.headers).get('Authorization'), `Bearer ${secret}`);
     const body = JSON.parse(init.body as string);
     assert.equal(body.model, ERROR_TASK_CLEF_MODEL);
+    assert.equal(Object.hasOwn(body.questions, 'notes'), false);
+    assert.equal(Object.hasOwn(body.questions, 'otherIssues'), false);
+    assert.equal(body.provider.allow_fallbacks, false);
     assert.equal(JSON.stringify(body).includes(secret), false);
     assert.equal(init.redirect, 'error');
     return Response.json(payload);
@@ -171,41 +180,57 @@ test('local mode explicitly permits this Clef path; receipts are sanitized and s
   assert.equal(h.calls(), 2);
 });
 
-test('decisions receive the full guide once and explicit partial-word/empty highlights', () => {
+test('partial-word and empty selections preserve their unhighlighted boundaries', () => {
   const input = request();
   Object.assign(input.comparison!, { humanText: 'до слову после', humanSpanStart: 7, humanSpanEnd: 8,
     machineText: 'до слов после', machineSpanStart: 7, machineSpanEnd: 7 });
-  const body = buildErrorTaskDecisionsBody(input.comparison!, input.audio);
+  const body = buildErrorTaskDraftBody(input.comparison!, input.audio);
+  const context = body.state.find(part => typeof part === 'object' && 'selectedComparison' in part);
+  assert.ok(context && typeof context === 'object' && context.selectedComparison);
+  assert.deepEqual(context.selectedComparison, { human: 'у', machine: '' });
+  assert.deepEqual(context.unhighlightedSelectionEdges?.precedingWordFragments, { human: 'слов', machine: 'слов' });
+  assert.deepEqual(context.observedTextFeatures, { humanTokenCount: 1, machineTokenCount: 0 });
   assert.equal(body.state.filter(part => typeof part === 'string' && part.includes(styleGuide.content)).length, 1);
-  const context = body.state.flatMap(part => typeof part === 'string' && part.startsWith('{') ? [JSON.parse(part)] : [])
-    .find(part => part.human && part.machine);
-  assert.deepEqual(context.human, { before: 'до слов', highlighted: 'у', after: ' после' });
-  assert.deepEqual(context.machine, { before: 'до слов', highlighted: '', after: ' после' });
   const missing = request(); delete missing.comparison!.styleGuide;
   assert.equal(isErrorTaskRequest(missing), false);
-  assert.throws(() => buildErrorTaskDecisionsBody(missing.comparison!, missing.audio), /style guide/);
+  assert.throws(() => buildErrorTaskDraftBody(missing.comparison!, missing.audio), /style guide/);
   const alignment = request('align');
   assert.equal(isErrorTaskRequest(alignment), true);
   alignment.comparison!.styleGuide = { ...styleGuide };
   assert.equal(isErrorTaskRequest(alignment), false, 'the guide belongs only to the decision request');
 });
 
+test('a changed unhighlighted word ending remains available for incomplete-error detection', () => {
+  const input = request();
+  Object.assign(input.comparison!, { humanText: 'до слова после', humanSpanStart: 7, humanSpanEnd: 8,
+    machineText: 'до словом после', machineSpanStart: 7, machineSpanEnd: 8 });
+  const context = buildErrorTaskDraftBody(input.comparison!, input.audio).state.find(part => typeof part === 'object' && 'selectedComparison' in part);
+  assert.ok(context && typeof context === 'object' && context.selectedComparison);
+  assert.deepEqual(context.selectedComparison, { human: 'а', machine: 'о' });
+  assert.deepEqual(context.unhighlightedSelectionEdges?.remainingWordTails, { human: '', machine: 'м' });
+  assert.deepEqual(context.unhighlightedSelectionEdges?.precedingWordFragments, { human: 'слов', machine: 'слов' });
+});
+
 test('changed guide content or revision invalidates only the guided decision result', async () => {
-  const h = harness(() => Response.json(decisions()));
+  const h = harness(url => Response.json(url.endsWith('/audio/transcriptions') ? native : decisions()));
   const original = request();
+  await h.broker.handle(request('align'), sender);
   await h.broker.handle(original, sender);
   await h.broker.handle(original, sender);
-  assert.equal(h.calls(), 1);
+  assert.equal(h.calls(), 2);
   const revised = request();
   revised.comparison!.styleGuide!.content += '\nA newly clarified rule.';
   await h.broker.handle(revised, sender);
-  assert.equal(h.calls(), 2);
-  await h.broker.handle(revised, sender);
-  assert.equal(h.calls(), 2);
-  revised.comparison!.styleGuide!.version = 2;
+  assert.equal(h.calls(), 3);
   await h.broker.handle(revised, sender);
   assert.equal(h.calls(), 3);
+  revised.comparison!.styleGuide!.version = 2;
+  await h.broker.handle(revised, sender);
+  assert.equal(h.calls(), 4);
+  await h.broker.handle(request('align'), sender);
+  assert.equal(h.calls(), 4);
 });
+
 
 test('MAI returns only real clip-relative words and refuses repairs, absent words and mismatch', async () => {
   const h = harness((url, init) => {
@@ -227,6 +252,17 @@ test('MAI returns only real clip-relative words and refuses repairs, absent word
     await assert.rejects(bad.broker.handle(request('align'), sender));
     assert.equal(bad.calls(), 1);
   }
+});
+
+test('a truncated MAI tail does not discard complete interior word timestamps', async () => {
+  const h = harness(() => Response.json({ text: 'Да. жен-', words: [
+    { word: 'Да.', start: 0.12, end: 0.28 }, { word: 'жен-', start: 0.96, end: 1.03 }
+  ] }));
+  const result = await h.broker.handle(request('align'), sender);
+  assert.ok('words' in result);
+  assert.deepEqual(result.words, [{ text: 'Да.', startSeconds: 0.12, endSeconds: 0.28 }]);
+  await h.broker.handle(request('align'), sender);
+  assert.equal(h.calls(), 1);
 });
 
 test('input-bound coalescing, cancellation and durable provider drain', async () => {

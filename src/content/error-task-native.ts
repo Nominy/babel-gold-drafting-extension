@@ -1,8 +1,8 @@
 import {
   findBabelEditorFiber, readBabelPlaybackBindings, subscribeBabelEditorCommits,
-  estimateErrorDiffClip, validErrorDiffAlignment, sameErrorTaskIdentity,
+  estimateErrorDiffClip, cropAlignedErrorDiffContext, validErrorDiffAlignment, sameErrorTaskIdentity,
   ERROR_TASK_NATIVE_REQUEST, ERROR_TASK_NATIVE_RESPONSE,
-  type ErrorDiffAlignment, type ErrorDiffNormalizedFields, type BabelNativePlaybackBindings
+  type ErrorDiffAlignment, type ErrorDiffAudioInterval, type ErrorDiffNormalizedFields, type BabelNativePlaybackBindings
 } from '@nominy/babel-babel-runtime';
 import { parseErrorLabelDraft, validErrorTaskCategories, type ErrorTaskIdentity, type ErrorTaskAudio } from '../core/error-task-protocol';
 
@@ -21,7 +21,7 @@ type NativeErrorDiff = ErrorTaskSnapshot['diff'] & { segmentId: string };
 interface NativeErrorTask { editor: NativeFiber; diff: NativeErrorDiff; snapshot: ErrorTaskSnapshot }
 type ChoiceDispatch = (update: (previous: NativeChoices) => NativeChoices) => void;
 type NativeRequest = { version: 1; requestId: string; identity?: unknown } & (
-  { operation: 'snapshot' } | { operation: 'capture'; purpose: 'align' | 'draft' } |
+  { operation: 'snapshot' } | { operation: 'capture'; purpose: 'align' | 'draft'; audioRange?: ErrorDiffAudioInterval } |
   { operation: 'alignment'; captureId: string; alignment: unknown } |
   { operation: 'apply'; captureId: string; draft: unknown });
 
@@ -46,7 +46,18 @@ function parseNativeRequest(value: unknown): NativeRequest | null {
   if (!record(value) || value.version !== 1 || typeof value.requestId !== 'string' || !value.requestId || value.requestId.length > 128) return null;
   const base = { version: 1 as const, requestId: value.requestId, identity: value.identity };
   if (value.operation === 'snapshot') return { ...base, operation: 'snapshot' };
-  if (value.operation === 'capture' && (value.purpose === 'align' || value.purpose === 'draft')) return { ...base, operation: 'capture', purpose: value.purpose };
+  if (value.operation === 'capture' && (value.purpose === 'align' || value.purpose === 'draft')) {
+    let audioRange: ErrorDiffAudioInterval | undefined;
+    if (value.audioRange !== undefined) {
+      const range = value.audioRange;
+      if (value.purpose !== 'align' || !record(range) ||
+          typeof range.startSeconds !== 'number' || !Number.isFinite(range.startSeconds) ||
+          typeof range.endSeconds !== 'number' || !Number.isFinite(range.endSeconds) ||
+          range.startSeconds < 0 || range.endSeconds <= range.startSeconds || range.endSeconds - range.startSeconds > 10.001) return null;
+      audioRange = { startSeconds: range.startSeconds, endSeconds: range.endSeconds };
+    }
+    return { ...base, operation: 'capture', purpose: value.purpose, ...(audioRange ? { audioRange } : {}) };
+  }
   if (typeof value.captureId !== 'string' || !value.captureId || value.captureId.length > 128) return null;
   if (value.operation === 'alignment') return { ...base, operation: 'alignment', captureId: value.captureId, alignment: value.alignment };
   if (value.operation === 'apply') return { ...base, operation: 'apply', captureId: value.captureId, draft: value.draft };
@@ -165,7 +176,11 @@ export function registerErrorTaskNativeBridge(documentRef: Document = document):
       if (!binding || binding.reviewActionId !== task.snapshot.identity.reviewActionId || !binding.isCurrent() || !buffer) {
         return { pending: true, snapshot: task.snapshot };
       }
-      let range = estimateErrorDiffClip(task.snapshot.diff, task.snapshot.segment);
+      let range = request.audioRange ?? estimateErrorDiffClip(task.snapshot.diff, task.snapshot.segment);
+      if (request.audioRange && (range.startSeconds < task.snapshot.segment.startSeconds - 1 / buffer.sampleRate ||
+          range.endSeconds > task.snapshot.segment.endSeconds + 1 / buffer.sampleRate)) {
+        throw new NativeErrorTaskError('invalid-audio', 'The requested alignment window is outside the native target segment.');
+      }
       let baseline: NativeChoices | undefined;
       if (request.purpose === 'draft') {
         if (!aligned) throw new NativeErrorTaskError('alignment-required', 'Align the diff audio before requesting Initial fill.');
@@ -183,6 +198,7 @@ export function registerErrorTaskNativeBridge(documentRef: Document = document):
       const value = request.alignment;
       if (!validErrorDiffAlignment(value) || value.contextStartSeconds < lease.audio.startSeconds - 0.001 ||
           value.contextEndSeconds > lease.audio.endSeconds + 0.001) throw new NativeErrorTaskError('invalid-alignment', 'Alignment is outside the captured source audio.');
+      cropAlignedErrorDiffContext(lease.task.snapshot.diff, value);
       aligned = { captureId: request.captureId, alignment: value };
       return { aligned: true };
     }

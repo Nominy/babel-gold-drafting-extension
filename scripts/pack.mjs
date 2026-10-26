@@ -27,7 +27,7 @@ try {
         externally_connectable: {
           ids: STORE_EXTERNALLY_CONNECTABLE_IDS
         },
-        host_permissions: ['https://dashboard.babel.audio/*', 'https://reviewgen.ovh/*']
+        host_permissions: ['https://dashboard.babel.audio/*', 'https://reviewgen.ovh/*', 'https://openrouter.ai/*']
       };
       writeFileSync(tempManifestPath, `${JSON.stringify(storeManifest, null, 2)}\n`);
 

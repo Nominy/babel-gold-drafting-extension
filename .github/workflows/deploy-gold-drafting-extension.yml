@@ -54,6 +54,12 @@ jobs:
         run: |
           mkdir -p ../../shared
           git clone --depth 1 https://github.com/Nominy/babel-extension-platform.git ../../shared/babel-extension-platform
+          git -C ../../shared/babel-extension-platform checkout --detach acf76af
+
+      - name: Check out replay mixer source
+        run: |
+          git clone https://github.com/Nominy/babel-helper-extension.git ../../babel-helper-extension-repo
+          git -C ../../babel-helper-extension-repo checkout --detach 30c99b9
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -184,6 +190,12 @@ jobs:
         run: |
           mkdir -p ../../shared
           git clone --depth 1 https://github.com/Nominy/babel-extension-platform.git ../../shared/babel-extension-platform
+          git -C ../../shared/babel-extension-platform checkout --detach acf76af
+
+      - name: Check out replay mixer source
+        run: |
+          git clone https://github.com/Nominy/babel-helper-extension.git ../../babel-helper-extension-repo
+          git -C ../../babel-helper-extension-repo checkout --detach 30c99b9
 
       - name: Set up Node.js
         uses: actions/setup-node@v4

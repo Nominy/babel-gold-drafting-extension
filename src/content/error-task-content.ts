@@ -1,8 +1,8 @@
 import {
-  alignErrorDiffContext, cropErrorDiffContext, sameErrorTaskIdentity,
+  alignErrorDiffContext, cropErrorDiffContext, cropAlignedErrorDiffContext, ErrorDiffClipMiss, nextErrorDiffClip, sameErrorTaskIdentity,
   ERROR_TASK_CHANGE_EVENT, ERROR_TASK_CANCEL_EVENT, ERROR_TASK_STATE_EVENT, ERROR_TASK_STATE_ATTRIBUTE,
   ERROR_TASK_NATIVE_REQUEST, ERROR_TASK_NATIVE_RESPONSE,
-  type ErrorDiffAlignment, type ErrorDiffNormalizedFields
+  type ErrorDiffAlignment, type ErrorDiffAudioInterval, type ErrorDiffNormalizedFields
 } from '@nominy/babel-babel-runtime';
 import { requestErrorTask } from '../core/error-task-client';
 import { isErrorTaskRequest, type ErrorTaskAudio, type ErrorTaskComparison, type ErrorTaskReceipt, type ErrorTaskProgress } from '../core/error-task-protocol';
@@ -108,12 +108,12 @@ function progressMessage(label: string, progress: ErrorTaskProgress): string {
 }
 
 /** Privacy boundary: neither raw/full transcripts nor optional notes cross it. */
-function comparisonFor(diff: ErrorTaskSnapshot['diff']): ErrorTaskComparison {
-  const cropped = cropErrorDiffContext(diff, 10);
+function comparisonFor(diff: ErrorTaskSnapshot['diff'], alignment?: ErrorDiffAlignment): ErrorTaskComparison {
+  const cropped = alignment ? cropAlignedErrorDiffContext(diff, alignment) : cropErrorDiffContext(diff, 10);
   return { language: cropped.language, humanText: cropped.humanNormalizedText,
     humanSpanStart: cropped.humanNormalizedSpanStart, humanSpanEnd: cropped.humanNormalizedSpanEnd,
     machineText: cropped.machineNormalizedText, machineSpanStart: cropped.machineNormalizedSpanStart,
-    machineSpanEnd: cropped.machineNormalizedSpanEnd };
+    machineSpanEnd: cropped.machineNormalizedSpanEnd, ...(alignment ? { asrText: alignment.asrText } : {}) };
 }
 
 function ensureAlignment(scope: TaskScope, explicit = false): Promise<ErrorDiffAlignment | null> {
@@ -123,23 +123,38 @@ function ensureAlignment(scope: TaskScope, explicit = false): Promise<ErrorDiffA
   if (scope.failed && !explicit) return Promise.resolve(null);
   scope.failed = false;
   const flight = (async () => {
-    const capture = parseCapture(await requestNativeErrorTask({ operation: 'capture', purpose: 'align', identity: scope.snapshot.identity }, scope.controller.signal));
-    requireScope(scope);
-    if (JSON.stringify(capture.snapshot) !== scope.signature) throw new Error('The diff changed before audio capture.');
-    if ('pending' in capture) { publish(scope, 'waiting-audio', 'Waiting for the target speaker’s native audio.'); return null; }
-    publish(scope, 'aligning', 'Aligning a short target-speaker clip with MAI…');
-    const result = await requestErrorTask({ operation: 'align', identity: scope.snapshot.identity, audio: capture.audio, comparison: comparisonFor(scope.snapshot.diff) }, {
-      signal: scope.controller.signal,
-      onProgress: progress => publish(scope, 'aligning', progressMessage('Aligning with MAI', progress))
-    });
-    requireScope(scope);
-    const alignment = alignErrorDiffContext(scope.snapshot.diff, result.words, capture.audio);
-    const ack = await requestNativeErrorTask({ operation: 'alignment', identity: scope.snapshot.identity, captureId: capture.captureId, alignment }, scope.controller.signal);
-    if (!record(ack) || ack.aligned !== true) throw new Error('The current native audio did not accept the alignment.');
-    requireScope(scope);
-    scope.alignment = alignment; scope.alignmentReceipt = result.receipt;
-    publish(scope, 'aligned', 'Diff audio aligned. Initial fill uses Clef Omni; review choices before Submit.');
-    return alignment;
+    let audioRange: ErrorDiffAudioInterval | undefined;
+    const comparison = comparisonFor(scope.snapshot.diff);
+    for (let window = 1; window <= 3; window++) {
+      const capture = parseCapture(await requestNativeErrorTask({ operation: 'capture', purpose: 'align',
+        identity: scope.snapshot.identity, ...(audioRange ? { audioRange } : {}) }, scope.controller.signal));
+      requireScope(scope);
+      if (JSON.stringify(capture.snapshot) !== scope.signature) throw new Error('The diff changed before audio capture.');
+      if ('pending' in capture) { publish(scope, 'waiting-audio', 'Waiting for the target speaker’s native audio.'); return null; }
+      const label = `MAI alignment window ${window}/3`;
+      publish(scope, 'aligning', `${label}: locating the smallest shared context…`);
+      const result = await requestErrorTask({ operation: 'align', identity: scope.snapshot.identity, audio: capture.audio, comparison }, {
+        signal: scope.controller.signal,
+        onProgress: progress => publish(scope, 'aligning', progressMessage(label, progress))
+      });
+      requireScope(scope);
+      let alignment: ErrorDiffAlignment;
+      try { alignment = alignErrorDiffContext(scope.snapshot.diff, result.words, capture.audio); }
+      catch (error) {
+        if (!(error instanceof ErrorDiffClipMiss)) throw error;
+        if (window === 3) throw new Error('The required diff context was not found in three bounded ASR windows. No estimated timing was applied.');
+        audioRange = nextErrorDiffClip(error, capture.audio, scope.snapshot.segment);
+        publish(scope, 'aligning', `Locating ${error.direction === 'after' ? 'later' : 'earlier'} context from confirmed ASR words…`, result.receipt);
+        continue;
+      }
+      const ack = await requestNativeErrorTask({ operation: 'alignment', identity: scope.snapshot.identity, captureId: capture.captureId, alignment }, scope.controller.signal);
+      if (!record(ack) || ack.aligned !== true) throw new Error('The current native audio did not accept the alignment.');
+      requireScope(scope);
+      scope.alignment = alignment; scope.alignmentReceipt = result.receipt;
+      publish(scope, 'aligned', 'Diff audio aligned. Initial fill uses Clef Omni; review all choices before Submit.');
+      return alignment;
+    }
+    throw new Error('The bounded alignment search did not produce a window.');
   })().catch(error => {
     if (!scope.controller.signal.aborted) {
       scope.failed = true;
@@ -168,9 +183,13 @@ export async function runErrorTaskInitialFill(signal?: AbortSignal): Promise<boo
     const capture = parseCapture(await requestNativeErrorTask({ operation: 'capture', purpose: 'draft', identity: snapshot.identity }, taskSignal));
     if ('pending' in capture) throw new Error('The aligned native audio source is no longer ready.');
     if (JSON.stringify(capture.snapshot) !== scope.signature) throw new Error('The project or diff changed while its style guide was loading.');
+    if (Math.abs(capture.audio.startSeconds - alignment.contextStartSeconds) > 0.001 ||
+        Math.abs(capture.audio.endSeconds - alignment.contextEndSeconds) > 0.001) {
+      throw new Error('The captured audio no longer matches the aligned text window.');
+    }
     publish(scope, 'drafting', 'Initial fill: requesting choices from Clef Omni…');
     const result = await requestErrorTask({ operation: 'draft', identity: snapshot.identity, audio: capture.audio,
-      comparison: { ...comparisonFor(capture.snapshot.diff), styleGuide } }, {
+      comparison: { ...comparisonFor(capture.snapshot.diff, alignment), styleGuide } }, {
       signal: taskSignal, onProgress: progress => publish(scope, 'drafting', progressMessage('Clef Omni', progress))
     });
     taskSignal.throwIfAborted(); requireScope(scope);
