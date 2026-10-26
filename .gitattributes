@@ -1,4 +1,6 @@
 * text=auto eol=lf
+# Keep the validated TypeScript backend source bytes identical on Windows and CI.
+*.ts text eol=crlf
 *.png binary
 *.ico binary
 *.onnx binary
