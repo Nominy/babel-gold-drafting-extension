@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import bundledConfig from '../src/core/update-announcements.json';
 import {
   type Announcement, UPDATE_ANNOUNCEMENT_SCHEMA, MAX_TIMEOUT_DELAY,
   UPDATE_ANNOUNCEMENT_REQUEST_EVENT, UPDATE_ANNOUNCEMENT_RESPONSE_EVENT,
@@ -21,10 +20,6 @@ const announcement: Announcement = {
 const config = (announcements: unknown[]) => ({ schema: UPDATE_ANNOUNCEMENT_SCHEMA, announcements });
 const noDismissals = new Set<string>();
 
-test('release bundle has no invented video or active announcement', () => {
-  assert.deepEqual(parseAnnouncementConfig(bundledConfig).announcements, []);
-  assert.equal(pickActiveAnnouncement([], startMs, noDismissals, '/projects'), null);
-});
 
 test('supported YouTube URLs normalize to an ID, never an arbitrary embed URL', () => {
   for (const input of [videoId, `https://youtube.com/watch?v=${videoId}`,

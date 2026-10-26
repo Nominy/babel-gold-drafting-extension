@@ -16,6 +16,15 @@ Load `babel-gold-drafting-extension/` unpacked in `chrome://extensions`. Run `np
 
 `build` preserves the version. Use `npm run version:patch` explicitly when preparing a new release. The manifest includes the official public identity key so the unpacked extension keeps its normal broker identity.
 
+### 0.3.0
+
+One shared GigaAM model replaces ordinary-drafting ensemble/cloud-ASR modes. Choose This PC or a matching
+Remote GPU; optional OpenRouter refinement starts off and preserves the model draft on failure. ZipEnhancer
+keeps independent local/remote processing. Projects-page update videos use Babel's native popup.
+The precise Clef error-task workflow from 0.2.55 is preserved. Model setup uses the versioned public supplier.
+Quantitative model comparisons remain historical; the owner approved this release after a personal test drive.
+
+
 `npm run build` is a development build: it emits source maps, reuses verified hashes and copies for unchanged assets, and incrementally synchronizes the owned unpacked directory (including removal of stale files). `npm run build:watch` watches bundles but does not synchronize the unpacked directory; run `npm run sync:unpacked` after a watch rebuild before reloading it. `npm run build:core` is the release build: it rechecks all asset digests, omits source maps and removes maps left by development builds. Packaging invokes `build:core` without updating the unpacked installation. Only the JSEP ORT loader/WASM pair is shipped. Development input-cache records live in `node_modules/.cache/babel-gold-build/`; removing them forces re-verification on the next development build.
 
 ## Private shared E2E remote server
@@ -332,9 +341,12 @@ release-pinned loopback `/local-model` supplier; Options, progress and execution
 validation-only warning. Such builds cannot advertise shared-coordinator inference.
 
 A limited FP16 canonical preflight does not turn failed tensor comparisons or shipped-LM differences into
-passes. Production admission requires a separate complete quality approval bound to actual browser outputs
-and both frozen baselines, accepted segmentation and native-editor evidence, plus the exact inference assets
-and executing application/backend source identities. A successful audio test never supplies this approval.
+passes. Production admission requires a separate approval bound to the exact inference assets and executing
+application/backend sources. Automated approval additionally binds complete browser/baseline, segmentation
+and native-editor evidence. The distinct **owner test-drive approval** path records an explicit release
+decision and labels its quantitative evidence as historical; it does not claim a fresh benchmark or automated
+native-editor acceptance. Both paths retain failed numeric/LM diagnostics. A hardware test alone supplies
+neither approval.
 Use `npm run build:core -- --dev` for private validation and `npm run build:core` for a normal build.
 `npm run build` is the development/unpacked convenience command; store packaging must perform its normal
 production build rather than reuse development output.

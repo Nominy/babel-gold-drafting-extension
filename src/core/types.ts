@@ -36,6 +36,7 @@ export interface LocalModelVerification {
   lmBackendSemanticExact?: boolean;
   qualityApprovalSha256?: string;
   inferenceClosureSha256?: string;
+  approvalMethod?: 'explicit-actual-data-and-native-approval' | 'explicit-owner-test-drive-approval';
 }
 
 export interface LocalInferenceProgress {

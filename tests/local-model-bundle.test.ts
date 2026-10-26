@@ -1015,6 +1015,29 @@ test('production approval schema binds the exact inference closure and executing
       const changed = structuredClone(receipt); mutate(changed);
       await assert.rejects(validatePublicE2EVerification(changed, INFERENCE_RELEASE.e2e.checkpointSha256, pins), /quality approval/);
     }
+    const ownerReceipt = structuredClone(receipt);
+    ownerReceipt.qualityApproval = {
+      schema: 'babel-e2e-public-owner-release-approval-v1', method: 'explicit-owner-test-drive-approval', complete: true,
+      privateApprovalSha256: 'c'.repeat(64), ownerDecisionSha256: 'd'.repeat(64),
+      inferenceClosure: closure, inferenceClosureSha256, applicationSourceSha256,
+      evidence: Object.fromEntries(['historicalBrowserResultsSha256', 'historicalBrowserIdentitySha256',
+        'historicalBrowserScoreSha256', 'corpusSha256', 'segmentationReportSha256'].map(name => [name, 'd'.repeat(64)])),
+      coverage: { historicalBrowserClips: 2760, segmentationTasks: 112, automatedCurrentBuildNativeProof: false,
+        ownerReleaseApproved: true },
+      historicalApplicationSourceSha256: 'e'.repeat(64), historicalEvidenceMatchesCurrentApplication: false,
+      historicalRegressionsObserved: 2, scoringMode: 'historical-literal-hypothesis'
+    };
+    assert.equal((await validatePublicE2EVerification(ownerReceipt, INFERENCE_RELEASE.e2e.checkpointSha256, pins)).productionApproved, true);
+    for (const mutate of [
+      (value: typeof receipt) => { delete value.qualityApproval.ownerDecisionSha256; },
+      (value: typeof receipt) => { value.qualityApproval.coverage.ownerReleaseApproved = false; },
+      (value: typeof receipt) => { value.qualityApproval.coverage.automatedCurrentBuildNativeProof = true; },
+      (value: typeof receipt) => { value.qualityApproval.historicalEvidenceMatchesCurrentApplication = true; },
+      (value: typeof receipt) => { value.qualityApproval.inferenceClosure.assets['e2e/edges.onnx'] = '0'.repeat(64); }
+    ]) {
+      const changed = structuredClone(ownerReceipt); mutate(changed);
+      await assert.rejects(validatePublicE2EVerification(changed, INFERENCE_RELEASE.e2e.checkpointSha256, pins), /quality approval/);
+    }
   } finally {
     Object.assign(globalThis, { __BABEL_APPLICATION_SOURCE_SHA256__: previousApp, __BABEL_ORT_RUNTIME_BUILD_SHA256__: previousRuntime });
   }

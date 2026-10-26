@@ -50,16 +50,11 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      - name: Check out shared extension platform
-        run: |
-          mkdir -p ../../shared
-          git clone --depth 1 https://github.com/Nominy/babel-extension-platform.git ../../shared/babel-extension-platform
-          git -C ../../shared/babel-extension-platform checkout --detach acf76af
-
-      - name: Check out replay mixer source
-        run: |
-          git clone https://github.com/Nominy/babel-helper-extension.git ../../babel-helper-extension-repo
-          git -C ../../babel-helper-extension-repo checkout --detach 30c99b9
+      - name: Check out pinned private dependencies
+        uses: ./.github/actions/checkout-private-dependencies
+        with:
+          shared-key: ${{ secrets.BABEL_EXTENSION_PLATFORM_SSH_KEY }}
+          helper-key: ${{ secrets.BABEL_HELPER_REPLAY_SSH_KEY }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -186,16 +181,11 @@ jobs:
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           echo "zip_path=${GITHUB_WORKSPACE}/.artifacts/babel-gold-drafting-extension-${REQUESTED_VERSION}.zip" >> "$GITHUB_OUTPUT"
 
-      - name: Check out shared extension platform
-        run: |
-          mkdir -p ../../shared
-          git clone --depth 1 https://github.com/Nominy/babel-extension-platform.git ../../shared/babel-extension-platform
-          git -C ../../shared/babel-extension-platform checkout --detach acf76af
-
-      - name: Check out replay mixer source
-        run: |
-          git clone https://github.com/Nominy/babel-helper-extension.git ../../babel-helper-extension-repo
-          git -C ../../babel-helper-extension-repo checkout --detach 30c99b9
+      - name: Check out pinned private dependencies
+        uses: ./.github/actions/checkout-private-dependencies
+        with:
+          shared-key: ${{ secrets.BABEL_EXTENSION_PLATFORM_SSH_KEY }}
+          helper-key: ${{ secrets.BABEL_HELPER_REPLAY_SSH_KEY }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4

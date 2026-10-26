@@ -1,0 +1,33 @@
+name: Check out pinned private dependencies
+description: Read-only deploy-key checkout of Gold's shared platform and replay source
+inputs:
+  shared-key:
+    description: Read-only shared-platform deploy key
+    required: true
+  helper-key:
+    description: Read-only Helper replay-source deploy key
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        SHARED_CHECKOUT_KEY: ${{ inputs.shared-key }}
+        HELPER_CHECKOUT_KEY: ${{ inputs.helper-key }}
+      run: |
+        set -euo pipefail
+        test -n "$SHARED_CHECKOUT_KEY"
+        test -n "$HELPER_CHECKOUT_KEY"
+        key_dir="$(mktemp -d)"
+        trap 'rm -rf "$key_dir"' EXIT
+        printf '%s\n' "$SHARED_CHECKOUT_KEY" > "$key_dir/shared"
+        printf '%s\n' "$HELPER_CHECKOUT_KEY" > "$key_dir/helper"
+        chmod 600 "$key_dir/shared" "$key_dir/helper"
+        mkdir -p ~/.ssh ../../shared
+        ssh-keyscan github.com >> ~/.ssh/known_hosts
+        export GIT_SSH_COMMAND="ssh -i $key_dir/shared -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+        git clone --filter=blob:none git@github.com:Nominy/babel-extension-platform.git ../../shared/babel-extension-platform
+        git -C ../../shared/babel-extension-platform checkout --detach a2b0c47affc7a19ccda27aa420e0cc9e12ffd2b3
+        export GIT_SSH_COMMAND="ssh -i $key_dir/helper -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+        git clone --filter=blob:none git@github.com:Nominy/babel-helper-extension.git ../../babel-helper-extension-repo
+        git -C ../../babel-helper-extension-repo checkout --detach 4ec06efb91cb2990be0ca452d7e6f312a8934de0

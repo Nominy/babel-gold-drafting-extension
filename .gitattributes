@@ -1,0 +1,11 @@
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.onnx binary
+*.bin binary
+*.f16 binary
+*.f32 binary
+*.npy binary
+*.npz binary
+*.wav binary
+*.model binary

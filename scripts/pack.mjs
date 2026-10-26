@@ -9,6 +9,12 @@ const ROOT = resolve(import.meta.dirname, '..');
 if (process.env.BABEL_DEV_LOCAL_MODEL_URL?.trim()) {
   throw new Error('Store packages must use the production model release URL. Clear BABEL_DEV_LOCAL_MODEL_URL.');
 }
+const modelRelease = JSON.parse(readFileSync(join(ROOT, 'model-release.json'), 'utf8'));
+const modelSupplier = new URL(modelRelease.modelBaseUrl);
+if (modelSupplier.protocol !== 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(modelSupplier.hostname) ||
+    modelSupplier.username || modelSupplier.password || modelSupplier.search || modelSupplier.hash) {
+  throw new Error('Store packages require the production HTTPS model supplier, never the local test server.');
+}
 const tempManifestPath = join(ROOT, '.tmp.store.manifest.json');
 const STORE_EXTERNALLY_CONNECTABLE_IDS = ['dldjgploldmldipplklepcpjdjhehald'];
 
