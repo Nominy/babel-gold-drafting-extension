@@ -32,6 +32,15 @@ Load `babel-gold-drafting-extension/` unpacked in `chrome://extensions`. Run `np
 
 `build` preserves the version. Use `npm run version:patch` explicitly when preparing a new release. The manifest includes the official public identity key so the unpacked extension keeps its normal broker identity.
 
+### 0.3.2
+
+Local model `local-e2e-tag-v4g-2026-10-27-r1` replaces v4f: v4f continued with the encoder still frozen (encoder
+and segmentation/edge heads bit-identical, re-bound unchanged), focused CTC on curly, laughter, single-dash stutter
+and row-start units; same decoder, LM and decode biases. The owner approved it from validation (surface/lexical/written
+WER 17.07/5.07/8.98 vs 17.18/5.11/9.04, stutter F1 .579 vs .482). Held-out test: surface 17.56 vs 17.62, lexical
+5.43 vs 5.45, stutter F1 .645 vs .553; slightly worse written WER (9.39 vs 9.37), laughter F1 (.720 vs .723) and
+lint-error rows (209 vs 204). Draft rows pass the project-rule polish layer; update announcements are text-only.
+
 ### 0.3.1
 
 Local model `local-e2e-tag-v4f-2026-10-27-r1` replaces v3b. Same frozen GigaAM encoder (bit-identical, so the
