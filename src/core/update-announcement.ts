@@ -7,7 +7,8 @@ export interface Announcement {
   id: string;
   title: string;
   description: string;
-  youtubeVideoId: string;
+  /** null: a text-only instruction dialog. */
+  youtubeVideoId: string | null;
   startsAt: string;
   endsAt: string | null;
 }
@@ -94,10 +95,11 @@ export function parseAnnouncement(value: unknown): Announcement | null {
     || !hasOnlyKeys(value, ['id', 'title', 'description', 'youtubeVideoId', 'startsAt', 'endsAt'])) return null;
   if (!isText(value.id, 128) || value.id !== value.id.trim() || !isText(value.title, 200)
     || !isText(value.description, 4000, true)) return null;
-  const youtubeVideoId = normalizeYouTubeVideoId(value.youtubeVideoId);
+  const youtubeVideoId = value.youtubeVideoId === null ? null : normalizeYouTubeVideoId(value.youtubeVideoId);
   const start = parseAnnouncementTimestamp(value.startsAt);
   const end = value.endsAt === null ? null : parseAnnouncementTimestamp(value.endsAt);
-  if (youtubeVideoId === null || start === null || (value.endsAt !== null && (end === null || end <= start))) return null;
+  if ((value.youtubeVideoId !== null && youtubeVideoId === null) || start === null
+    || (value.endsAt !== null && (end === null || end <= start))) return null;
   return {
     id: value.id, title: value.title, description: value.description, youtubeVideoId,
     startsAt: value.startsAt as string, endsAt: value.endsAt as string | null

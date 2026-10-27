@@ -8,6 +8,7 @@ import { INFERENCE_RELEASE, getLocalOrtRuntimeBuildSha256 } from '../src/core/in
 import { float32ToFloat16 } from '../src/core/audio-dsp';
 import { float16ToFloat32 } from '../src/core/local-e2e-decoder';
 import { parseE2ELanguageModel } from '../src/core/local-e2e-lm';
+import { polishLaneRows, polishRowText } from '../src/core/local-e2e-polish';
 import type { E2ETextResources } from '../src/core/local-e2e-numerals';
 import type { L0TimingResponse, TranscriptRow } from '../src/core/types';
 
@@ -87,18 +88,20 @@ test('timing places cached units on the lane clock and keeps every learned row; 
   const { rows, units } = runtime.renderTimingRows(timing, lanes, model);
   assert.equal(units, 6);
   // The empty third learned row stays in timing (above) but is not an editor row: native replacement rejects empty text.
+  // Draft rows follow the project rules: spaced tags, a capital after a finished row, an unfinished row trails off.
   assert.deepEqual(rows.map(({ id, lane: owner, startSeconds, endSeconds, text }) => [id, owner, startSeconds, endSeconds, text]), [
-    [lane.segments[0].id, 'A', 1, 3, `Ну, ${LAUGH('на пока.')}`],
-    [lane.segments[1].id, 'A', 5, 6, 'на пока [смех]']
+    [lane.segments[0].id, 'A', 1, 3, 'Ну, <смех-в-речи> на пока. </смех-в-речи>'],
+    [lane.segments[1].id, 'A', 5, 6, 'На пока... [смех]']
   ]);
 });
 
 test('preserved rows re-render midpoint-owned units with tags recomputed within learned rows', async () => {
   const { timing, lanes } = await syntheticTiming();
   const { rows, units } = runtime.renderTimingRows(timing, lanes, model, [row(1.13, 1.3), row(1, 5.1, 'span'), row(5.22, 5.3)]);
+  // Preserved rows keep their order; continuation follows the speaker's time order (span, then row-1.13).
   assert.deepEqual(rows.map(({ id, startSeconds, endSeconds, text }) => [id, startSeconds, endSeconds, text]), [
-    ['row-1.13', 1.13, 1.3, LAUGH('на')],
-    ['span', 1, 5.1, `Ну, ${LAUGH('на пока.')} на`],
+    ['row-1.13', 1.13, 1.3, '<смех-в-речи> ...на... </смех-в-речи>'],
+    ['span', 1, 5.1, 'Ну, <смех-в-речи> на пока. </смех-в-речи> на--'],
     ['row-5.22', 5.22, 5.3, '[смех]']
   ]);
   assert.equal(units, 1 + 4 + 1);
@@ -327,9 +330,10 @@ test('one row-level LM decode preserves repeated CTC labels, wordpieces and SKAZ
       models: { release: INFERENCE_RELEASE.id, execution: { bundleIdentity: TEST_BUNDLE_IDENTITY,
         runtimeBuildSha256: TEST_RUNTIME_BUILD_SHA256, applicationSourceSha256: TEST_APPLICATION_SOURCE_SHA256 } } };
     assert.equal(lane.track.e2e!.segments[0].chunks.length, 1);
-    assert.equal(runtime.renderTimingRows(timing, new Map([['A', lane.cached]]), rowModel).rows[0].text, item.expected);
+    const drafted = polishLaneRows([polishRowText(item.expected)])[0];
+    assert.equal(runtime.renderTimingRows(timing, new Map([['A', lane.cached]]), rowModel).rows[0].text, drafted);
     const restored = hydrateE2ETiming(JSON.parse(JSON.stringify(timing)), rowModel);
-    assert.equal(runtime.renderTimingRows(timing, restored, rowModel).rows[0].text, item.expected);
+    assert.equal(runtime.renderTimingRows(timing, restored, rowModel).rows[0].text, drafted);
   }
 });
 

@@ -79,6 +79,10 @@ test('config rejects every malformed entry, invalid schema and duplicate ID with
   assert.throws(() => parseAnnouncementConfig(config([announcement, announcement])), /Duplicate announcement id/);
   assert.throws(() => parseAnnouncementConfig(config([announcement, null])), /index 1/);
   assert.equal(parseAnnouncement({ ...announcement, endsAt: null })?.endsAt, null);
+  // A null video is a text-only instruction; an omitted key or an unsupported URL is still malformed.
+  assert.equal(parseAnnouncement({ ...announcement, youtubeVideoId: null })?.youtubeVideoId, null);
+  assert.equal(parseAnnouncement({ ...announcement, youtubeVideoId: undefined }), null);
+  assert.equal(parseAnnouncement({ ...announcement, youtubeVideoId: '' }), null);
 });
 
 test('active interval includes start but excludes end and dismissed IDs', () => {

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
-import { registerNativeVideoAnnouncementBridge } from '../src/content/update-announcement-native';
+import { registerNativeAnnouncementBridge } from '../src/content/update-announcement-native';
 import {
   UPDATE_ANNOUNCEMENT_REQUEST_EVENT, UPDATE_ANNOUNCEMENT_RESPONSE_EVENT,
   parseAnnouncementResponse, type Announcement, type AnnouncementResponse
@@ -87,7 +87,7 @@ function harness(path = '/projects') {
     const response = parseAnnouncementResponse((event as CustomEvent).detail);
     assert.ok(response); responses.push(response);
   });
-  const dispose = registerNativeVideoAnnouncementBridge(document);
+  const dispose = registerNativeAnnouncementBridge(document);
   const request = (value: unknown) => document.dispatchEvent(new window.CustomEvent(UPDATE_ANNOUNCEMENT_REQUEST_EVENT, {
     detail: typeof value === 'string' ? value : JSON.stringify(value)
   }));
@@ -120,6 +120,21 @@ test('native content shows safe text and no-autoplay video; Dismiss tears down o
     assert.equal(h.document.querySelector('iframe, [role="dialog"]'), null);
     assert.equal(h.unmounts(), 1);
     assert.equal(h.document.activeElement, previous);
+  } finally { h.cleanup(); }
+});
+
+test('a text-only instruction renders title, description and Dismiss without any embed', async () => {
+  const h = harness();
+  try {
+    h.show('text-1', { ...announcement, youtubeVideoId: null, description: 'Update the extension, then download the model.' });
+    await h.turn();
+    assert.deepEqual(h.responses.map(value => value.status), ['shown']);
+    assert.equal(h.document.querySelector('p')?.textContent, 'Update the extension, then download the model.');
+    assert.equal(h.document.querySelector('iframe'), null);
+    Array.from(h.document.querySelectorAll('button')).find(button => button.textContent === 'Dismiss')!.click();
+    await h.turn();
+    assert.equal(h.responses.at(-1)?.status, 'dismissed');
+    assert.equal(h.document.querySelector('[role="dialog"]'), null);
   } finally { h.cleanup(); }
 });
 
@@ -183,7 +198,7 @@ test('exact Projects route, existing dialogs and missing native factories defer 
 test('invalid bridge payloads cannot supply arbitrary URLs, HTML or commands; registration is idempotent', async () => {
   const h = harness('/projects/');
   try {
-    assert.equal(registerNativeVideoAnnouncementBridge(h.document), h.dispose);
+    assert.equal(registerNativeAnnouncementBridge(h.document), h.dispose);
     h.request('{broken');
     h.request({ version: 1, requestId: 'bad', operation: 'execute', script: 'alert(1)' });
     h.show('bad-video', { ...announcement, youtubeVideoId: 'https://evil.example/embed/anything' });

@@ -74,7 +74,7 @@ function otherDialog(documentRef: Document, own: HTMLElement | null): boolean {
 }
 
 /** MAIN-world only. The bridge accepts data, never HTML, URLs, module IDs, or page commands. */
-export function registerNativeVideoAnnouncementBridge(documentRef: Document = document): () => void {
+export function registerNativeAnnouncementBridge(documentRef: Document = document): () => void {
   const registered = registrations.get(documentRef);
   if (registered) return registered;
   const windowRef = documentRef.defaultView as PageWindow | null;
@@ -169,11 +169,13 @@ export function registerNativeVideoAnnouncementBridge(documentRef: Document = do
     try {
       root.render(h(RenderBoundary, null, h(Dialog, { open: true, onOpenChange: (open: boolean) => { if (!open) dismiss(); } },
         h(Content, { ref: mounted, onCloseAutoFocus: restoreFocus,
-          className: 'flex max-h-[90vh] w-[95vw] max-w-4xl flex-col gap-0 overflow-hidden p-0' },
+          className: 'flex max-h-[90vh] w-[95vw] max-w-4xl flex-col gap-0 overflow-hidden p-0',
+          // Page CSS only ships the classes Babel itself uses; size the text-only dialog inline.
+          ...(announcement.youtubeVideoId ? {} : { style: { maxWidth: '32rem' } }) },
         h(Header, { className: 'p-6 pb-4' }, h(Title, null, announcement.title), h(Description, null, announcement.description)),
-        h('iframe', { src: `https://www.youtube-nocookie.com/embed/${announcement.youtubeVideoId}?autoplay=0&rel=0`,
+        announcement.youtubeVideoId ? h('iframe', { src: `https://www.youtube-nocookie.com/embed/${announcement.youtubeVideoId}?autoplay=0&rel=0`,
           title: announcement.title, className: 'aspect-video w-full shrink-0 border-0', allowFullScreen: true,
-          allow: 'encrypted-media; picture-in-picture; fullscreen', referrerPolicy: 'strict-origin-when-cross-origin' }),
+          allow: 'encrypted-media; picture-in-picture; fullscreen', referrerPolicy: 'strict-origin-when-cross-origin' }) : null,
         h('div', { className: 'flex justify-end p-6 pt-4' }, h(modules.button, { type: 'button', onClick: dismiss }, 'Dismiss'))))));
     } catch { end(popup, 'unavailable', 'native-render-unavailable'); }
   };

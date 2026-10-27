@@ -3,7 +3,8 @@ import { fileURLToPath } from 'node:url';
 import { parseAnnouncementConfig, normalizeYouTubeVideoId, UPDATE_ANNOUNCEMENT_SCHEMA } from '../src/core/update-announcement.ts';
 
 const usage = `Schedule a release-bundled Gold update announcement (does not build, publish, or change website state):
-  npm run announcement:schedule -- --id UPDATE_ID --title "Update title" --description "Explanation" --youtube URL_OR_ID --starts-at ISO_DATE [--ends-at ISO_DATE]
+  npm run announcement:schedule -- --id UPDATE_ID --title "Update title" --description "Explanation" [--youtube URL_OR_ID] --starts-at ISO_DATE [--ends-at ISO_DATE]
+  Without --youtube the announcement is a text-only instruction.
   npm run announcement:schedule -- --remove UPDATE_ID
   npm run announcement:schedule -- --list
 Dates must include Z or an explicit UTC offset. Reuse an ID to edit its schedule; use a new ID for a new announcement.
@@ -34,8 +35,8 @@ if (args.has('--remove')) {
   announcements = config.announcements.filter(entry => entry.id !== id);
 } else {
   const id = args.get('--id'), title = args.get('--title'), description = args.get('--description');
-  const youtubeVideoId = normalizeYouTubeVideoId(args.get('--youtube'));
-  if (!id || !title || !description || !youtubeVideoId || !args.get('--starts-at')) throw new Error(usage);
+  const youtubeVideoId = args.has('--youtube') ? normalizeYouTubeVideoId(args.get('--youtube')) : null;
+  if (!id || !title || !description || (args.has('--youtube') && !youtubeVideoId) || !args.get('--starts-at')) throw new Error(usage);
   const entry = { id, title, description, youtubeVideoId, startsAt: args.get('--starts-at'), endsAt: args.get('--ends-at') ?? null };
   announcements = [...config.announcements.filter(previous => previous.id !== id), entry];
 }

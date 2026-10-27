@@ -2,10 +2,10 @@
   "schema": "babel-gold-update-announcements-v1",
   "announcements": [
     {
-      "id": "gold-v4f-model-update-2026-10",
-      "title": "New v4f model available",
-      "description": "Update the Gold extension, then open Options → Local → Download models to download the new v4f model. If the download fails, retry and report the error if it persists. The video below is the earlier Gold Drafting walkthrough.",
-      "youtubeVideoId": "yMqLBF8iJro",
+      "id": "gold-v4g-model-update-2026-10",
+      "title": "New v4g model available",
+      "description": "Update the Gold extension to 0.3.2, then open Options → Local → Download models to download the new v4g model. If the download fails, retry and report the error if it persists.",
+      "youtubeVideoId": null,
       "startsAt": "2026-01-01T00:00:00Z",
       "endsAt": null
     }
