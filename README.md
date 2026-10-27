@@ -52,7 +52,7 @@ lint-error rows; lexical WER 5.45 vs 5.43).
 
 ### 0.3.0
 
-One shared GigaAM model replaces ordinary-drafting ensemble/cloud-ASR modes. Choose This PC or a matching
+One shared GigaAM pipeline replaces ordinary-drafting ensemble/cloud-ASR modes. Choose This PC or a compatible
 Remote GPU; optional OpenRouter refinement starts off and preserves the model draft on failure. ZipEnhancer
 keeps independent local/remote processing. Projects-page update announcements use Babel's native popup.
 The precise Clef error-task workflow from 0.2.55 is preserved. Model setup uses the versioned public supplier.
@@ -64,20 +64,31 @@ Quantitative model comparisons remain historical; the owner approved this releas
 ## Private shared E2E remote server
 
 Remote drafting does not use the legacy public ensemble or the public volunteer
-registry. A separately hosted, trusted GPU machine must run the same deployed
-shared E2E bundle and this checkout's browser runtime. No matching hosted service
+registry. A separately hosted, trusted GPU machine owns its deployed shared E2E
+bundle and browser runtime. Remote clients need no installed model, model cache,
+download, or matching local model/application/runtime release. No hosted service
 is implied by selecting **Remote GPU**. Configure its explicit HTTPS base URL
 and optional remote API key in Gold Options. HTTP is accepted only on loopback.
 The API key uses `X-Babel-Remote-Key`; a separate per-task bearer capability
 protects timing and draft ownership. Never put either credential in the URL.
 
-`GET /v1/e2e/capabilities` must succeed before any recording upload. Admission
-compares checkpoint/config/heads, every graph and decoder/resource digest,
-application source identity and the guarded ORT build identity. The server must
-report ready hardware WebGPU, Original audio, no neural CPU fallback and no LLM.
-Results repeat the executed model/application/runtime identity. These checks
-detect incompatible deployments; they are not remote attestation of an untrusted
-host. Only use an operator trusted to receive the recordings.
+The established public address
+`https://reviewgen.ovh/a3f73d6cf25fa138be653daaf2d7cd0702c0b2d69c40fb9eaee4e07d4b067dd5`
+requires no user API key. Existing clients keep that address and their settings;
+the service selects its deployed runtime internally without relaxing negotiated
+model identity or per-task ownership checks. Authentication between server components
+does not introduce a client credential or a separate user-facing endpoint.
+
+`GET /v1/e2e/capabilities` must succeed before any recording upload. Discovery
+sends no client-local release pin; admission validates the supported shared E2E
+protocol and well-formed server-owned model, graph/resource, application and ORT
+runtime identities. The server must report ready hardware WebGPU, Original audio,
+no neural CPU fallback and no LLM. Each operation retains that capability snapshot:
+upload, lookup, draft, segment and queue requests use its advertised release, and
+returned execution identities must match that snapshot, not the client's local
+bundle or build. A changed result fails visibly without switching servers,
+retrying inference or falling back to another model. These checks are not remote
+attestation of an untrusted host. Only use an operator trusted to receive recordings.
 
 ### Host prerequisites and launch
 
@@ -357,9 +368,10 @@ segment redraft has no neighbours and gets only the row rules. The word lists ar
 `babel_experiment/scripts/make_e2e_orthography.py` (Helper ё exceptions, with their CC BY-SA attribution and
 hash, plus train-only capitalization statistics) into `src/core/data/e2e-orthography.json`.
 
-Before use, install Babel Helper and the matching extension/bundle release named by `model-release.json`.
-Exact asset sizes come from the generated manifest, not a hand-written size estimate. Model files are downloaded
-from the release's static `modelBaseUrl`; there is no folder-picker installation flow. The release generator
+For **This PC**, install Babel Helper and the matching extension/bundle release named by `model-release.json`.
+Remote clients still use Babel Helper but do not install or download the transcription model.
+Exact local asset sizes come from the generated manifest, not a hand-written size estimate. Local model files
+are downloaded from the release's static `modelBaseUrl`; there is no folder-picker installation flow. The release generator
 `babel_experiment/scripts/make_e2e_tag_release.py` requires complete numerical/export evidence and accepted
 full-validation segmentation evidence, assembles all three graph policies, and generates the release pins.
 An unpublished development worktree is not proof that its model supplier or browser acceptance is ready.
@@ -451,7 +463,7 @@ Runtime and model identities are pinned together in `model-release.json`, which 
 
 ## Remote GPU and optional LLM
 
-**Remote GPU** runs the same shared model, heads and decoder, not the old ensemble or a paid cloud-ASR replacement. Configure a compatible server address; no default address silently selects the historical hosted engine. Model/runtime compatibility is checked before audio upload, and incompatible or unavailable servers fail visibly. An extension build alone does not deploy a remote GPU service.
+**Remote GPU** runs the supported shared E2E pipeline, not the old ensemble or a paid cloud-ASR replacement. Configure a compatible server address; no default address silently selects the historical hosted engine. The server owns the model and runtime; clients need no local model install or matching bundle/build. Protocol/readiness and advertised identity shape are checked before audio upload; every returned execution must match the operation's negotiated server identity. Incompatible, unavailable or model-switched servers fail visibly without retries or fallback. An extension build alone does not deploy a remote GPU service.
 
 **LLM refinement** is off by default. Enable it explicitly to use the saved OpenRouter key, selected model, service tier and reasoning preference after the model draft. Keys remain in extension storage/background transport, not URLs or transcript logs. No saved key or provider preference implicitly enables this pass.
 

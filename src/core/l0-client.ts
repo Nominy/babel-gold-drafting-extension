@@ -110,12 +110,12 @@ export async function generateL0SegmentDraft(
   taskId: string,
   row: TranscriptJob['rows'][number]
 ): Promise<string> {
-  const endpoint = getL0DraftEndpoint(settings);
-  await assertRemoteInferenceCompatible(settings);
+  const capability = await assertRemoteInferenceCompatible(settings);
+  const endpoint = `${capability.baseUrl}${L0_CUSTOM_PATH}`;
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: {
-      ...remoteInferenceHeaders(settings),
+      ...remoteInferenceHeaders(settings, capability),
       Accept: 'application/json',
       'Content-Type': 'application/json',
       ...await timingAuthorization(taskId)
@@ -139,7 +139,7 @@ export async function generateL0SegmentDraft(
     throw new Error(`L0 segment drafting failed: ${parseErrorMessage(response.status, responsePayload)}`);
   }
   const parsed = parseL0DraftResponse(responsePayload);
-  assertRemoteModelResult(parsed.models);
+  assertRemoteModelResult(parsed.models, capability);
   const result = parsed.rows.find((candidate) => candidate.id === row.rowId);
   if (!result?.text.trim()) {
     throw new Error('L0 segment drafting response did not contain the target row.');
@@ -156,14 +156,14 @@ export async function generateL0Draft(
   job: TranscriptJob
 ): Promise<L0DraftResponse> {
   const taskId = buildCanonicalTaskIdentity(job);
-  const endpoint = getL0DraftEndpoint(settings);
-  await assertRemoteInferenceCompatible(settings);
+  const capability = await assertRemoteInferenceCompatible(settings);
+  const endpoint = `${capability.baseUrl}${L0_CUSTOM_PATH}`;
   let response: Response;
   try {
     response = await fetch(endpoint, {
       method: 'POST',
       headers: {
-        ...remoteInferenceHeaders(settings),
+        ...remoteInferenceHeaders(settings, capability),
         Accept: 'application/json',
         'Content-Type': 'application/json',
         ...await timingAuthorization(taskId)
@@ -179,7 +179,7 @@ export async function generateL0Draft(
     throw new Error(`L0 drafting failed: ${parseErrorMessage(response.status, responsePayload)}`);
   }
   const parsed = parseL0DraftResponse(responsePayload);
-  assertRemoteModelResult(parsed.models);
+  assertRemoteModelResult(parsed.models, capability);
   return parsed;
 }
 

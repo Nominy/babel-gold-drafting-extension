@@ -1,4 +1,4 @@
-import { assertRemoteInferenceCompatible, assertRemoteModelResult, getRemoteInferenceBaseUrl, remoteInferenceHeaders } from './inference-release';
+import { assertRemoteInferenceCompatible, assertRemoteModelResult, getRemoteInferenceBaseUrl, remoteInferenceHeaders, type RemoteInferenceCapability } from './inference-release';
 import { assertL0WavAudio, type PreparedL0Track } from './l0-client';
 import { buildCanonicalTaskIdentity } from './transcript';
 import {
@@ -41,11 +41,11 @@ export async function timingAuthorization(taskId: string): Promise<Record<string
 }
 
 export async function lookupL0Timing(settings: ExtensionSettings, taskId: string): Promise<L0TimingResponse | null> {
-  await assertRemoteInferenceCompatible(settings);
-  const response = await fetch(`${getRemoteInferenceBaseUrl(settings)}${L0_TIMING_LOOKUP_PATH}`, {
+  const capability = await assertRemoteInferenceCompatible(settings);
+  const response = await fetch(`${capability.baseUrl}${L0_TIMING_LOOKUP_PATH}`, {
     method: 'POST',
     headers: {
-      ...remoteInferenceHeaders(settings),
+      ...remoteInferenceHeaders(settings, capability),
       Accept: 'application/json',
       'Content-Type': 'application/json',
       ...await timingAuthorization(taskId)
@@ -56,7 +56,7 @@ export async function lookupL0Timing(settings: ExtensionSettings, taskId: string
   const payload = await parseResponsePayload(response);
   if (!response.ok) throw new Error(`L0 timing lookup failed: ${responseError(response.status, payload)}`);
   const parsed = parseL0TimingResponse(payload, taskId);
-  assertRemoteModelResult(parsed.models);
+  assertRemoteModelResult(parsed.models, capability);
   return parsed;
 }
 
@@ -316,17 +316,18 @@ function waitForNextPoll(delayMs: number, signal: AbortSignal): Promise<void> {
 
 async function pollQueueStatus(
   settings: ExtensionSettings,
+  capability: RemoteInferenceCapability,
   requestId: string,
   callbacks: L0TimingRequestCallbacks,
   taskId: string,
   signal: AbortSignal
 ): Promise<void> {
-  const endpoint = getL0QueueEndpoint(settings, requestId);
+  const endpoint = `${capability.baseUrl}${L0_QUEUE_PATH}/${encodeURIComponent(requestId)}`;
   while (!signal.aborted) {
     try {
       const response = await fetch(endpoint, {
         method: 'GET',
-        headers: { ...remoteInferenceHeaders(settings), ...await timingAuthorization(taskId), Accept: 'application/json' },
+        headers: { ...remoteInferenceHeaders(settings, capability), ...await timingAuthorization(taskId), Accept: 'application/json' },
         signal
       });
       if (signal.aborted) {
@@ -359,7 +360,7 @@ export async function generateL0Timing(
   audioTracks: CapturedAudioTrack[],
   callbacks: L0TimingRequestCallbacks = {}
 ): Promise<L0TimingResponse> {
-  await assertRemoteInferenceCompatible(settings);
+  const capability = await assertRemoteInferenceCompatible(settings);
   const tracks = prepareL0TimingTracks(job, audioTracks, { allowMissingPeer: true })
     .map(track => ({ ...track, audio: { ...track.audio, blob: track.audio.originalBlob ?? track.audio.blob } }));
   await Promise.all(tracks.map(assertL0WavAudio));
@@ -378,11 +379,11 @@ export async function generateL0Timing(
 
   const requestId = createRequestId();
   const queuePolling = new AbortController();
-  const endpoint = getL0TimingEndpoint(settings);
+  const endpoint = `${capability.baseUrl}${L0_TIMING_PATH}`;
   const responsePromise = fetch(endpoint, {
     method: 'POST',
     headers: {
-      ...remoteInferenceHeaders(settings),
+      ...remoteInferenceHeaders(settings, capability),
       Accept: 'application/json',
       'X-Babel-Local-Engine': '1',
       'X-Babel-Request-Id': requestId,
@@ -390,7 +391,7 @@ export async function generateL0Timing(
     },
     body
   });
-  const pollingPromise = pollQueueStatus(settings, requestId, callbacks, taskId, queuePolling.signal);
+  const pollingPromise = pollQueueStatus(settings, capability, requestId, callbacks, taskId, queuePolling.signal);
 
   let response: Response;
   try {
@@ -408,6 +409,6 @@ export async function generateL0Timing(
     throw new Error('L0 transcription did not return the expected timing access token.');
   }
   const parsed = parseL0TimingResponse(responsePayload, taskId);
-  assertRemoteModelResult(parsed.models);
+  assertRemoteModelResult(parsed.models, capability);
   return parsed;
 }

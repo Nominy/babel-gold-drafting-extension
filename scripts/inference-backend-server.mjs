@@ -121,9 +121,9 @@ const service = createServer(async (request, response) => {
   try {
     if (secret && !equal(request.headers['x-babel-remote-key'], secret)) fail(401, 'Remote GPU authentication failed.');
     if (closing || !capability) fail(503, 'Shared E2E GPU server is initializing or stopping.');
-    if (request.headers['x-babel-e2e-release'] !== release.id) fail(426, 'A matching shared E2E client release is required.');
     const url = new URL(request.url, 'http://localhost');
     if (request.method === 'GET' && url.pathname === '/v1/e2e/capabilities') { reply(response, 200, capability); return; }
+    if (request.headers['x-babel-e2e-release'] !== release.id) fail(426, 'A matching shared E2E client release is required.');
     const token = owner(request);
     if (request.method === 'GET' && url.pathname.startsWith('/v1/e2e/queue/')) {
       const job = jobs.get(decodeURIComponent(url.pathname.slice('/v1/e2e/queue/'.length)));

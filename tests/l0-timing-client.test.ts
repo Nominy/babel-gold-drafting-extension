@@ -4,19 +4,18 @@ import { generateL0Timing, getL0QueueEndpoint, getL0TimingEndpoint, lookupL0Timi
 import { DEFAULT_SETTINGS } from '../src/core/settings';
 import type { CapturedAudioTrack, TranscriptJob } from '../src/core/types';
 import type { L0TimingTokenRequest } from '../src/core/l0-timing-token-protocol';
-import { capabilityResponse, installRemoteBuildIdentity, remoteModels, remoteSettings } from './remote-inference-fixtures';
+import { capability, capabilityResponse, remoteModels, remoteSettings } from './remote-inference-fixtures';
 
-let previousChrome: typeof chrome, restoreIdentity: () => void;
+let previousChrome: typeof chrome;
 beforeEach(() => {
   previousChrome = globalThis.chrome;
-  restoreIdentity = installRemoteBuildIdentity();
   Object.assign(globalThis, { chrome: {
     runtime: {
       sendMessage: async (request: L0TimingTokenRequest) => ({ ...request, ok: true, token: 'a'.repeat(43) })
     }
   } });
 });
-afterEach(() => { Object.assign(globalThis, { chrome: previousChrome }); restoreIdentity(); });
+afterEach(() => { Object.assign(globalThis, { chrome: previousChrome }); });
 
 const job: TranscriptJob = {
   jobId: 'task-42',
@@ -126,18 +125,23 @@ test('generateL0Timing derives exactly two WAV lanes when the transcript current
   }
 });
 
-test('timing request reports changing queue state and stops polling after POST settles', async () => {
+test('timing keeps its negotiated server release for POST and queue polls and stops polling after POST settles', async () => {
   const statuses: Array<Record<string, unknown>> = [];
   const originalFetch = globalThis.fetch;
   const postGate = Promise.withResolvers<Response>();
   const queuedGate = Promise.withResolvers<void>();
   const runningGate = Promise.withResolvers<void>();
   const pollWaiters: Array<() => void> = [];
+  const operationHeaders: Headers[] = [];
   let requestId = '';
   let postHeaders: HeadersInit | undefined;
   let pollCount = 0;
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-    if (String(url).endsWith('/capabilities')) return capabilityResponse();
+    if (String(url).endsWith('/capabilities')) {
+      assert.equal(new Headers(init?.headers).get('X-Babel-E2E-Release'), null);
+      return capabilityResponse();
+    }
+    operationHeaders.push(new Headers(init?.headers));
     if (init?.method === 'POST') {
       requestId = String(new Headers(init.headers).get('X-Babel-Request-Id'));
       postHeaders = init.headers;
@@ -192,6 +196,11 @@ test('timing request reports changing queue state and stops polling after POST s
       accessToken: new Headers(postHeaders).get('Authorization')?.slice(7)
     }), { status: 200 }));
     await pending;
+    assert.equal(operationHeaders.length, 3, 'one POST and both queue polls use the admitted server');
+    for (const headers of operationHeaders) {
+      assert.equal(headers.get('X-Babel-E2E-Release'), capability.release);
+      assert.equal(headers.get('Authorization'), `Bearer ${'a'.repeat(43)}`);
+    }
     const settledPollCount = pollCount;
     await Promise.resolve();
     assert.equal(pollCount, settledPollCount);
@@ -214,6 +223,7 @@ test('timing lookup reuses the task token and returns cached segmentation', asyn
     assert.match(String(url), /\/v1\/e2e\/timing\/lookup$/);
     assert.deepEqual(JSON.parse(String(init?.body)), { taskId });
     assert.equal(new Headers(init?.headers).get('Authorization'), uploadToken);
+    assert.equal(new Headers(init?.headers).get('X-Babel-E2E-Release'), capability.release);
     return new Response(JSON.stringify(timingResponse), { status: 200 });
   }) as typeof fetch;
   try {
@@ -301,4 +311,17 @@ test('remote timing uploads retained Original rather than enhanced playback and 
     [{ ...audioTracks[0], blob: enhanced, originalBlob: original }]);
   assert.equal(result.tracks.length, 1);
   assert.deepEqual(await uploaded!.arrayBuffer(), await original.arrayBuffer());
+});
+
+test('timing and lookup reject a result changed from the operation capability', async (t) => {
+  const models = { ...remoteModels, execution: {
+    ...remoteModels.execution, model: { ...remoteModels.execution.model, checkpointSha256: '0'.repeat(64) }
+  } };
+  t.mock.method(globalThis, 'fetch', async (url: string | URL | Request) => {
+    if (String(url).endsWith('/capabilities')) return capabilityResponse();
+    if (String(url).includes('/queue/')) return new Response(null, { status: 404 });
+    return Response.json({ ...timingResponse, models, accessToken: 'a'.repeat(43) });
+  });
+  await assert.rejects(generateL0Timing(remoteSettings, singleLaneJob, audioTracks), /incompatible pipeline/);
+  await assert.rejects(lookupL0Timing(remoteSettings, canonicalTaskId), /incompatible pipeline/);
 });
