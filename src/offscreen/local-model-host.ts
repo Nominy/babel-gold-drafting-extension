@@ -358,7 +358,7 @@ export function createLocalModelHost(
       if (request.operation === 'sampleTest') {
         const audio = resolveCapturedAudioTrack(request.audioTrack);
         const result = await (options.transcribeSample ?? transcribeLocalAudio)(audio.blob, {
-          maxDurationSeconds: request.maxDurationSeconds, allowUntestedBundle: true
+          maxDurationSeconds: request.maxDurationSeconds
         });
         return {
           type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,

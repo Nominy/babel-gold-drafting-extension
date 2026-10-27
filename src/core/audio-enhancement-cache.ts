@@ -69,7 +69,7 @@ function isReadyPair(value: unknown): value is ReadyEnhancementPair {
   const pair = value as Partial<ReadyEnhancementPair>;
   return Object.keys(pair).every((key) => ['schemaVersion', 'state', 'key', 'modelSha256', 'nonce', 'lanes'].includes(key)) &&
     pair.schemaVersion === 1 && pair.state === 'ready' && typeof pair.key === 'string' && SHA256.test(pair.key) &&
-    typeof pair.modelSha256 === 'string' && SHA256.test(pair.modelSha256) &&
+    typeof pair.modelSha256 === 'string' &&
     typeof pair.nonce === 'string' && pair.nonce.length > 0 && Array.isArray(pair.lanes) &&
     pair.lanes.length === 2 && pair.lanes.every(isCachedLane) && pair.lanes[0].trackId !== pair.lanes[1].trackId;
 }
@@ -77,7 +77,7 @@ function matchesLease(value: unknown, lease: EnhancementCacheLease): value is Pe
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const pair = value as Partial<PendingPair | ReadyEnhancementPair>;
   return pair.schemaVersion === 1 && (pair.state === 'pending' || pair.state === 'ready') && pair.key === lease.key &&
-    pair.modelSha256 === lease.modelSha256 && pair.nonce === lease.nonce;
+    pair.nonce === lease.nonce;
 }
 function pending(lease: EnhancementCacheLease): PendingPair {
   return { schemaVersion: 1, state: 'pending', key: lease.key, modelSha256: lease.modelSha256, nonce: lease.nonce };
@@ -186,7 +186,7 @@ export function createAudioEnhancementPairCache(options: EnhancementPairCacheOpt
     async select(identity) {
       const lease = { key: identity.key, modelSha256: identity.modelSha256, nonce: crypto.randomUUID() };
       return mutate<EnhancementCacheSelection>((store, result, fail) => readCurrent(store, (current) => {
-        if (isReadyPair(current) && current.key === identity.key && current.modelSha256 === identity.modelSha256 && matchesIdentity(current.lanes, identity)) {
+        if (isReadyPair(current) && current.key === identity.key && matchesIdentity(current.lanes, identity)) {
           return { lease: { key: current.key, modelSha256: current.modelSha256, nonce: current.nonce }, ready: current };
         }
         store.clear();
@@ -204,7 +204,7 @@ export function createAudioEnhancementPairCache(options: EnhancementPairCacheOpt
     },
     async commit(lease, identity, lanes, signal) {
       signal?.throwIfAborted();
-      if (lease.key !== identity.key || lease.modelSha256 !== identity.modelSha256 || !await validLaneBytes(lanes, identity)) {
+      if (lease.key !== identity.key || !await validLaneBytes(lanes, identity)) {
         throw new Error('Local enhanced-audio cache requires both complete, verified recording lanes.');
       }
       signal?.throwIfAborted();
@@ -257,7 +257,8 @@ export async function runWithAudioEnhancementPairCache(
   if (cache && sources.length === 2 && sources[0].trackId !== sources[1].trackId) {
     const sorted = sources.map(({ trackId, sourceSha256, sampleRate, frameCount }) => ({ trackId, sourceSha256, sampleRate, frameCount }))
       .sort((left, right) => left.trackId < right.trackId ? -1 : left.trackId > right.trackId ? 1 : 0);
-    const key = await enhancementSha256(new TextEncoder().encode(JSON.stringify([model.sha256, sorted.map(({ trackId, sourceSha256 }) => [trackId, sourceSha256])])).buffer);
+    // Model id scopes compatible outputs; hash metadata never gates recording reuse.
+    const key = await enhancementSha256(new TextEncoder().encode(JSON.stringify([model.id, sorted.map(({ trackId, sourceSha256 }) => [trackId, sourceSha256])])).buffer);
     identity = { key, modelSha256: model.sha256, lanes: [sorted[0], sorted[1]] };
     try {
       const selected = await cache.select(identity);

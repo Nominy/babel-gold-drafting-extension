@@ -58,9 +58,7 @@ function rpc(operation, values = {}, onProgress) {
 function requireResult(result) {
   const model = result?.models, execution = model?.execution;
   if (model?.release !== release.id || execution?.provider !== 'webgpu' || execution.observedNeuralCpuFallback !== false ||
-      execution.applicationSourceSha256 !== capability.applicationSourceSha256 || execution.runtimeBuildSha256 !== capability.runtimeBuildSha256 ||
-      execution.model?.checkpointSha256 !== release.e2e.checkpointSha256 || execution.model?.graphSha256 !== release.e2e.graphSha256 ||
-      execution.model?.sidecarSha256 !== release.e2e.sidecarSha256 || model.e2e?.audio !== 'original' || model.e2e?.llm !== false) {
+      model.e2e?.audio !== 'original' || model.e2e?.llm !== false) {
     throw new Error('GPU browser returned an incompatible model execution.');
   }
   return result;
@@ -244,10 +242,7 @@ try {
   capability = await rpc('prepareE2E', { allowPrivateValidation: process.env.BABEL_E2E_ALLOW_PRIVATE_VALIDATION === '1' },
     progress => event('initializing-progress', { progress }));
   if (capability?.ready !== true || capability.protocol !== 'babel-shared-e2e-webgpu-v1' || capability.release !== release.id ||
-      capability.provider !== 'webgpu' || capability.neuralCpuFallback !== false || capability.audio !== 'original' || capability.llm !== false ||
-      !/^[a-f0-9]{64}$/.test(capability.applicationSourceSha256) || !/^[a-f0-9]{64}$/.test(capability.runtimeBuildSha256) ||
-      canonical(capability.e2e) !== canonical(release.e2e) || canonical(capability.graphs) !== canonical(release.graphs) || canonical(capability.resources) !== canonical(release.resources)) throw new Error('Browser runtime did not prove the configured shared E2E release.');
-  if (capability.privateValidation && process.env.BABEL_E2E_ALLOW_PRIVATE_VALIDATION !== '1') throw new Error('Private candidate hosting requires BABEL_E2E_ALLOW_PRIVATE_VALIDATION=1; this does not grant production approval.');
+      capability.provider !== 'webgpu' || capability.neuralCpuFallback !== false || capability.audio !== 'original' || capability.llm !== false) throw new Error('Browser runtime did not initialize the shared E2E protocol.');
   if (closing) throw new Error('Service stopped during GPU initialization.');
   await new Promise((resolve, reject) => { service.once('error', reject); service.listen(port, '127.0.0.1', resolve); });
   phase = 'running'; event('ready', { address: `http://127.0.0.1:${port}`, release: release.id, privateValidation: capability.privateValidation });

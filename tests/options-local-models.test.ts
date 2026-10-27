@@ -35,7 +35,7 @@ type ReadyPointerFixture = {
   cacheName: string;
   baseUrl: string;
   totalBytes: number;
-  files: { path: string; bytes: number; sha256: string }[];
+  files: { path: string; bytes: number; sha256?: string }[];
   source: typeof SOURCE;
   webgpuTestedAt?: number;
 };
@@ -49,7 +49,7 @@ type ExecutionDiagnostic = NonNullable<LocalModelSampleTestResult['execution']>;
 function e2eExecution(bundleIdentity: string, graphs: Record<string, string> = INFERENCE_RELEASE.graphs, verifiedRuns = 1): ExecutionDiagnostic {
   return {
     provider: 'webgpu', shaderF16: true, observedNeuralCpuFallback: false,
-    verification: { ...TEST_BUNDLE.verification },
+    verification: null,
     audioInputs: [{ lane: 'test', decoder: 'native-wav', decodedSampleRate: 16000, exactNativeRate: true }],
     model: { architecture: 'babel-e2e-tag-webgpu-v1', releaseId: INFERENCE_RELEASE.id,
       checkpointSha256: SOURCE.e2e.checkpointSha256, graphSha256: SOURCE.e2e.graphSha256, sidecarSha256: SOURCE.e2e.sidecarSha256,
@@ -63,7 +63,7 @@ function e2eExecution(bundleIdentity: string, graphs: Record<string, string> = I
       device: 'unit-fixture', description: 'Admission fixture, not WebGPU proof',
       maxBufferSize: 1_000_000_000, maxStorageBufferBindingSize: 1_000_000_000 },
     placementAudit: {
-      method: 'sha256-bound-source-nodes-and-webgpu-dispatch-profile',
+      method: 'source-nodes-and-webgpu-dispatch-profile',
       auditScope: 'every-run', subsequentRuns: 'profiled',
       graphOptimizations: 'disabled', hostMetadataAllowed: true, cpuAttemptsPrevented: false,
       graphs: Object.entries(graphs).map(([path, sha256]) => ({
@@ -314,7 +314,7 @@ test('supplied public-domain sample marks readiness only after complete current-
   });
 
   let inferenceSucceeds = false;
-  let modelMatches = false;
+  let bundleMatches = false;
   let profileRuns = 0;
   let inferenceCalls = 0;
   let volunteerState: 'connected' | 'busy' | 'error' = 'connected';
@@ -332,7 +332,7 @@ test('supplied public-domain sample marks readiness only after complete current-
       }
       const execution = e2eExecution((await getCachedBundleDescriptor(FIXED_BASE_URL))!.identity, INFERENCE_RELEASE.graphs, profileRuns);
       return { text: 'тест прошёл', durationSeconds: 15, tokens: [],
-        execution: modelMatches ? execution : { ...execution, model: { ...execution.model, checkpointSha256: '0'.repeat(64) } } };
+        execution: bundleMatches ? execution : { ...execution, bundleIdentity: 'stale-installation' } };
     },
     volunteerStatus: async () => ({ state: volunteerState })
   });
@@ -364,7 +364,7 @@ test('supplied public-domain sample marks readiness only after complete current-
   await waitForLocalOperation(dom);
   assert.equal(inferenceCalls, 2);
   assert.equal((await getLocalModelStatus(FIXED_BASE_URL)).tested, false);
-  modelMatches = true;
+  bundleMatches = true;
   suppliedTest.click();
   await waitForLocalOperation(dom);
   assert.equal(inferenceCalls, 3);
@@ -374,8 +374,8 @@ test('supplied public-domain sample marks readiness only after complete current-
   await waitForLocalOperation(dom);
   assert.equal(inferenceCalls, 4);
   assert.equal((await getLocalModelStatus(FIXED_BASE_URL)).tested, true);
-  assert.equal((await getCachedBundleDescriptor(FIXED_BASE_URL))!.verification.productionApproved, TEST_BUNDLE.verification.productionApproved,
-    'hardware readiness cannot change the independently admitted quality approval');
+  assert.equal((await getCachedBundleDescriptor(FIXED_BASE_URL))!.verification, null,
+    'hardware readiness does not manufacture a quality approval receipt');
   save.click();
   await waitForImmediate();
   const storedSettings = storage.getStoredSettings();
@@ -616,27 +616,30 @@ test('successful text without complete current-bundle WebGPU evidence cannot act
   assert.equal((await getLocalModelStatus(FIXED_BASE_URL)).tested, false);
 });
 
-test('sample proof requires the e2e-tag diagnostic bound to the installed release and graph', () => {
+test('sample proof requires current-installation ownership and complete hardware GPU execution, not model hashes', () => {
   const descriptor = (pins: Record<string, string> = RELEASE_FILES, source = SOURCE): CachedBundleDescriptor => ({
     identity: 'fixture-identity', releaseId: INFERENCE_RELEASE.id,
-    baseUrl: FIXED_BASE_URL, tested: false, source, verification: { ...TEST_BUNDLE.verification },
+    baseUrl: FIXED_BASE_URL, tested: false, source, verification: null,
     files: Object.entries(pins).map(([path, sha256]) => ({ path, sha256, bytes: TEST_BUNDLE.contents[path]?.byteLength ?? 1 })),
     totalBytes: Object.keys(pins).reduce((sum, path) => sum + (TEST_BUNDLE.contents[path]?.byteLength ?? 1), 0)
   });
   const proof = e2eExecution('fixture-identity');
   assert.equal(GRAPH_PATHS.length, 3);
   assert.doesNotThrow(() => assertLocalModelTestEvidence(proof, descriptor()));
+  const differentHashes: ExecutionDiagnostic = {
+    ...e2eExecution('fixture-identity', Object.fromEntries(GRAPH_PATHS.map(path => [path, '8'.repeat(64)]))),
+    applicationSourceSha256: '0'.repeat(64),
+    runtimeBuildSha256: '0'.repeat(64),
+    model: { ...proof.model, checkpointSha256: '0'.repeat(64),
+      graphSha256: '0'.repeat(64), sidecarSha256: '0'.repeat(64), frontendSha256: '0'.repeat(64),
+      segmentationSha256: '0'.repeat(64) }
+  };
+  assert.doesNotThrow(() => assertLocalModelTestEvidence(differentHashes,
+    descriptor({ ...RELEASE_FILES, [GRAPH_PATHS[0]]: '9'.repeat(64) },
+      { e2e: { ...SOURCE.e2e, checkpointSha256: '1'.repeat(64) } })));
   const faults: Array<[string, ExecutionDiagnostic, CachedBundleDescriptor?]> = [
     ['missing diagnostic', undefined as unknown as ExecutionDiagnostic],
     ['other architecture', { ...proof, model: { ...proof.model, architecture: 'babel-other-v1' } } as unknown as ExecutionDiagnostic],
-    ['other release', { ...proof, model: { ...proof.model, releaseId: 'previous-release' } }],
-    ['other checkpoint', { ...proof, model: { ...proof.model, checkpointSha256: '0'.repeat(64) } }],
-    ['other compiled application', { ...proof, applicationSourceSha256: '0'.repeat(64) }],
-    ['other graph identity', { ...proof, model: { ...proof.model, graphSha256: '0'.repeat(64) } }],
-    ['other sidecar', { ...proof, model: { ...proof.model, sidecarSha256: '0'.repeat(64) } }],
-    ['other frontend', { ...proof, model: { ...proof.model, frontendSha256: '0'.repeat(64) } }],
-    ['other segmentation', { ...proof, model: { ...proof.model, segmentationSha256: '0'.repeat(64) } }],
-    ['hardware cannot change deployment approval', { ...proof, verification: { ...proof.verification, productionApproved: !proof.verification.productionApproved } } as unknown as ExecutionDiagnostic],
     ['unverified later run', { ...proof, placementAudit: { ...proof.placementAudit,
       graphs: proof.placementAudit.graphs.map(graph => ({ ...graph, executedRuns: graph.verifiedRuns + 1 })) } }],
     ['stale bundle', { ...proof, bundleIdentity: 'previous-identity' }],
@@ -648,9 +651,11 @@ test('sample proof requires the e2e-tag diagnostic bound to the installed releas
     ['unverified GPU nodes', { ...proof, placementAudit: { ...proof.placementAudit,
       graphs: proof.placementAudit.graphs.map(graph => ({ ...graph, verifiedGpuNodes: graph.requiredGpuNodes - 1 })) } }],
     ['unprofiled graph', e2eExecution('fixture-identity', INFERENCE_RELEASE.graphs, 0)],
-    ['wrong graph sha', e2eExecution('fixture-identity', { [GRAPH_PATHS[0]]: '8'.repeat(64) })],
-    ['descriptor source differs from release', proof, descriptor(RELEASE_FILES, { e2e: { ...SOURCE.e2e, checkpointSha256: '0'.repeat(64) } })],
-    ['descriptor graph differs from release', proof, descriptor({ ...RELEASE_FILES, [GRAPH_PATHS[0]]: '8'.repeat(64) })]
+    ['missing graph path', e2eExecution('fixture-identity', { [GRAPH_PATHS[0]]: RELEASE_FILES[GRAPH_PATHS[0]] })],
+    ['missing descriptor graph', proof, descriptor(Object.fromEntries(Object.entries(RELEASE_FILES).filter(([path]) => path !== GRAPH_PATHS[0])))],
+    ['missing audio provenance', { ...proof, audioInputs: [] }],
+    ['invalid audio sample rate', { ...proof, audioInputs: [{ ...proof.audioInputs[0], decodedSampleRate: 0 }] }],
+    ['no shader-f16', { ...proof, shaderF16: false } as unknown as ExecutionDiagnostic]
   ];
   for (const [name, execution, bundle] of faults) {
     assert.throws(() => assertLocalModelTestEvidence(execution, bundle ?? descriptor()), /did not prove complete local e2e-tag/, name);

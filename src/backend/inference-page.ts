@@ -1,5 +1,5 @@
 import { setupLocalModels, getCachedBundleDescriptor, markLocalModelWebGpuTested } from '../core/local-model-bundle';
-import { INFERENCE_RELEASE, SHARED_E2E_PROTOCOL, assertReleasedGraphs, assertReleasedResources } from '../core/inference-release';
+import { INFERENCE_RELEASE, SHARED_E2E_PROTOCOL } from '../core/inference-release';
 import { IS_PRIVATE_VALIDATION_BUILD, LOCAL_MODEL_BASE_URL, LOCAL_MODEL_SAMPLE_URL, DEFAULT_SETTINGS } from '../core/settings';
 import { generateLocalL0Timing, generateLocalL0DraftFromTiming, transcribeLocalAudio } from '../core/local-model-runtime';
 import type { L0TimingResponse, LocalInferenceProgress, TranscriptJob, TranscriptRow } from '../core/types';
@@ -17,11 +17,10 @@ async function prepare() {
     descriptor = await getCachedBundleDescriptor(LOCAL_MODEL_BASE_URL);
   }
   if (!descriptor) throw new Error('Backend model installation failed.');
-  assertReleasedGraphs(descriptor.files);
   const response = await fetch(LOCAL_MODEL_SAMPLE_URL);
   if (!response.ok) throw new Error('Backend GPU preflight sample is unavailable.');
   const sample = await response.blob();
-  await transcribeLocalAudio(sample, { allowUntestedBundle: true });
+  await transcribeLocalAudio(sample);
   await markLocalModelWebGpuTested(LOCAL_MODEL_BASE_URL, descriptor.identity);
   // Execute the packaged graph and DSP, not merely an adapter availability probe.
   const enhanced = await enhanceAudioTracks([0, 1].map(index => ({
@@ -48,11 +47,9 @@ async function prepareE2E(allowPrivateValidation = false, emit?: BackendEmit) {
     descriptor = await getCachedBundleDescriptor(LOCAL_MODEL_BASE_URL);
   }
   if (!descriptor) throw new Error('Shared E2E backend model installation failed.');
-  assertReleasedGraphs(descriptor.files);
-  assertReleasedResources(descriptor.files);
   const response = await fetch(LOCAL_MODEL_SAMPLE_URL);
   if (!response.ok) throw new Error('Shared E2E GPU preflight sample is unavailable.');
-  const result = await transcribeLocalAudio(await response.blob(), { allowUntestedBundle: true,
+  const result = await transcribeLocalAudio(await response.blob(), {
     callbacks: emit ? { onInferenceProgress: progress => { events.push(emit({ progress })); } } : undefined });
   await Promise.all(events);
   await markLocalModelWebGpuTested(LOCAL_MODEL_BASE_URL, descriptor.identity);
@@ -103,7 +100,7 @@ async function enhance(value: unknown, audio: Record<string, string>, emit: Back
     await emit({ progress: previous });
   }, { allowRemote: false, cache: false, taskId: payload.taskId });
   if (batch.provider !== 'browser-local' || batch.model !== payload.model.id ||
-      batch.modelSha256 !== payload.model.sha256 || batch.tracks.length !== 2) throw new Error('Invalid backend enhancement result.');
+      batch.tracks.length !== 2) throw new Error('Invalid backend enhancement result.');
   for (let index = 0; index < batch.tracks.length; index++) {
     const track = batch.tracks[index], source = payload.tracks[index];
     parseEnhancementTrackMetadata(track.metadata, source);

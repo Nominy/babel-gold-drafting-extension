@@ -3,7 +3,6 @@ import {
   LOCAL_MODEL_BASE_URL,
   LOCAL_MODEL_SAMPLE_URL,
   IS_DEV_LOCAL_MODEL,
-  permitsPrivateLocalValidation,
   PRIVATE_LOCAL_VALIDATION_NOTICE,
   isBrowserLocalMode,
   loadSettings,
@@ -25,41 +24,24 @@ import { testLocalModelSample } from '../core/local-model-client';
 import type { LocalModelSampleTestResult } from '../core/local-model-offscreen-protocol';
 import type { ExtensionSettings } from '../core/types';
 import type { VolunteerStatus } from '../core/volunteer-protocol';
-import { INFERENCE_RELEASE, getLocalApplicationSourceSha256 } from '../core/inference-release';
+import { INFERENCE_RELEASE } from '../core/inference-release';
 const MAX_TEST_AUDIO_SECONDS = 15;
 export function assertLocalModelTestEvidence(
   execution: LocalModelSampleTestResult['execution'],
   descriptor: CachedBundleDescriptor
 ): void {
   const releasedPaths = Object.keys(INFERENCE_RELEASE.graphs);
-  const source = descriptor.source.e2e, release = INFERENCE_RELEASE.e2e;
-  const applicationSourceSha256 = getLocalApplicationSourceSha256();
   if (!execution || execution.provider !== 'webgpu' || execution.shaderF16 !== true ||
       execution.observedNeuralCpuFallback !== false ||
-      !applicationSourceSha256 || execution.applicationSourceSha256 !== applicationSourceSha256 ||
-      !descriptor.verification || !execution.verification ||
-      !descriptor.verification.productionApproved && !permitsPrivateLocalValidation(descriptor.baseUrl) ||
-      Object.keys(execution.verification).length !== Object.keys(descriptor.verification).length ||
-      Object.entries(descriptor.verification).some(([key, value]) =>
-        (execution.verification as unknown as Record<string, unknown>)[key] !== value) ||
       !Array.isArray(execution.audioInputs) || execution.audioInputs.length === 0 ||
       execution.audioInputs.some(input => !input || typeof input.lane !== 'string' || !input.lane ||
         !['native-wav', 'browser-decoded'].includes(input.decoder) || !Number.isSafeInteger(input.decodedSampleRate) ||
         input.decodedSampleRate <= 0 || input.exactNativeRate !== (input.decoder === 'native-wav')) ||
       execution.bundleIdentity !== descriptor.identity ||
-      typeof execution.runtimeBuildSha256 !== 'string' || !execution.runtimeBuildSha256 ||
       !execution.model || execution.model.architecture !== 'babel-e2e-tag-webgpu-v1' ||
-      execution.model.releaseId !== INFERENCE_RELEASE.id || descriptor.releaseId !== INFERENCE_RELEASE.id ||
-      execution.model.checkpointSha256 !== source.checkpointSha256 || source.checkpointSha256 !== release.checkpointSha256 ||
-      execution.model.graphSha256 !== source.graphSha256 || source.graphSha256 !== release.graphSha256 ||
-      execution.model.sidecarSha256 !== source.sidecarSha256 || source.sidecarSha256 !== release.sidecarSha256 ||
-      execution.model.frontendSha256 !== (source as Record<string, string>).frontendSha256 ||
-      execution.model.frontendSha256 !== (INFERENCE_RELEASE.resources as Record<string, string>)['e2e/asr-frontend.json'] ||
-      execution.model.segmentationSha256 !== (source as Record<string, string>).segmentationSha256 ||
-      execution.model.segmentationSha256 !== (INFERENCE_RELEASE.resources as Record<string, string>)['e2e/segmentation.json'] ||
       !execution.adapter || execution.adapter.isFallbackAdapter !== false ||
       execution.adapter.shaderF16 !== true ||
-      execution.placementAudit?.method !== 'sha256-bound-source-nodes-and-webgpu-dispatch-profile' ||
+      execution.placementAudit?.method !== 'source-nodes-and-webgpu-dispatch-profile' ||
       execution.placementAudit.auditScope !== 'every-run' ||
       execution.placementAudit.subsequentRuns !== 'profiled' ||
       execution.placementAudit.graphOptimizations !== 'disabled' ||
@@ -69,8 +51,7 @@ export function assertLocalModelTestEvidence(
       releasedPaths.some((path) => {
         const graph = execution.placementAudit.graphs.find((candidate) => candidate.path === path);
         const file = descriptor.files.find((candidate) => candidate.path === path);
-        const releasedSha256 = (INFERENCE_RELEASE.graphs as Record<string, string>)[path];
-        return !graph || !file || graph.sha256 !== file.sha256 || file.sha256 !== releasedSha256 ||
+        return !graph || !file ||
           !Number.isSafeInteger(graph.requiredGpuNodes) || graph.requiredGpuNodes <= 0 ||
           graph.verifiedGpuNodes !== graph.requiredGpuNodes ||
           !Number.isSafeInteger(graph.gpuPrograms) || graph.gpuPrograms < graph.requiredGpuNodes ||

@@ -154,8 +154,8 @@ export interface L0E2ERecord {
   releaseId: string;
   bundleIdentity: string;
   /** Executing guarded ORT backend identity, independent of unchanged model bytes. */
-  runtimeBuildSha256: string;
-  applicationSourceSha256: string;
+  runtimeBuildSha256?: string;
+  applicationSourceSha256?: string;
   graphSha256: string;
   /** SHA-256 of e2e/decoder.json, which binds the sidecar (vocabulary, grammar, biases, thresholds, geometry), the word LM and its search parameters. */
   decodeConfigSha256: string;

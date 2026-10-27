@@ -602,7 +602,6 @@ export function isLocalModelOffscreenResponse(
     return isRecord(result) && result.ok === true && (result.provider === 'browser-local' || result.provider === 'swarm') &&
       Object.keys(value).every((key) => ['type', 'version', 'requestId', 'operation', 'ok', 'result'].includes(key)) &&
       result.taskId === request.taskId && typeof result.model === 'string' && result.model.length > 0 &&
-      typeof result.modelSha256 === 'string' && /^[a-f0-9]{64}$/.test(result.modelSha256) &&
       Object.keys(result).every((key) => ['ok', 'provider', 'taskId', 'model', 'modelSha256', 'tracks', 'cacheStatus', 'cacheMessage'].includes(key)) &&
       (result.cacheStatus === undefined || result.cacheStatus === 'hit' || result.cacheStatus === 'stored' || result.cacheStatus === 'unavailable') &&
       (result.cacheMessage === undefined || typeof result.cacheMessage === 'string' && result.cacheMessage.trim().length > 0) &&

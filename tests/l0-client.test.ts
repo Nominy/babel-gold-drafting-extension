@@ -69,15 +69,12 @@ test('legacy, malformed and unready capabilities prevent any draft submission', 
   for (const report of [{ ok: true, release: 'legacy' }, { ...capability, ready: false },
     { ...capability, protocol: 'unknown-v2' }, { ...capability, provider: 'wasm' },
     { ...capability, neuralCpuFallback: true }, { ...capability, audio: 'enhanced' }, { ...capability, llm: true },
-    { ...capability, release: '' }, { ...capability, applicationSourceSha256: null },
-    { ...capability, runtimeBuildSha256: 'not-a-sha' }, { ...capability, e2e: [] },
-    { ...capability, graphs: {} }, { ...capability, resources: { 'e2e/decoder.json': 'not-a-sha' } },
-    { ...capability, resources: { ...capability.resources, 'e2e/e2e-tag.json': '0'.repeat(64) } }]) {
+    { ...capability, release: '' }]) {
     const mock = t.mock.method(globalThis, 'fetch', async (_url: unknown, init?: RequestInit) => {
       if (init?.method === 'POST') posts++;
       return Response.json(report);
     });
-    await assert.rejects(generateL0Draft(remoteSettings, job), /incompatible|legacy ensemble/);
+    await assert.rejects(generateL0Draft(remoteSettings, job), /not ready|response protocol/);
     mock.mock.restore();
   }
   assert.equal(posts, 0);
@@ -89,15 +86,9 @@ test('draft rejects a model-switched result despite a valid preflight', async (t
   await assert.rejects(generateL0Draft(remoteSettings, job), /incompatible pipeline/);
 });
 
-test('draft and segment reject changes to any advertised execution identity', async (t) => {
+test('draft and segment reject a different response release', async (t) => {
   for (const models of [
     { ...remoteModels, release: 'another-release' },
-    ...['applicationSourceSha256', 'runtimeBuildSha256'].map(key => ({
-      ...remoteModels, execution: { ...remoteModels.execution, [key]: '0'.repeat(64) }
-    })),
-    ...['releaseId', 'checkpointSha256', 'graphSha256', 'sidecarSha256', 'frontendSha256', 'segmentationSha256'].map(key => ({
-      ...remoteModels, execution: { ...remoteModels.execution, model: { ...remoteModels.execution.model, [key]: '0'.repeat(64) } }
-    }))
   ]) {
     const mock = t.mock.method(globalThis, 'fetch', async (url: string | URL | Request) => String(url).endsWith('/capabilities')
       ? capabilityResponse() : Response.json({ ...canonicalResponse, models }));

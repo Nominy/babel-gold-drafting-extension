@@ -36,7 +36,7 @@ test('sample test uses background/offscreen upload ownership and explicitly admi
       transcriptions += 1;
       assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), bytes);
       assert.equal(blob.type, 'audio/wav');
-      assert.deepEqual(options, { maxDurationSeconds: 15, allowUntestedBundle: true });
+      assert.deepEqual(options, { maxDurationSeconds: 15 });
       return result;
     }
   });

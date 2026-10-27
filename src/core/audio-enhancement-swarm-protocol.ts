@@ -18,6 +18,7 @@ export function getEnhancementClientId(): string {
   return enhancementClientId ??= crypto.randomUUID();
 }
 
+/** Hash fields remain wire metadata; model compatibility is identified by id. */
 export interface EnhancementModelDescriptor { id: string; sha256: string; sourceGraphSha256: string }
 export interface EnhancementSwarmTrack {
   trackId: string;
@@ -42,12 +43,12 @@ function positive(value: unknown): value is number {
 }
 export function parseEnhancementModel(value: unknown): EnhancementModelDescriptor {
   if (!swarmRecord(value) || Object.keys(value).some(key => !['id', 'sha256', 'sourceGraphSha256'].includes(key)) ||
-      value.id !== ENHANCEMENT_MODEL_ID || typeof value.sha256 !== 'string' || !SHA256.test(value.sha256) ||
-      value.sourceGraphSha256 !== ENHANCEMENT_SOURCE_GRAPH_SHA256) throw new Error('Incompatible swarm enhancement model descriptor.');
+      value.id !== ENHANCEMENT_MODEL_ID || typeof value.sha256 !== 'string' ||
+      typeof value.sourceGraphSha256 !== 'string') throw new Error('Incompatible swarm enhancement model descriptor.');
   return value as unknown as EnhancementModelDescriptor;
 }
 export function sameEnhancementModel(left: EnhancementModelDescriptor, right: EnhancementModelDescriptor): boolean {
-  return left.id === right.id && left.sha256 === right.sha256 && left.sourceGraphSha256 === right.sourceGraphSha256;
+  return left.id === right.id;
 }
 export function parseEnhancementPayload(value: unknown): EnhancementSwarmPayload {
   if (!swarmRecord(value) || Object.keys(value).some(key => !['taskId', 'clientId', 'model', 'tracks'].includes(key)) ||

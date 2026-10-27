@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import * as ort from 'onnxruntime-web/webgpu';
 import { __localModelRuntimeTesting as runtime } from '../src/core/local-model-runtime';
 import type { PlacementGraph } from '../src/core/local-gpu-placement';
-import { INFERENCE_RELEASE } from '../src/core/inference-release';
 
 const graph: PlacementGraph = { path: 'fixture-audit.onnx', sha256: 'a'.repeat(64), nodes: [{ name: 'projection', opType: 'MatMul', placement: 'gpu', reason: 'Fixture neural projection',
   inputs: [{ name: 'x', dtype: 'float16', ancestry: 'neural-data' }], outputs: [{ name: 'y', dtype: 'float16', ancestry: 'neural-data' }] }] };
@@ -51,46 +50,22 @@ test('a failed proof is never cached and rejected outputs are disposed before re
   } finally { ort.env.webgpu.profiling = previous; }
 });
 
-test('immutable model files share concurrent verification and retry a failed verification', async () => {
-  let verified = 0;
-  const bytes = Uint8Array.of(1, 2, 3).buffer;
-  const verify = async () => { verified++; };
-  await Promise.all([runtime.verifyModelFile('fixture-once', bytes, verify), runtime.verifyModelFile('fixture-once', bytes, verify)]);
-  await runtime.verifyModelFile('fixture-once', bytes, verify);
-  assert.equal(verified, 1);
-  await assert.rejects(runtime.verifyModelFile('fixture-retry', bytes, async () => { throw new Error('bad bytes'); }), /bad bytes/);
-  await runtime.verifyModelFile('fixture-retry', bytes, verify);
-  assert.equal(verified, 2);
+test('runtime resource paths remain safe without a release pin registration', () => {
+  assert.equal(runtime.requireSafeRuntimePath('e2e/new-model.onnx'), 'e2e/new-model.onnx');
+  for (const path of ['../model.onnx', 'e2e/../model.onnx', '/model.onnx', 'https://host/model.onnx']) {
+    assert.throws(() => runtime.requireSafeRuntimePath(path), /Unsafe Local runtime resource path/);
+  }
 });
 
-test('fresh nonresident bytes at the same path are rehashed and corruption is rejected', async () => {
-  const path = 'fixture-nonresident-external.data';
-  const original = new ArrayBuffer(32 * 1024 * 1024 + 1);
-  const expected = new Uint8Array(await crypto.subtle.digest('SHA-256', original));
-  let checks = 0;
-  const verify = async (bytes: ArrayBuffer): Promise<void> => {
-    checks++;
-    const actual = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-    if (actual.some((byte, index) => byte !== expected[index])) throw new Error('release-pinned SHA-256 mismatch');
-  };
-  await runtime.verifyModelFile(path, original, () => verify(original));
-  await runtime.verifyModelFile(path, original, () => verify(original));
-  assert.equal(checks, 1, 'the exact verified buffer may reuse its proof');
-  const refreshed = original.slice(0);
-  new Uint8Array(refreshed)[refreshed.byteLength - 1] = 1;
-  await assert.rejects(runtime.verifyModelFile(path, refreshed, () => verify(refreshed)), /SHA-256 mismatch/);
-  assert.equal(checks, 2, 'a new same-path storage buffer must not inherit a path-only proof');
-});
-
-test('materializing our retained verified Blob reuses proof without trusting a fresh storage read', async () => {
-  const path = Object.keys(INFERENCE_RELEASE.graphs)[0], source = Uint8Array.of(1, 2, 3);
-  await runtime.verifyModelFile(path, source.buffer, async () => undefined);
-  source[0] = 99;
-  const restored = await runtime.cachedArrayBuffer(path);
-  assert.deepEqual(Array.from(new Uint8Array(restored)), [1, 2, 3]);
-  await runtime.verifyModelFile(path, restored, async () => { throw new Error('immutable Blob was unnecessarily rehashed'); });
-  await assert.rejects(runtime.verifyModelFile(path, Uint8Array.of(99, 2, 3).buffer,
-    async () => { throw new Error('fresh materialization must be verified'); }), /fresh materialization must be verified/);
+test('decoder parsing ignores model hash metadata but preserves search and LM geometry', () => {
+  const search = { semiring: 'max', beam: 8, topk: 4, prune: 5, alpha: 0.5, beta: 1 };
+  const decoder = { schema: 'babel-e2e-tag-decoder-v1', sidecarSha256: 'outdated',
+    lm: { path: 'e2e/e2e-lm.json', schema: 'babel-e2e-trigram-kn-v1', sha256: 'outdated' }, search };
+  assert.deepEqual(runtime.decoderSearchParams(decoder), search);
+  assert.deepEqual(runtime.decoderSearchParams({ ...decoder, sidecarSha256: undefined,
+    lm: { ...decoder.lm, sha256: undefined } }), search);
+  assert.throws(() => runtime.decoderSearchParams({ ...decoder, search: { ...search, beam: 0 } }), /search parameters/);
+  assert.throws(() => runtime.decoderSearchParams({ ...decoder, lm: { ...decoder.lm, path: '../other.json' } }), /LM path/);
 });
 
 test('feature lookahead prepares only one next chunk and cancels unconsumed work on close', async () => {

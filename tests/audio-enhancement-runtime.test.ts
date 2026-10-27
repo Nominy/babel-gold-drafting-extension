@@ -79,16 +79,16 @@ async function runtimeFixture(t: TestContext, options: {
   nodes?: readonly { op: string; attributes: Readonly<Record<string, unknown>> }[];
 } = {}) {
   const runtimeUrl = await compiledRuntime();
-  const weights = new Uint8Array([1, 2, 3, 4]), weightsSha256 = await enhancementSha256(weights.buffer);
+  const weights = new Uint8Array([1, 2, 3, 4]), weightsSha256 = 'legacy-weight-metadata';
   const plan = {
-    checkpointSha256: modelArtifact.checkpointSha256, sourceGraphSha256: modelArtifact.sourceGraphSha256,
+    checkpointSha256: 'different-checkpoint-metadata', sourceGraphSha256: 'different-source-metadata',
     kernelAbi: modelArtifact.kernelAbi, precision: options.precision ?? 'float32',
     tensors: options.tensors ?? [{ dataType: 1 }], nodes: options.nodes ?? [],
     weights: { file: 'zipenhancer-webgpu.weights.bin', sha256: weightsSha256, byteLength: weights.byteLength }
   };
   const planBytes = new TextEncoder().encode(JSON.stringify(plan));
   const artifact = { ...modelArtifact, sha256: 'a'.repeat(64), precision: options.artifactPrecision ?? 'float32',
-    planSha256: await enhancementSha256(planBytes.buffer), weightsSha256, weightsByteLength: weights.byteLength
+    planSha256: 'legacy-plan-metadata', weightsSha256: 'different-weight-metadata', weightsByteLength: weights.byteLength
   };
   const id = String(++fixtureId);
   const events: string[] = [], requests: ZipDspRequest[] = [], fetches: string[] = [];
@@ -181,6 +181,17 @@ async function runtimeFixture(t: TestContext, options: {
   t.after(disposeIdle);
   return { runtime, controls, events, engines, requests, fetches, disposeIdle };
 }
+
+test('model hash differences do not block loading but truncated weights still do', async t => {
+  const fixture = await runtimeFixture(t);
+  fixture.controls.fetch = async url => url.endsWith('.weights.bin') ? new Response(new Uint8Array([1, 2, 3])) : undefined;
+  await assert.rejects(fixture.runtime.enhanceAudioTracks(tracks('truncated'), undefined, { cache: false }), /asset length mismatch/);
+  assert.equal(fixture.engines.length, 0);
+  fixture.controls.fetch = undefined;
+  const result = await fixture.runtime.enhanceAudioTracks(tracks('hash-metadata'), undefined, { cache: false });
+  assert.equal(result.tracks.length, 2);
+  assert.equal(fixture.engines.length, 1);
+});
 
 test('owner, cache and local-only consumers use one FP32 engine and retain exact Original clocks', async t => {
   const fixture = await runtimeFixture(t), originals = tracks('owner'), progress: AudioEnhancementProgress[] = [];

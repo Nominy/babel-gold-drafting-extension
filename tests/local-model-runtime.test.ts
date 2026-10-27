@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  __localModelRuntimeTesting as runtime, hydrateE2ETiming, isLocalTimingCurrent, LocalTimingUnavailableError
+  __localModelRuntimeTesting as runtime, hydrateE2ETiming, LocalTimingUnavailableError
 } from '../src/core/local-model-runtime';
-import { INFERENCE_RELEASE, getLocalOrtRuntimeBuildSha256 } from '../src/core/inference-release';
+import { INFERENCE_RELEASE } from '../src/core/inference-release';
 import { float32ToFloat16 } from '../src/core/audio-dsp';
 import { float16ToFloat32 } from '../src/core/local-e2e-decoder';
 import { parseE2ELanguageModel } from '../src/core/local-e2e-lm';
@@ -121,7 +121,7 @@ test('another worker restores the persisted e2e record and renders identical row
   assert.deepEqual([...restored.keys()], ['A', 'B']);
   assert.equal(restored.get('A')!.signature, lanes.get('A')!.signature);
   assert.deepEqual(runtime.renderTimingRows(persisted, restored, model), runtime.renderTimingRows(timing, lanes, model));
-  const cached = { identity: TEST_BUNDLE_IDENTITY, runtimeBuildSha256: TEST_RUNTIME_BUILD_SHA256, timing, lanes };
+  const cached = { identity: TEST_BUNDLE_IDENTITY, timing, lanes };
   assert.equal(runtime.timingMatchesCached(persisted, cached), true);
   const edited = structuredClone(persisted);
   edited.tracks[0].e2e!.segments[0].chunks[0].units[1].angleProbs[0] = 0;
@@ -144,19 +144,10 @@ test('hydration rejects a tampered or foreign e2e record instead of rendering it
     ['segment without units', value => { value.tracks[0].e2e!.segments[1].chunks[0].units = []; }],
     ['dropped segment record', value => { value.tracks[0].e2e!.segments.pop(); }],
     ['segment clock', value => { value.tracks[0].segments[0].endSeconds = 2.5; }],
-    ['graph', value => { value.tracks[0].e2e!.graphSha256 = 'd'.repeat(64); }],
-    ['decode config', value => { value.tracks[0].e2e!.decodeConfigSha256 = 'd'.repeat(64); }],
     ['old row pipeline', value => { Reflect.deleteProperty(value.tracks[0].e2e!, 'pipeline'); }],
     ['off-lattice origin', value => { value.tracks[0].e2e!.segments[0].chunks[0].frameOriginSample += 1; }],
     ['frame stride', value => { value.tracks[0].e2e!.frameStrideSamples = 320; }],
-    ['record release', value => { value.tracks[0].e2e!.releaseId = 'local-ensemble-fp32-v1-2026-10-23-r1'; }],
-    ['record backend', value => { value.tracks[0].e2e!.runtimeBuildSha256 = '6'.repeat(64); }],
-    ['record application', value => { value.tracks[0].e2e!.applicationSourceSha256 = '7'.repeat(64); }],
-    ['record bundle', value => { value.tracks[0].e2e!.bundleIdentity = 'different-unit-model-bundle'; }],
     ['missing record', value => { delete value.tracks[0].e2e; }],
-    ['timing release', value => { value.models.release = 'old'; }],
-    ['timing backend', value => { value.models.execution = { bundleIdentity: TEST_BUNDLE_IDENTITY, runtimeBuildSha256: '6'.repeat(64) }; }],
-    ['timing application', value => { (value.models.execution as Record<string, unknown>).applicationSourceSha256 = '7'.repeat(64); }],
     ['duplicate lane', value => { value.tracks[1] = structuredClone(value.tracks[0]); }]
   ];
   for (const [label, tamper] of tampered) {
@@ -167,20 +158,32 @@ test('hydration rejects a tampered or foreign e2e record instead of rendering it
   assert.throws(() => hydrateE2ETiming(timing, { ...model, frameStrideSamples: 320 }), LocalTimingUnavailableError);
 });
 
-test('stale backends are refused before storage or model loading', async () => {
-  const { timing } = await syntheticTiming();
-  const stale = structuredClone(timing);
-  stale.models.execution = { bundleIdentity: TEST_BUNDLE_IDENTITY, runtimeBuildSha256: '6'.repeat(64) };
-  assert.equal(await isLocalTimingCurrent(stale), false);
-  const staleRecord = structuredClone(timing);
-  staleRecord.tracks[0].e2e!.runtimeBuildSha256 = '6'.repeat(64);
-  assert.equal(await isLocalTimingCurrent(staleRecord), false);
-  Object.assign(globalThis, { __BABEL_ORT_RUNTIME_BUILD_SHA256__: undefined });
+test('persisted timing remains usable after model and application metadata changes', async () => {
+  const { timing, lanes } = await syntheticTiming();
+  const changed = structuredClone(timing);
+  changed.models = { release: 'older-release', execution: {} };
+  for (const track of changed.tracks) {
+    Object.assign(track.e2e!, { releaseId: 'older-release', bundleIdentity: 'older-cache',
+      runtimeBuildSha256: 'old-runtime', applicationSourceSha256: 'old-application',
+      graphSha256: 'old-graph', decodeConfigSha256: 'old-decoder',
+      frontendSha256: 'old-frontend', segmentationSha256: 'old-segmentation' });
+  }
+  Object.assign(globalThis, { __BABEL_ORT_RUNTIME_BUILD_SHA256__: undefined, __BABEL_APPLICATION_SOURCE_SHA256__: undefined });
   try {
-    assert.equal(getLocalOrtRuntimeBuildSha256(), undefined);
-    assert.throws(() => hydrateE2ETiming(timing, model), LocalTimingUnavailableError);
-    assert.equal(await isLocalTimingCurrent(timing), false);
-  } finally { Object.assign(globalThis, { __BABEL_ORT_RUNTIME_BUILD_SHA256__: TEST_RUNTIME_BUILD_SHA256 }); }
+    const restored = hydrateE2ETiming(changed, model);
+    assert.deepEqual(runtime.renderTimingRows(changed, restored, model), runtime.renderTimingRows(timing, lanes, model));
+    const cached = { identity: TEST_BUNDLE_IDENTITY, timing, lanes };
+    assert.equal(runtime.timingMatchesCached(changed, cached), true);
+    const otherTask = { ...changed, taskId: 'other-task' };
+    assert.equal(runtime.timingMatchesCached(otherTask, cached), false);
+    assert.throws(() => hydrateE2ETiming(otherTask, model), LocalTimingUnavailableError);
+    const otherAudio = structuredClone(changed);
+    otherAudio.tracks[0].pcmSha256 = 'different-recording';
+    assert.equal(runtime.timingMatchesCached(otherAudio, cached), false);
+  } finally {
+    Object.assign(globalThis, { __BABEL_ORT_RUNTIME_BUILD_SHA256__: TEST_RUNTIME_BUILD_SHA256,
+      __BABEL_APPLICATION_SOURCE_SHA256__: TEST_APPLICATION_SOURCE_SHA256 });
+  }
 });
 
 test('graph scores are taken as exact fp16 bits or float32 and must match the declared geometry', () => {

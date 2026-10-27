@@ -14,7 +14,6 @@ import {
   type AiBrokerResponse
 } from '../core/ai-broker-protocol';
 import { getLocalModelStatus, getCachedBundleDescriptor, type LocalModelStatus } from '../core/local-model-bundle';
-import { assertReleasedGraphs } from '../core/inference-release';
 import { isBrowserLocalMode, LOCAL_MODEL_BASE_URL, loadSettings } from '../core/settings';
 import { isOpenLocalModelOptionsMessage } from '../core/local-model-suggestion-protocol';
 import type { ExtensionSettings } from '../core/types';
@@ -300,9 +299,7 @@ globalThis.chrome?.runtime?.onInstalled?.addListener(() => {
     const settings = await loadSettings();
     if (!isBrowserLocalMode(settings)) return;
     const bundle = await getCachedBundleDescriptor(LOCAL_MODEL_BASE_URL);
-    if (bundle?.tested) {
-      try { assertReleasedGraphs(bundle.files); return; } catch { /* Model setup is required. */ }
-    }
+    if (bundle?.tested) return;
     await chrome.runtime.openOptionsPage();
   })().catch(() => undefined);
 });

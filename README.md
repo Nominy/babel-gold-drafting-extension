@@ -61,7 +61,7 @@ Quantitative model comparisons remain historical; the owner approved this releas
 
 `npm run build` is a development build: it emits source maps, reuses verified hashes and copies for unchanged assets, and incrementally synchronizes the owned unpacked directory (including removal of stale files). `npm run build:watch` watches bundles but does not synchronize the unpacked directory; run `npm run sync:unpacked` after a watch rebuild before reloading it. `npm run build:core` is the release build: it rechecks all asset digests, omits source maps and removes maps left by development builds. Packaging invokes `build:core` without updating the unpacked installation. Only the JSEP ORT loader/WASM pair is shipped. Development input-cache records live in `node_modules/.cache/babel-gold-build/`; removing them forces re-verification on the next development build.
 
-## Private shared E2E remote server
+## Shared remote inference
 
 Remote drafting does not use the legacy public ensemble or the public volunteer
 registry. A separately hosted, trusted GPU machine owns its deployed shared E2E
@@ -80,15 +80,12 @@ model identity or per-task ownership checks. Authentication between server compo
 does not introduce a client credential or a separate user-facing endpoint.
 
 `GET /v1/e2e/capabilities` must succeed before any recording upload. Discovery
-sends no client-local release pin; admission validates the supported shared E2E
-protocol and well-formed server-owned model, graph/resource, application and ORT
-runtime identities. The server must report ready hardware WebGPU, Original audio,
-no neural CPU fallback and no LLM. Each operation retains that capability snapshot:
-upload, lookup, draft, segment and queue requests use its advertised release, and
-returned execution identities must match that snapshot, not the client's local
-bundle or build. A changed result fails visibly without switching servers,
-retrying inference or falling back to another model. These checks are not remote
-attestation of an untrusted host. Only use an operator trusted to receive recordings.
+sends no client-local release pin; admission validates protocol and readiness.
+The server owns its model and runtime. Each operation retains the advertised
+release for upload, lookup, draft, segment and queue requests. Model and build
+checksums are not execution gates. Task ownership, audio identity, result shapes
+and request cancellation still apply. No automatic paid retry or model download
+is introduced by Remote mode.
 
 ### Host prerequisites and launch
 
@@ -272,9 +269,9 @@ The older `profile-zip-kernels.mjs` / `watch-zip-kernel-profile.mjs` tools remai
 
 Only an explicit **Remote** ZipEnhancer choice authorizes remote enhancement; the transcription-location selector does not. The UI identifies remote processing before upload. A participating worker receives the audio and must be trusted; software cannot prevent a malicious volunteer from retaining it. A saved remote preference does not affect which audio the transcription model consumes: transcription always receives Original.
 
-Deployment workers remain explicitly opt-in; the development supplier build keeps shared jobs disabled regardless of retained volunteering preferences. Enhancement-only workers need the packaged model and admitted hardware GPU, not Review Grader or the separate e2e-tag model bundle. Registration advertises operation capabilities and an exact enhancement model identity; incompatible workers cannot lease a request. Volunteering does not enable remote processing of the requester's Local draft.
+Deployment workers remain explicitly opt-in; the development supplier build keeps shared jobs disabled regardless of retained volunteering preferences. Enhancement-only workers need the packaged model and admitted hardware GPU, not Review Grader or the separate e2e-tag model bundle. Registration advertises operation capabilities; model hash equality is not lease authorization. Volunteering does not enable remote processing of the requester's Local draft.
 
-The coordinator adds `/v1/enhance` to the existing worker/lease queue. Original and result audio travel as bounded binary multipart bodies. Owner capabilities protect status; worker and lease capabilities protect input downloads, progress and completion. Identities, model digests, WAV hashes and clocks are validated on both sides. Enhancement files are request-temporary and deleted after delivery, disconnect, failure or expiry; enhancement results are not persisted on the coordinator. Official workers bypass their local audio-pair cache for leased recordings. A missing/expired worker fails visibly with Originals intact, never falling back to CPU or silently forwarding to an ASR endpoint.
+The coordinator adds `/v1/enhance` to the existing worker/lease queue. Original and result audio travel as bounded binary multipart bodies. Owner capabilities protect status; worker and lease capabilities protect input downloads, progress and completion. Recording/result ownership, WAV hashes and clocks are validated on both sides; model digests are not execution gates. Enhancement files are request-temporary and deleted after delivery, disconnect, failure or expiry; enhancement results are not persisted on the coordinator. Official workers bypass their local audio-pair cache for leased recordings. A missing/expired worker fails visibly with Originals intact, never falling back to CPU or silently forwarding to an ASR endpoint.
 
 Dedicated GPU worker (separate browser/profile; never use a personal Chrome profile):
 
@@ -352,8 +349,8 @@ Each learned row is decoded as a whole by the CPU word-trigram LM (`e2e/e2e-lm.j
 and the pinned SKAZ renderer. Memory-bounded alignment checkpoints/replays score blocks without inventing text
 boundaries: a long word, repeated CTC label or SKAZ expression is not split at an arbitrary 20 seconds. Angle
 spans are reconstructed from unit probabilities. Empty learned rows remain in timing diagnostics but are omitted from native replacement, which requires nonempty text; the accepted 10 ms tail clock is retained.
-`e2e/decoder.json` binds the search parameters, sidecar and LM; exact frontend coefficients, segmentation
-geometry/decoder, text resources, morphology and numerical evidence are separately hash-pinned. There is no
+`e2e/decoder.json` supplies search parameters and LM configuration; frontend coefficients, segmentation
+geometry, decoder resources and morphology are checked for usable shapes and values, not model hashes. There is no
 fallback to another ASR or the old ensemble; missing required neural WebGPU dispatch evidence rejects execution.
 
 Finished draft rows then pass a project-rule layer (`src/core/local-e2e-polish.ts`), after decoding, so the
@@ -377,43 +374,43 @@ full-validation segmentation evidence, assembles all three graph policies, and g
 An unpublished development worktree is not proof that its model supplier or browser acceptance is ready.
 
 1. Open Gold Drafting **Options → Run on: This PC → Download models** and grant Chrome permission to reach the model supplier.
-2. Wait for manifest, size and SHA-256 verification and atomic activation. Downloading, verifying and saving progress and errors appear beneath the controls. Model files are stored in verified chunks of at most **16 MiB**, avoiding a single huge `Cache.put()` per graph. **Stop download** drains the active network, checksum or storage operation before unlocking controls. Verified chunks are retained; no partial bundle is activated. Click **Download models** again to resume after a stop or failure. Keep enough browser storage available for the full bundle; chunking does not remove the disk-space requirement.
+2. Wait for complete model download and atomic activation. Downloading and saving progress and errors appear beneath the controls. Model files are stored in chunks of at most **16 MiB**, avoiding a single huge `Cache.put()` per graph. **Stop download** drains the active network or storage operation before unlocking controls. Completed chunks are retained; no partial bundle is activated. Click **Download models** again to resume after a stop or failure. Keep enough browser storage available for the full bundle; chunking does not remove the disk-space requirement. Model downloads and cache reads do not verify SHA-256 checksums.
 3. Click **Test supplied public-domain sample**, or choose your own speech recording of at most **15 seconds** and click **Test selected audio**. The supplied sample downloads from the model server; testing your own audio needs no sample-service connection.
 4. The audio test must prove hardware WebGPU (`shader-f16`, no fallback adapter) execution of all three released
-   graphs. Its receipt binds the checkpoint, graph, sidecar, frontend and segmentation hashes to the installed
-   bundle. Every graph run is profiled: each required GPU node must be observed, and executed/verified run counts
+   graphs. Its receipt belongs to the current installation generation, not a model checksum.
+   Every graph run is profiled: each required GPU node must be observed, and executed/verified run counts
    must agree. This detects and rejects missing GPU execution; it does not claim a CPU attempt was impossible.
    An older bundle's test is not readiness evidence. After success, save **This PC** and reload the task.
    Installing/testing the model does not enable LLM refinement.
 
-Admission is a closed contract: `manifest.json` uses `babel-e2e-tag-bundle-v2`, the pinned release ID and target
-bytes, and exactly the graph/resource paths in `model-release.json`—no extra or missing files. Positive file
-sizes must sum to the declared total within the target; every SHA-256 and `source.e2e` identity must match.
-Activation validates the four-output main graph contract, exact frontend, two learned-head graphs and sidecar,
-decoder/LM and verification evidence. Old cache pointers and older bundle schemas are rejected, not silently
-reused. CUDA export evidence is distinct from the actual browser hardware test.
+Model installation checks manifest structure, required resource paths, declared sizes and completeness.
+Model/checkpoint checksums and quality/parity receipt paperwork are not admission gates. Runtime still
+checks graph/frontend geometry, usable decoder resources and actual hardware execution. CUDA export
+evidence is distinct from the browser hardware test.
 
-Hardware readiness is not production approval. Both verification profiles remain private-only while
-`productionApproved=false`. An explicit `--dev`/watch build may admit that candidate only at its exact
-release-pinned loopback `/local-model` supplier; Options, progress and execution receipts retain the
-validation-only warning. Such builds cannot advertise shared-coordinator inference.
+Hardware readiness and production-quality approval are separate. Runtime local-model admission does not
+require quality-approval paperwork, `productionApproved=true`, or an approval matching the executing
+application/backend source hashes. Historical approval evidence does not authorize execution, and accepting
+a model does not manufacture approval or turn failed numeric/LM comparisons into passes. Where no runtime
+verification receipt is consumed, its diagnostic value is `null`.
 
-A limited FP16 canonical preflight does not turn failed tensor comparisons or shipped-LM differences into
-passes. Production admission requires a separate approval bound to the exact inference assets and executing
-application/backend sources. Automated approval additionally binds complete browser/baseline, segmentation
-and native-editor evidence. The distinct **owner test-drive approval** path records an explicit release
-decision and labels its quantitative evidence as historical; it does not claim a fresh benchmark or automated
-native-editor acceptance. Both paths retain failed numeric/LM diagnostics. A hardware test alone supplies
-neither approval.
+Missing or truncated assets, malformed tensor/feature geometry and unsupported GPU execution still fail
+visibly. Same-size model corruption is no longer detected by checksum verification.
 Use `npm run build:core -- --dev` for private validation and `npm run build:core` for a normal build.
 `npm run build` is the development/unpacked convenience command; store packaging must perform its normal
 production build rather than reuse development output.
 
-Selecting Local alone does not install assets. Missing/untested assets or unsupported WebGPU fail visibly, without intentionally selecting CPU neural inference or a cloud/LLM fallback. Installation, testing and removal controls cannot overlap an active local-model operation. A verified download is not evidence that browser execution or release parity has passed; the complete hardware test and integrated release validation remain required.
+Selecting Local alone does not install assets. Missing/untested assets or unsupported WebGPU fail visibly,
+without intentionally selecting CPU neural inference or a cloud/LLM fallback. Installation, testing and
+removal controls cannot overlap an active local-model operation. A completed download is not evidence of
+successful browser execution; the hardware test remains required.
 
-The extension-origin inference worker verifies the installed/tested bundle before inference. The Babel website does not need access to the extension's CacheStorage; website-origin storage is not a model-readiness authority.
+The extension-origin inference worker checks installed/tested readiness before inference. The Babel website
+does not need access to the extension's CacheStorage; website-origin storage is not a model-readiness authority.
 
-Options sends sample audio through the chunked background → offscreen message route; the offscreen document owns inference, so the Options bundle does not embed ONNX Runtime. Only this explicit hardware test admits a verified but not-yet-tested bundle. Options checks the returned WebGPU evidence against the current bundle identity before recording its successful test stamp; a failed or stale test never activates models.
+Options sends sample audio through the chunked background → offscreen message route; the offscreen document
+owns inference, so the Options bundle does not embed ONNX Runtime. Options checks actual WebGPU evidence
+and current installation ownership before recording its test stamp; a failed or stale test never activates models.
 
 The offscreen host coalesces repetitive observations for the same request/unit
 before Chrome IPC, at a 250 ms interval. Initial observations, phase/lane/model
@@ -427,30 +424,26 @@ The e2e-tag execution receipt is bound to an independently compiled ORT backend 
 The separate compiled `applicationSourceSha256` binds the actual application sources, compiler configuration,
 build helpers and the two installed Babel integration packages using `scripts/inference-source-identity.mjs`.
 It is refreshed after asset preparation and on watch rebuilds. Generated release/approval metadata is excluded,
-so approval-only promotion does not create a circular digest. Source or backend changes invalidate approval
-and persisted timing even when model weights are unchanged.
+so approval-only metadata changes do not create a circular digest. These identities describe the executing
+software; they are not model-quality approval gates.
 
-The pinned backend also submits queued commands before uploading a new dynamic feed, so a recycled GPU buffer cannot overwrite selectors still referenced by an unsubmitted Gather. This is a queue-ordering correction, not a GPU-completion wait or numerical-precision change. It changes the canonical backend identity and can correct previously wrong numeral outputs; proofs from the earlier backend are retained only as forensic evidence and cannot admit the corrected runtime.
+The backend also submits queued commands before uploading a new dynamic feed, so a recycled GPU buffer cannot overwrite selectors still referenced by an unsubmitted Gather. This is a queue-ordering correction, not a GPU-completion wait or numerical-precision change. It can correct previously wrong numeral outputs; earlier backend proofs remain historical evidence.
 
 Whole-bundle manifest/completeness validation is shared once per immutable cache generation, including concurrent graph reads. Installing, activating or removing a bundle invalidates that generation; each actual file read still checks for missing or truncated chunks.
 
 Placement profiling runs on **every graph execution**. Each run starts a fresh dispatch audit and must cover
-every required SHA-bound neural source node before its result is admitted; graph optimization remains disabled.
+every required neural source node before its result is admitted; graph optimization remains disabled.
 
 Diagnostics report `placementAudit.auditScope: 'every-run'`, `subsequentRuns: 'profiled'`, and matching
 `executedRuns`/`verifiedRuns` counters. Missing neural GPU dispatches reject the run. This records observed
 execution, not a claim that an internal CPU attempt was impossible. A recording with no edge candidates does
 not invent an edge-graph execution; the explicit hardware speech test must exercise all three graphs.
 
-Runtime SHA-256 proofs are bound to exact materialized graph/external-data buffers, not merely their paths. Small verified source files may reuse immutable host-side Blobs under one **32 MiB total cap**; reads from those Blobs inherit their proof. Fresh storage reads—including nonresident large files—are rehashed, failed proofs are retried, and bundle changes discard all proofs. WebGPU's maximum-buffer/binding limits are **not** available VRAM.
+Model graph/external-data buffers are loaded without runtime SHA-256 proofs or checksum retries. Missing or truncated storage reads still fail. WebGPU's maximum-buffer/binding limits are **not** available VRAM. Recording/result ownership, audio integrity checks and stale-request protection remain separate and are not removed.
 
-Local timing snapshots and execution diagnostics also persist the **executing**
-`runtimeBuildSha256` and `applicationSourceSha256`, independently of unchanged model/bundle IDs. Both hot-cache
-reuse and cold-host hydration require the matching
-`(bundleIdentity, runtimeBuildSha256, applicationSourceSha256)` triple in the execution receipt and every lane
-snapshot. Missing or different identities invalidate old decisions rather than relabelling them as current.
-A matching triple retains ordinary reuse without another neural pass. An unbuilt/unknown backend or application
-cannot mint a current receipt; test fixtures explicitly declare their own test identities.
+Local timing snapshots retain task, recording, lane and decoded-result ownership.
+Application/runtime metadata is diagnostic only: updating the extension does not
+invalidate an otherwise usable recording solely because its build digest changed.
 
 
 Every local inference progress event carries monotonic phase observation bounds (`phaseStartedAtMs`, `phaseEndedAtMs`, `phaseCompleted`). Successful execution diagnostics return `stageTimingsMs` (phase → milliseconds), and the runtime logs one task-labelled summary on success or failure. Timings are inclusive wall intervals: nested kernel/frontend/loading stages can overlap their parent phase and must not be summed as a task latency. Worker progress exposes completed/total feature frames rather than hiding CPU preprocessing behind an unchanged inference counter.
@@ -534,7 +527,7 @@ Progress reports request phase/elapsed time rather than fabricated streamed toke
 
 Downloaded models remain available for your own tasks without shared processing. **Volunteer to process other users' audio** remains explicitly opt-in and is independent of your transcription location or LLM choice. Private development supplier builds keep shared jobs disabled regardless of a saved volunteering preference.
 
-Timing captures complete Original speaker lanes and publishes task-bound word timing, learned segmentation and tagged rendering state to Babel Helper. Cold-worker restoration validates model, backend and application identities. Segment actions retain full-lane context rather than rerunning ASR on a crop. Remote timing retains task ownership and its explicit lookup/upload lifecycle. Navigation cancels pending timing waits and releases controls, including while the next route has no transcript.
+Timing captures complete Original speaker lanes and publishes task-bound word timing, learned segmentation and tagged rendering state to Babel Helper. Cold-worker restoration checks recording and result ownership, not model/build checksums. Segment actions retain full-lane context rather than rerunning ASR on a crop. Remote timing retains task ownership and its explicit lookup/upload lifecycle. Navigation cancels pending timing waits and releases controls, including while the next route has no transcript.
 
 Replacement verification uses task-scoped recording IDs published by the page bridge, including when an initially empty transcript receives its first rows. Display labels alone are not treated as recording IDs; stale task metadata and ambiguous duplicate labels are rejected rather than guessing a lane.
 

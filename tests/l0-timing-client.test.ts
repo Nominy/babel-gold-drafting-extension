@@ -291,7 +291,7 @@ test('remote timing rejects old servers before any Original WAV upload', async (
     if (init?.method === 'POST') posts++;
     return Response.json({ ok: true, service: 'legacy-ensemble' });
   });
-  await assert.rejects(generateL0Timing(remoteSettings, singleLaneJob, audioTracks), /incompatible|legacy ensemble/);
+  await assert.rejects(generateL0Timing(remoteSettings, singleLaneJob, audioTracks), /not ready|response protocol/);
   assert.equal(posts, 0);
 });
 
@@ -313,15 +313,3 @@ test('remote timing uploads retained Original rather than enhanced playback and 
   assert.deepEqual(await uploaded!.arrayBuffer(), await original.arrayBuffer());
 });
 
-test('timing and lookup reject a result changed from the operation capability', async (t) => {
-  const models = { ...remoteModels, execution: {
-    ...remoteModels.execution, model: { ...remoteModels.execution.model, checkpointSha256: '0'.repeat(64) }
-  } };
-  t.mock.method(globalThis, 'fetch', async (url: string | URL | Request) => {
-    if (String(url).endsWith('/capabilities')) return capabilityResponse();
-    if (String(url).includes('/queue/')) return new Response(null, { status: 404 });
-    return Response.json({ ...timingResponse, models, accessToken: 'a'.repeat(43) });
-  });
-  await assert.rejects(generateL0Timing(remoteSettings, singleLaneJob, audioTracks), /incompatible pipeline/);
-  await assert.rejects(lookupL0Timing(remoteSettings, canonicalTaskId), /incompatible pipeline/);
-});

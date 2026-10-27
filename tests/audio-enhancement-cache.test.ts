@@ -79,11 +79,12 @@ test('a fresh controller reuses both verified lanes in requested order with curr
   const restarted = createAudioEnhancementPairCache({ indexedDB });
   const reordered = originals().reverse().map((track, index) => ({ ...track, speakerKey: `Current speaker ${index}`, trackLabel: `Current label ${index}` }));
   const progress: AudioEnhancementProgress[] = [];
-  const hit = await runWithAudioEnhancementPairCache(reordered, { ...model, id: 'current-artifact-label' }, restarted,
+  const hit = await runWithAudioEnhancementPairCache(reordered, { ...model, sha256: 'legacy-model-metadata' }, restarted,
     async () => { assert.fail('A validated hit must not decode PCM, initialize GPU resources, or run model/DSP inference'); },
     (value) => { progress.push(value); });
   assert.equal(hit.cacheStatus, 'hit');
-  assert.equal(hit.model, 'current-artifact-label');
+  assert.equal(hit.model, model.id);
+  assert.equal(hit.modelSha256, 'legacy-model-metadata');
   assert.deepEqual(progress.map((value) => value.phase), ['cache-lookup', 'cache-lookup', 'cache-hit', 'cache-hit']);
   assert.ok(progress.every((value) => value.completedChunks === 0 && value.totalChunks === 0));
   for (let index = 0; index < hit.tracks.length; index++) {
@@ -115,7 +116,7 @@ test('changing a source, its clock, stable lane ID, or model identity replaces t
   new DataView(clockBytes).setUint32(28, 48000, true);
   const clockChanged = [changed[0], { ...changed[1], blob: new Blob([clockBytes]) }];
   const laneChanged = [clockChanged[0], { ...clockChanged[1], trackId: 'replacement-lane' }];
-  for (const [tracks, artifact] of [[changed, model], [clockChanged, model], [laneChanged, model], [laneChanged, { ...model, sha256: 'b'.repeat(64) }]] as const) {
+  for (const [tracks, artifact] of [[changed, model], [clockChanged, model], [laneChanged, model], [laneChanged, { ...model, id: 'another-model' }]] as const) {
     const result = await runWithAudioEnhancementPairCache(tracks, artifact, cache, generate);
     const stored = await rows(indexedDB);
     assert.equal(stored.length, 1);

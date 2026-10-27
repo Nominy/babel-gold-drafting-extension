@@ -6,7 +6,7 @@ import { enhancementSha256, type PreparedEnhancementSource } from '../src/core/a
 import { encodeEnhancementWav } from '../src/core/audio-enhancement-dsp';
 import {
   ENHANCEMENT_MODEL_ID, ENHANCEMENT_SOURCE_GRAPH_SHA256, getEnhancementClientId, parseEnhancementPayload,
-  parseEnhancementWorkerProgress, readBoundedSwarmBlob, verifyEnhancementWav,
+  parseEnhancementWorkerProgress, readBoundedSwarmBlob, sameEnhancementModel, verifyEnhancementWav,
   type EnhancementSwarmPayload
 } from '../src/core/audio-enhancement-swarm-protocol';
 
@@ -90,7 +90,7 @@ test('client rejects wrong task/model/source identity, clocks, hashes, and malfo
   const data = await fixture();
   const changed = [
     { ...data.result, taskId: 'another-task' },
-    { ...data.result, modelSha256: 'b'.repeat(64) },
+    { ...data.result, model: 'another-model' },
     { ...data.result, tracks: [{ ...data.result.tracks[0], sourceSha256: 'c'.repeat(64) }, data.result.tracks[1]] },
     { ...data.result, tracks: [{ ...data.result.tracks[0], frameCount: 5 }, data.result.tracks[1]] },
     { ...data.result, tracks: [{ ...data.result.tracks[0], wavSha256: 'c'.repeat(64) }, data.result.tracks[1]] },
@@ -105,6 +105,17 @@ test('client rejects wrong task/model/source identity, clocks, hashes, and malfo
   new DataView(corrupted).setUint32(28, 1, true);
   t.mock.method(globalThis, 'fetch', async () => data.response(data.result, corrupted));
   await assert.rejects(enhanceAudioThroughSwarm(data.sources, model, { taskId: data.payload.taskId, baseUrl }), /byte clock/);
+});
+
+test('model hash metadata does not gate compatible swarm results or descriptors', async t => {
+  const data = await fixture();
+  const changedModel = { ...model, sha256: 'legacy-model-metadata', sourceGraphSha256: 'different-source-metadata' };
+  assert.equal(sameEnhancementModel(model, changedModel), true);
+  assert.equal(sameEnhancementModel(model, { ...changedModel, id: 'another-model' }), false);
+  assert.deepEqual(parseEnhancementPayload({ ...data.payload, model: changedModel }).model, changedModel);
+  t.mock.method(globalThis, 'fetch', async () => data.response({ ...data.result, modelSha256: changedModel.sha256 }));
+  const result = await enhanceAudioThroughSwarm(data.sources, model, { taskId: data.payload.taskId, baseUrl });
+  assert.equal(result.length, 2);
 });
 
 test('client refuses duplicate response fields and oversized result streams', async t => {
@@ -216,7 +227,7 @@ test('progress and payload validators reject regression, field reuse, transcript
   assert.throws(() => parseEnhancementPayload({ ...payload, transcript: 'never transmitted' }), /payload/);
   assert.throws(() => parseEnhancementPayload({ ...payload, tracks: [payload.tracks[0], payload.tracks[0]] }), /identities/);
   assert.throws(() => parseEnhancementPayload({ ...payload, tracks: [{ ...payload.tracks[0], frameCount: -1 }, payload.tracks[1]] }), /clocks/);
-  const badModel: EnhancementSwarmPayload = { ...payload, model: { ...model, sha256: 'not-a-hash' } };
+  const badModel: EnhancementSwarmPayload = { ...payload, model: { ...model, id: 'another-model' } };
   assert.throws(() => parseEnhancementPayload(badModel), /model descriptor/);
 });
 

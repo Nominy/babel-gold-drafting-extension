@@ -228,7 +228,7 @@ export function createVolunteer(dependencies: VolunteerDependencies = defaultVol
           const batch = await executeLease(lease, readiness, credentials, dependencies, baseUrl, leaseSignal,
             next => { status = next; });
           leaseSignal.throwIfAborted();
-          if (batch.provider !== 'browser-local' || batch.model !== lease.payload.model.id || batch.modelSha256 !== lease.payload.model.sha256 ||
+          if (batch.provider !== 'browser-local' || batch.model !== lease.payload.model.id ||
               batch.tracks.length !== 2) throw new Error('The GPU worker returned a different enhancement model or incomplete pair.');
           const form = new FormData();
           for (let index = 0; index < batch.tracks.length; index++) {

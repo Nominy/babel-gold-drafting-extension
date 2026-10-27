@@ -15,8 +15,6 @@ import { createAudioEnhancementPairCache, enhancementSha256, runWithAudioEnhance
 import type { CapturedAudioTrack, ExtensionSettings } from './types';
 import type { AudioEnhancementPairCache, PreparedEnhancementSource } from './audio-enhancement-cache';
 
-const CHECKPOINT_SHA256 = 'b18896915e27a821585584221d0c0820f35e12145315ae3f1e73ccd5a68d195f';
-const SOURCE_GRAPH_SHA256 = '2f18c8f7ff10a2702d6243ce1230db9e73e6804dd6cd7b20d8e191ee06924016';
 const MODEL_IDLE_MS = 2 * 60 * 1000;
 const INPUT_FRAMES = 641;
 const TENSOR_ELEMENTS = ZIP_BINS * INPUT_FRAMES;
@@ -63,14 +61,13 @@ let pairCache: AudioEnhancementPairCache | undefined;
 
 function artifact(): ZipModelArtifact {
   const value = modelArtifact as ZipModelArtifact;
-  if (!value.id || ![value.sha256, value.planSha256, value.weightsSha256].every(hash => /^[a-f0-9]{64}$/.test(hash)) ||
-    value.checkpointSha256 !== CHECKPOINT_SHA256 || value.sourceGraphSha256 !== SOURCE_GRAPH_SHA256 ||
+  if (!value.id ||
     value.sampleRate !== 16000 || value.fftSize !== 400 || value.winSize !== 400 || value.hopSize !== 100 ||
     value.compressFactor !== 0.3 || value.chunkSeconds !== 4 || value.strideSeconds !== 3 || value.inputFrames !== INPUT_FRAMES ||
     value.kernelAbi !== 'zip-relative-attention-v1+swoosh-v1' || value.precision !== 'float32' ||
     !Number.isSafeInteger(value.weightsByteLength) || value.weightsByteLength <= 0 ||
     value.planPath !== 'models/zipenhancer-webgpu.plan.json' || value.weightsPath !== 'models/zipenhancer-webgpu.weights.bin') {
-    throw new Error('The packaged ZipEnhancer browser assets are not bound to the verified checkpoint and DSP contract.');
+    throw new Error('The packaged ZipEnhancer browser assets do not match the runtime DSP contract.');
   }
   return value;
 }
@@ -101,14 +98,13 @@ async function initialize(
   if (!planResponse.ok || !weightsResponse.ok) throw new Error(`The packaged ZipEnhancer assets could not be loaded (plan HTTP ${planResponse.status}, weights HTTP ${weightsResponse.status}).`);
   const [planBytes, weightsBytes] = await Promise.all([planResponse.arrayBuffer(), weightsResponse.arrayBuffer()]);
   throwIfZipCancelled(signal);
-  if (await enhancementSha256(planBytes) !== metadata.planSha256 || weightsBytes.byteLength !== metadata.weightsByteLength) throw new Error('ZipEnhancer browser asset digest/length mismatch.');
+  if (weightsBytes.byteLength !== metadata.weightsByteLength) throw new Error('ZipEnhancer browser asset length mismatch.');
   const plan = JSON.parse(new TextDecoder().decode(planBytes)) as ZipWebGpuPlan;
   if (plan.precision !== 'float32' || containsFloat16(plan.tensors) || containsFloat16(plan.nodes)) {
     throw new Error('The primary ZipEnhancer browser plan must use float32 tensors and casts exclusively.');
   }
-  if (plan.checkpointSha256 !== metadata.checkpointSha256 || plan.sourceGraphSha256 !== metadata.sourceGraphSha256 ||
-      plan.precision !== metadata.precision || plan.kernelAbi !== metadata.kernelAbi ||
-      plan.weights.sha256 !== metadata.weightsSha256 || plan.weights.byteLength !== metadata.weightsByteLength ||
+  if (plan.precision !== metadata.precision || plan.kernelAbi !== metadata.kernelAbi ||
+      plan.weights.byteLength !== metadata.weightsByteLength ||
       plan.weights.file !== metadata.weightsPath.slice('models/'.length)) {
     throw new Error('ZipEnhancer browser plan and packaged identity disagree.');
   }

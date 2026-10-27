@@ -293,17 +293,6 @@ test('volunteer uses only the normalized saved coordinator for registration, aud
   worker.stop();
 });
 
-test('enhancement lease rejects mismatched model admission before fetching audio or invoking inference', async () => {
-  const harness = await enhancementFixture();
-  harness.dependencies.ready = async () => ({ enhancementModel: { ...enhancementModel, sha256: 'f'.repeat(64) } });
-  const worker = createVolunteer(harness.dependencies);
-  worker.start();
-  await harness.idle;
-  assert.match(String(harness.completed[0].error), /not admitted/);
-  assert.deepEqual(harness.calls, []);
-  assert.equal(harness.requests.some(request => request.url.includes('/audio/')), false);
-  worker.stop();
-});
 
 test('corrupt or oversized leased Originals fail before GPU execution and never produce output', async () => {
   for (const oversized of [false, true]) {
@@ -354,12 +343,12 @@ test('stop aborts enhancement execution and prevents late completion', async () 
   assert.equal(worker.getStatus().state, 'disabled');
 });
 
-test('enhancement lease parser rejects duplicate fields, foreign URLs, and unpinned model graphs', async () => {
+test('enhancement lease parser rejects duplicate fields, foreign URLs, and malformed model descriptors', async () => {
   const { enhancementLease } = await enhancementFixture();
   assert.throws(() => parseLease({ ...enhancementLease, audio: [enhancementLease.audio[0], enhancementLease.audio[0]] }), /audio URLs/);
   assert.throws(() => parseLease({ ...enhancementLease, audio: [{ ...enhancementLease.audio[0], url: 'https://foreign.invalid/audio' }, enhancementLease.audio[1]] }), /audio URLs/);
   assert.throws(() => parseLease({ ...enhancementLease, payload: { ...enhancementLease.payload,
-    model: { ...enhancementModel, sourceGraphSha256: '0'.repeat(64) } } }), /model descriptor/);
+    model: { ...enhancementModel, id: '' } } }), /model descriptor/);
   assert.throws(() => parseLease({ ...enhancementLease, payload: { ...enhancementLease.payload, transcript: 'private transcript' } }), /payload/);
 });
 

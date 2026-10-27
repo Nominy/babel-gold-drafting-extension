@@ -56,7 +56,7 @@ async function receiveTracks(response: Response, payload: EnhancementSwarmPayloa
   if (typeof resultText !== 'string' || resultText.length > ENHANCEMENT_CONTROL_BYTES) throw new Error('Invalid swarm enhancement result metadata.');
   const result: unknown = JSON.parse(resultText);
   if (!swarmRecord(result) || result.ok !== true || result.provider !== 'swarm' || result.taskId !== payload.taskId ||
-      result.model !== payload.model.id || result.modelSha256 !== payload.model.sha256 || !Array.isArray(result.tracks) || result.tracks.length !== 2) {
+      result.model !== payload.model.id || !Array.isArray(result.tracks) || result.tracks.length !== 2) {
     throw new Error('Swarm enhancement returned a different task or model.');
   }
   const tracks: EnhancedAudioTrack[] = [];
