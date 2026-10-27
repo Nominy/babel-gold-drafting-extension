@@ -244,7 +244,7 @@ test('row decode reads a bounded margin for edge sounds/punctuation without shar
   const middle = runtime.rowDecodeWindow({ startSample: 14 * 640, endSample: 20 * 640 }, 100, 10 * 640, 24 * 640)!;
   assert.equal(left.firstFrame + left.frames, 12);
   assert.deepEqual([middle.firstFrame, middle.firstFrame + middle.frames], [12, 22]);
-  // Units crossing a row edge keep their margin sounds/punctuation; units wholly in the margin
+  // Units crossing a row edge keep their margin sounds/punctuation; punctuation-only units wholly in the margin
   // (e.g. the other speaker's bleed decoded as a stray ". ") are dropped.
   const probs = new Array(K).fill(0);
   const decoded = [
@@ -262,6 +262,17 @@ test('row decode reads a bounded margin for edge sounds/punctuation without shar
   const continuation = [{ text: '...и', startFrame: 2, endFrame: 6, angleProbs: probs }];
   assert.deepEqual(runtime.unitsOwnedByRow(continuation, 12, 14, 20).map(unit => unit.text), ['...и']);
   assert.deepEqual(runtime.unitsOwnedByRow([{ text: '.', startFrame: 2, endFrame: 4, angleProbs: probs }], 12, 14, 20), []);
+  // A word whose CTC spike lies wholly in a margin is the row's own word ("Ну да." with "Ну" emitted at the first
+  // audio frame while the learned start is a frame later): it is kept and timed as an instant at that row edge.
+  const marginWords = [{ text: 'Ну', startFrame: 0, endFrame: 1, angleProbs: probs }, { text: 'да', startFrame: 4, endFrame: 7, angleProbs: probs },
+    { text: 'вот.', startFrame: 9, endFrame: 10, angleProbs: probs }];
+  const kept = runtime.unitsOwnedByRow(marginWords, 12, 14, 20);
+  assert.deepEqual(kept.map(unit => unit.text), ['Ну', 'да', 'вот.']);
+  const edges = await runtime.assembleLane('margin-words', 'A', 'a'.repeat(64), [row],
+    [{ segmentIndex: 0, ...row, frameOriginSample: 12 * 640, frames: 10, units: kept }],
+    model, TEST_BUNDLE_IDENTITY, TEST_RUNTIME_BUILD_SHA256, INPUT_AUDIO);
+  assert.deepEqual(edges.track.tokens.map(token => [token.text, Math.round(token.startSeconds * RATE), Math.round(token.endSeconds * RATE)]),
+    [['Ну', 14 * 640, 14 * 640 + 1], ['да', 16 * 640, 19 * 640], ['вот.', 20 * 640 - 1, 20 * 640]]);
   const result = await runtime.assembleLane('margin', 'A', 'a'.repeat(64), [row],
     [{ segmentIndex: 0, ...row, frameOriginSample: 12 * 640, frames: 10, units }],
     model, TEST_BUNDLE_IDENTITY, TEST_RUNTIME_BUILD_SHA256, INPUT_AUDIO);
