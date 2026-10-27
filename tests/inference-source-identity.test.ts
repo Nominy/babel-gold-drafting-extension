@@ -1,9 +1,11 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { readInferenceSourceSnapshot } from '../scripts/inference-source-identity.mjs';
 
 async function sourceFixture(t: TestContext) {
@@ -60,4 +62,51 @@ test('only explicitly named installed package roots may be workspace links; inne
   assert.ok((await readInferenceSourceSnapshot({ rootDir: root })).files['node_modules/@nominy/babel-babel-runtime/index.mjs']);
   await symlink(external, path.join(root, 'src/escape'), process.platform === 'win32' ? 'junction' : 'dir');
   await assert.rejects(readInferenceSourceSnapshot({ rootDir: root }), /symlink/);
+});
+
+test('pinned shared checkout attributes produce identical actual source bytes across Git platform defaults', async t => {
+  const workspace = await mkdtemp(path.join(tmpdir(), 'babel-source-checkout-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const source = path.join(workspace, 'source');
+  await mkdir(source);
+  const attributes = fileURLToPath(new URL('../.github/actions/checkout-private-dependencies/shared.gitattributes', import.meta.url)).replaceAll('\\', '/');
+  const files: Record<string, string> = {
+    'packages/babel-babel-runtime/package.json': '{"name":"@nominy/babel-babel-runtime"}\n',
+    'packages/babel-babel-runtime/src/index.d.ts': 'export {};\n',
+    'packages/babel-babel-runtime/src/index.mjs': 'export const runtime = 1;\n',
+    'packages/babel-babel-runtime/src/review-grading.mjs': 'export const grade = 1;\n',
+    'packages/babel-babel-runtime/src/other.mjs': 'export const other = 1;\n',
+    'packages/babel-extension-frontend/package.json': '{"name":"@nominy/babel-extension-frontend"}\n',
+    'packages/babel-extension-frontend/src/components.mjs': 'export const components = 1;\n',
+    'packages/babel-extension-frontend/src/index.mjs': 'export const frontend = 1;\n',
+    'packages/babel-extension-frontend/src/other.mjs': 'export const other = 1;\n'
+  };
+  for (const [relative, value] of Object.entries(files)) {
+    const filename = path.join(source, relative);
+    await mkdir(path.dirname(filename), { recursive: true });
+    await writeFile(filename, value);
+  }
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, stdio: 'pipe' });
+  git(source, 'init', '-q');
+  git(source, '-c', 'core.autocrlf=false', 'add', '.');
+  git(source, '-c', 'user.name=Source Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture');
+  const snapshots = [];
+  for (const autocrlf of ['true', 'false']) {
+    const checkout = path.join(workspace, autocrlf);
+    git(workspace, 'clone', '-q', '--no-checkout', '-c', `core.attributesfile=${attributes}`,
+      '-c', `core.autocrlf=${autocrlf}`, source, checkout);
+    git(checkout, 'checkout', '-q', '--detach', 'HEAD');
+    for (const [relative, value] of Object.entries(files)) {
+      const expected = relative.endsWith('/other.mjs') ? value : value.replaceAll('\n', '\r\n');
+      assert.equal(await readFile(path.join(checkout, relative), 'utf8'), expected, `${autocrlf}: ${relative}`);
+    }
+    const root = await sourceFixture(t);
+    for (const name of ['babel-babel-runtime', 'babel-extension-frontend']) {
+      const installed = path.join(root, 'node_modules/@nominy', name);
+      await rm(installed, { recursive: true, force: true });
+      await cp(path.join(checkout, 'packages', name), installed, { recursive: true });
+    }
+    snapshots.push(await readInferenceSourceSnapshot({ rootDir: root }));
+  }
+  assert.deepEqual(snapshots[0], snapshots[1]);
 });

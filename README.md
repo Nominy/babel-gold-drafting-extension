@@ -2,7 +2,23 @@
 
 ## Install and build
 
-Requires Node.js 22.14+ and the shared platform at `../../shared/babel-extension-platform`. Initialize the parent checkout with `git submodule update --init --recursive` first.
+Requires Node.js 22.14+ and the shared platform at `../../shared/babel-extension-platform`.
+The source identity hashes the actual installed package bytes, including line endings. Check out the
+shared platform with this repository's attributes file before installing dependencies, even on Windows
+or when using a parent checkout. From this directory, for a fresh shared checkout:
+
+```sh
+mkdir -p ../../shared
+git clone --no-checkout -c "core.attributesfile=$PWD/.github/actions/checkout-private-dependencies/shared.gitattributes" \
+  https://github.com/Nominy/babel-extension-platform.git ../../shared/babel-extension-platform
+git -C ../../shared/babel-extension-platform checkout --detach a2b0c47affc7a19ccda27aa420e0cc9e12ffd2b3
+```
+
+For an existing shared checkout, do not discard local changes. After saving them, configure its
+`core.attributesfile` to the absolute path of the file above and create a fresh checkout of the pinned
+commit; changing attributes alone does not rewrite files already checked out. Preserve this configuration
+when relocating the repositories. The seven explicit CRLF paths reproduce the previously approved
+integration bytes; the remaining text uses LF. This does not normalize hashes or authorize changed source.
 
 From this directory:
 

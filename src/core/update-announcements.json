@@ -2,9 +2,9 @@
   "schema": "babel-gold-update-announcements-v1",
   "announcements": [
     {
-      "id": "gold-drafting-single-model-2026-10",
-      "title": "Gold Drafting Update: One Model, Simpler Controls",
-      "description": "A walkthrough of the new single-model drafting pipeline, simpler controls, optional LLM refinement and ZipEnhancer.",
+      "id": "gold-v4f-model-update-2026-10",
+      "title": "New v4f model available",
+      "description": "Update the Gold extension, then open Options → Local → Download models to download the new v4f model. If the download fails, retry and report the error if it persists. The video below is the earlier Gold Drafting walkthrough.",
       "youtubeVideoId": "yMqLBF8iJro",
       "startsAt": "2026-01-01T00:00:00Z",
       "endsAt": null

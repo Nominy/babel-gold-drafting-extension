@@ -212,8 +212,9 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
       const warning = verification.validationOnly ? `${PRIVATE_LOCAL_VALIDATION_NOTICE} ` : '';
       const lm = verification.lmBackendTestedClips === undefined ? '' :
         ` Shipped-LM cross-backend exact: ${verification.lmBackendPassedClips}/${verification.lmBackendTestedClips} (diagnostic, not quality approval).`;
-      const approval = verification.approvalMethod === 'explicit-owner-test-drive-approval'
-        ? ' Owner-approved release after test drive; benchmark figures are historical, not fresh automated native acceptance.' : '';
+      const approval = verification.approvalMethod === 'explicit-owner-test-drive-approval' ||
+        verification.approvalMethod === 'explicit-owner-reviewed-metrics-approval'
+        ? ' Owner-approved release; benchmark figures are historical, not fresh automated native acceptance.' : '';
       localModelStatusElement.textContent = `${warning}${localModelStatusElement.textContent} ` +
         `Profile ${verification.profile}; strictNumericPass:${verification.strictNumericPass}; productionApproved:${verification.productionApproved}; ` +
         `strict comparisons ${verification.strictComparisonPassedClips}/${verification.evaluatedClips}.${lm}${approval}`;

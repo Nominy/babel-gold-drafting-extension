@@ -1036,6 +1036,9 @@ test('production approval schema binds the exact inference closure and executing
       historicalRegressionsObserved: 2, scoringMode: 'historical-literal-hypothesis'
     };
     assert.equal((await validatePublicE2EVerification(ownerReceipt, INFERENCE_RELEASE.e2e.checkpointSha256, pins)).productionApproved, true);
+    ownerReceipt.qualityApproval.method = 'explicit-owner-reviewed-metrics-approval';
+    assert.equal((await validatePublicE2EVerification(ownerReceipt, INFERENCE_RELEASE.e2e.checkpointSha256, pins)).approvalMethod,
+      'explicit-owner-reviewed-metrics-approval');
     for (const mutate of [
       (value: typeof receipt) => { delete value.qualityApproval.ownerDecisionSha256; },
       (value: typeof receipt) => { value.qualityApproval.coverage.ownerReleaseApproved = false; },

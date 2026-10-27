@@ -1,0 +1,9 @@
+# Match the byte inventory used by the approved Windows build, regardless of Git's platform defaults.
+* text=auto eol=lf
+/packages/babel-babel-runtime/package.json text eol=crlf
+/packages/babel-babel-runtime/src/index.d.ts text eol=crlf
+/packages/babel-babel-runtime/src/index.mjs text eol=crlf
+/packages/babel-babel-runtime/src/review-grading.mjs text eol=crlf
+/packages/babel-extension-frontend/package.json text eol=crlf
+/packages/babel-extension-frontend/src/components.mjs text eol=crlf
+/packages/babel-extension-frontend/src/index.mjs text eol=crlf
