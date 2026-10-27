@@ -16,6 +16,15 @@ Load `babel-gold-drafting-extension/` unpacked in `chrome://extensions`. Run `np
 
 `build` preserves the version. Use `npm run version:patch` explicitly when preparing a new release. The manifest includes the official public identity key so the unpacked extension keeps its normal broker identity.
 
+### 0.3.1
+
+Local model `local-e2e-tag-v4f-2026-10-27-r1` replaces v3b. Same frozen GigaAM encoder (bit-identical, so the
+accepted segmentation/edge heads are re-bound unchanged); retrained CTC head with vocabulary v2 (atomic `--`/`...`)
+and six angle classes (`цитата` renders as ASCII quotes). The decoder adds the lint automaton, whole-row terminal
+punctuation and stutter/doubled-letter word checks; the LM is retrained on the corpus-v3 targets. The owner approved
+this release from the held-out test comparison (surface WER 17.62 vs 17.73, laughter F1 .723 vs .628, 204 vs 485
+lint-error rows; lexical WER 5.45 vs 5.43).
+
 ### 0.3.0
 
 One shared GigaAM model replaces ordinary-drafting ensemble/cloud-ASR modes. Choose This PC or a matching

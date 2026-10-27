@@ -31,7 +31,9 @@ export function createSyntheticPrivateBundle(label: string, options: {
   const graph = { sha256: sha(contents[graphPath]), bytes: contents[graphPath].byteLength };
   contents[sidecarPath] = bytes(JSON.stringify(options.sidecar?.(graph) ??
     { schema: 'babel-e2e-tag-webgpu-v1', graphSha256: graph.sha256, graphBytes: graph.bytes }));
-  contents['e2e/asr-frontend.json'] = new Uint8Array(readFileSync(new URL('./e2e/asr-frontend.json', import.meta.url)));
+  // Real frozen GigaAM coefficients, labelled with the pinned release checkpoint (frontend bytes bind it).
+  const frontend = JSON.parse(readFileSync(new URL('./e2e/asr-frontend.json', import.meta.url), 'utf8'));
+  contents['e2e/asr-frontend.json'] = bytes(JSON.stringify({ ...frontend, checkpointSha256: INFERENCE_RELEASE.e2e.checkpointSha256 }));
   const graphs: Record<string, unknown> = {};
   for (const name of ['segmentation', 'edges']) {
     const data = contents[`e2e/${name}.onnx`];

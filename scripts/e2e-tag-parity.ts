@@ -2,7 +2,9 @@
 // Usage: node --import tsx scripts/e2e-tag-parity.ts <e2e-tag.json> <resources.json> <morphology manifest.json>
 // Requests (one JSON per stdin line):
 //   {"op":"skaz","units":[...]}                                      -> {"rendered":[...]}
-//   {"op":"decode","frames":T,"logProbs":b64 f32,"frameProbs":b64 f32} -> {"labels","ids","runs","units","probs","spans","text"}
+//   {"op":"decode","frames":T,"logProbs":b64 f32,"frameProbs":b64 f32[,"terminal":true]}
+//                                                                    -> {"labels","ids","runs","units","probs","spans","text"}
+//   terminal: decode the frames as a whole row (row-end accept set), as the extension's learned-row decode does.
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { createE2ETagConfig, decodeE2ETagProbabilities, type E2ETagSidecar } from '../src/core/local-e2e-tag';
@@ -29,7 +31,7 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
   if (!line.trim()) continue;
   const request = JSON.parse(line) as { op: 'skaz'; units: string[] } |
     { op: 'logp'; queries: Array<[string, string, string]> } |
-    { op: 'decode'; frames: number; logProbs: string; frameProbs: string };
+    { op: 'decode'; frames: number; logProbs: string; frameProbs: string; terminal?: boolean };
   let response: unknown;
   try {
     if (request.op === 'skaz') response = { rendered: e2eRenderSkazUnits(request.units, resources) };
@@ -39,7 +41,8 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
     }
     else {
       const startedAt = performance.now();
-      const result = decodeE2ETagProbabilities(float32(request.logProbs), float32(request.frameProbs), request.frames, config, resources);
+      const result = decodeE2ETagProbabilities(float32(request.logProbs), float32(request.frameProbs), request.frames, config, resources,
+        request.terminal === true);
       const finishedAt = performance.now();
       response = {
         labels: Array.from(result.labels), ids: result.tokens.map(token => token.id),
