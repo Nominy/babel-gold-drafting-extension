@@ -1,5 +1,5 @@
 import {
-  alignErrorDiffContext, cropErrorDiffContext, cropAlignedErrorDiffContext, ErrorDiffClipMiss, nextErrorDiffClip, sameErrorTaskIdentity,
+  alignErrorDiffContext, segmentErrorDiffContext, cropErrorDiffContext, cropAlignedErrorDiffContext, ErrorDiffAlignmentMiss, ErrorDiffClipMiss, nextErrorDiffClip, sameErrorTaskIdentity,
   ERROR_TASK_CHANGE_EVENT, ERROR_TASK_CANCEL_EVENT, ERROR_TASK_STATE_EVENT, ERROR_TASK_STATE_ATTRIBUTE,
   ERROR_TASK_NATIVE_REQUEST, ERROR_TASK_NATIVE_RESPONSE,
   type ErrorDiffAlignment, type ErrorDiffAudioInterval, type ErrorDiffNormalizedFields
@@ -95,6 +95,11 @@ function scopeFor(snapshot: ErrorTaskSnapshot, explicit = false): TaskScope {
 }
 function publish(scope: TaskScope, phase: string, message: string, receipt?: ErrorTaskReceipt): void {
   if (active !== scope || scope.controller.signal.aborted) return;
+  if (scope.alignment?.boundaryNote === 'overlapping-asr-words' && phase !== 'aligned') {
+    message += ' Overlapping ASR timings require a wider neighboring-word interval; review the audio context.';
+  } else if (scope.alignment?.boundaryNote === 'segment-only' && phase !== 'aligned') {
+    message += ' This is the whole native segment, not a localized diff; review the audio context.';
+  }
   document.documentElement.setAttribute(ERROR_TASK_STATE_ATTRIBUTE, JSON.stringify({ version: 1,
     identity: scope.snapshot.identity, phase, message, alignment: scope.alignment, receipt: receipt ?? scope.alignmentReceipt }));
   document.dispatchEvent(new CustomEvent(ERROR_TASK_STATE_EVENT));
@@ -131,7 +136,7 @@ function ensureAlignment(scope: TaskScope, explicit = false): Promise<ErrorDiffA
       requireScope(scope);
       if (JSON.stringify(capture.snapshot) !== scope.signature) throw new Error('The diff changed before audio capture.');
       if ('pending' in capture) { publish(scope, 'waiting-audio', 'Waiting for the target speaker’s native audio.'); return null; }
-      const label = `MAI alignment window ${window}/3`;
+      const label = `ASR alignment window ${window}/3`;
       publish(scope, 'aligning', `${label}: locating the smallest shared context…`);
       const result = await requestErrorTask({ operation: 'align', identity: scope.snapshot.identity, audio: capture.audio, comparison }, {
         signal: scope.controller.signal,
@@ -141,6 +146,42 @@ function ensureAlignment(scope: TaskScope, explicit = false): Promise<ErrorDiffA
       let alignment: ErrorDiffAlignment;
       try { alignment = alignErrorDiffContext(scope.snapshot.diff, result.words, capture.audio); }
       catch (error) {
+        const segment = scope.snapshot.segment;
+        if (error instanceof ErrorDiffAlignmentMiss && segment.endSeconds - segment.startSeconds <= 10) {
+          let fullCapture = capture, fullResult = result;
+          if (Math.abs(capture.audio.startSeconds - segment.startSeconds) > 0.000125 ||
+              Math.abs(capture.audio.endSeconds - segment.endSeconds) > 0.000125) {
+            const captured = parseCapture(await requestNativeErrorTask({ operation: 'capture', purpose: 'align',
+              identity: scope.snapshot.identity, audioRange: segment }, scope.controller.signal));
+            requireScope(scope);
+            if (JSON.stringify(captured.snapshot) !== scope.signature) throw new Error('The diff changed before full-segment capture.');
+            if ('pending' in captured) { publish(scope, 'waiting-audio', 'Waiting for the target speaker’s native audio.'); return null; }
+            fullCapture = captured;
+            fullResult = await requestErrorTask({ operation: 'align', identity: scope.snapshot.identity, audio: captured.audio, comparison }, {
+              signal: scope.controller.signal,
+              onProgress: progress => publish(scope, 'aligning', progressMessage('ASR full segment', progress))
+            });
+            requireScope(scope);
+          }
+          if (fullCapture === capture) {
+            alignment = segmentErrorDiffContext(scope.snapshot.diff, fullResult.words, fullCapture.audio, segment);
+          } else {
+            try { alignment = alignErrorDiffContext(scope.snapshot.diff, fullResult.words, fullCapture.audio); }
+            catch (fullError) {
+              if (!(fullError instanceof ErrorDiffAlignmentMiss)) throw fullError;
+              alignment = segmentErrorDiffContext(scope.snapshot.diff, fullResult.words, fullCapture.audio, segment);
+            }
+          }
+          const ack = await requestNativeErrorTask({ operation: 'alignment', identity: scope.snapshot.identity,
+            captureId: fullCapture.captureId, alignment }, scope.controller.signal);
+          if (!record(ack) || ack.aligned !== true) throw new Error('The current native audio did not accept the segment context.');
+          requireScope(scope);
+          scope.alignment = alignment; scope.alignmentReceipt = fullResult.receipt;
+          publish(scope, 'aligned', alignment.boundaryNote === 'segment-only'
+            ? 'Using the whole native segment, not a localized diff. Review the audio context and all Clef Omni choices before Submit.'
+            : 'Audio context was bounded from ASR evidence. Review the context and all Clef Omni choices before Submit.');
+          return alignment;
+        }
         if (!(error instanceof ErrorDiffClipMiss)) throw error;
         if (window === 3) throw new Error('The required diff context was not found in three bounded ASR windows. No estimated timing was applied.');
         audioRange = nextErrorDiffClip(error, capture.audio, scope.snapshot.segment);
@@ -151,7 +192,9 @@ function ensureAlignment(scope: TaskScope, explicit = false): Promise<ErrorDiffA
       if (!record(ack) || ack.aligned !== true) throw new Error('The current native audio did not accept the alignment.');
       requireScope(scope);
       scope.alignment = alignment; scope.alignmentReceipt = result.receipt;
-      publish(scope, 'aligned', 'Diff audio aligned. Initial fill uses Clef Omni; review all choices before Submit.');
+      publish(scope, 'aligned', alignment.boundaryNote === 'overlapping-asr-words'
+        ? 'Overlapping ASR timings require a wider neighboring-word interval. Review the audio context and all Clef Omni choices before Submit.'
+        : 'Audio context was bounded from ASR evidence. Review the context and all Clef Omni choices before Submit.');
       return alignment;
     }
     throw new Error('The bounded alignment search did not produce a window.');

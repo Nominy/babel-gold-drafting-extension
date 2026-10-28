@@ -6,7 +6,7 @@ import { joinL0CreatedRows } from '../core/l0-created-row-matcher';
 import { assessAudioCaptureForDrafting, type AudioCaptureIssue } from '../core/audio-capture-guard';
 import { captureAudioTracksForDrafting, isAudioSelectionReady, waitForAudioSelection } from '../core/audio-cues';
 import { isBrowserLocalMode, loadSettings, PRIVATE_LOCAL_VALIDATION_NOTICE } from '../core/settings';
-import { applyDraftRows, buildCanonicalTaskIdentity, buildDiffPreviewItems, captureTranscriptJob, readTranscriptTaskIdentity, restoreCapturedRows } from '../core/transcript';
+import { applyDraftRows, buildCanonicalTaskIdentity, buildDiffPreviewItems, captureTranscriptJob, readTranscriptTaskIdentity, removeWordFinalEllipsis, restoreCapturedRows } from '../core/transcript';
 import { generateCurrentLocalL0Draft, getCurrentL0TimingGeneration, waitForCurrentL0Timing } from './l0-timing-service';
 import {
   getL0TimingAvailability,
@@ -922,7 +922,8 @@ export class DraftingOverlayController {
     const timingGeneration = getCurrentL0TimingGeneration();
     await this.requireCurrentDraft(capturedJob, settings, timingGeneration);
     this.setStatus('Rendering the shared E2E output: punctuation, case, numerals, event and angle tags...');
-    const response = await generateConfiguredL0Draft(settings, capturedJob);
+    const generated = await generateConfiguredL0Draft(settings, capturedJob);
+    const response = { ...generated, rows: generated.rows.map((row) => ({ ...row, text: removeWordFinalEllipsis(row.text) })) };
     await this.requireCurrentDraft(capturedJob, settings, timingGeneration);
 
     this.setStatus(`Replacing current transcript with ${response.rows.length} L0 segment(s) through Babel Helper...`);
@@ -1073,7 +1074,9 @@ export class DraftingOverlayController {
     }, audioTracks, this.draftAbort?.signal);
     await this.requireCurrentDraft(capturedJob, settings);
 
-    this.state.draftResponse = draftResponse;
+    const draftRows = draftResponse.draftRows.map((row) => ({ ...row, rewrittenText: removeWordFinalEllipsis(row.rewrittenText) }));
+    this.streamedRows = draftRows;
+    this.state.draftResponse = { ...draftResponse, draftRows };
     this.refinementPending = false;
     this.setStatus(
       `Draft ready. ${draftResponse.summary.rewrittenRows} rewritten, ${draftResponse.summary.failedRows} failed fallback rows.`

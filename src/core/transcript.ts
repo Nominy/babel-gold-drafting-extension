@@ -97,6 +97,11 @@ export function readTranscriptTaskIdentity(
   return response.identity;
 }
 
+/** A model may never emit "..." attached to the end of a word; it only prefixes a following word. */
+export function removeWordFinalEllipsis(text: string): string {
+  return text.replace(/(?<=[\p{L}\p{N}])(?:\.\.\.|…)(?![\p{L}\p{N}])/gu, '');
+}
+
 export function applyDraftRows(
   draftRows: DraftRowResult[],
   expected: TranscriptJob,

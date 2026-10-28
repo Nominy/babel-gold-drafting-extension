@@ -6,10 +6,12 @@ import {
   type ErrorTaskReceipt, type ErrorTaskResult, type ErrorLabelDraft, type ErrorTaskResponseEnvelope
 } from '../core/error-task-protocol';
 import { parseMaiPcmWav, type MaiPcmAudio } from './mai-audio';
-import { parseMaiNativeResponse, type MaiNativeResponse } from './mai-transcript';
+import { createLocalModelClient } from '../core/local-model-client';
+import type { ExtensionSettings } from '../core/types';
+import { sendLocalModelFromBackground } from './local-model-offscreen';
+import { ERROR_TASK_LOCAL_MODEL, snapshotErrorTaskAsrSettings, transcribeErrorTaskClip, type ErrorTaskLocalTranscriber } from './error-task-asr';
 import { createMaiResultStore, type MaiStore } from './mai-store';
 
-export const ERROR_TASK_MAI_MODEL = 'microsoft/mai-transcribe-2';
 export const ERROR_TASK_CLEF_MODEL = 'cloudflare/clef-omni';
 const SCHEMA_VERSION = 'error-task-choices-v1';
 const CATEGORY_CRITERIA: Record<string, string> = {
@@ -196,9 +198,10 @@ export function assertErrorTaskSender(sender: chrome.runtime.MessageSender | und
 export interface ErrorTaskBrokerDependencies {
   extensionId: string;
   contentMatches?: readonly string[];
-  loadSettings: () => Promise<{ openRouterApiKey: string }>;
+  loadSettings: () => Promise<ExtensionSettings>;
   fetch: typeof fetch;
   store: MaiStore;
+  transcribeLocal: ErrorTaskLocalTranscriber;
   now?: () => number;
   keepAlive?: () => Promise<unknown>;
 }
@@ -209,7 +212,8 @@ type Checkpoint =
 interface Flight {
   promise: Promise<ErrorTaskResult>;
   listeners: Set<(progress: ErrorTaskProgress) => void>;
-  subscribers: Set<AbortSignal | undefined>;
+  subscribers: Set<{ signal?: AbortSignal }>;
+  controller: AbortController;
   phase: ErrorTaskProgress['phase'];
   startedAt: number;
 }
@@ -235,7 +239,8 @@ function providerReceipt(payload: unknown, model: string, secret: string): Error
 export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
   const flights = new Map<string, Flight>();
   const now = deps.now ?? Date.now;
-  async function execute(request: ErrorTaskRequest, audio: MaiPcmAudio, key: string, flight: Flight, model: string): Promise<ErrorTaskResult> {
+  async function execute(request: ErrorTaskRequest, audio: MaiPcmAudio, key: string, flight: Flight, model: string,
+    asrSettings: ExtensionSettings | null): Promise<ErrorTaskResult> {
     const publish = (phase: ErrorTaskProgress['phase']) => {
       flight.phase = phase;
       for (const listener of flight.listeners) {
@@ -243,7 +248,23 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
         catch { /* Progress consumers cannot fail provider work. */ }
       }
     };
-    const admitted = () => [...flight.subscribers].some((signal) => !signal?.aborted);
+    const admitted = () => [...flight.subscribers].some(({ signal }) => !signal?.aborted);
+    if (asrSettings) {
+      if (!admitted()) throw new ErrorTaskError('cancelled', 'ASR alignment cancelled before dispatch.');
+      const signal = AbortSignal.any([flight.controller.signal, AbortSignal.timeout(ERROR_TASK_PROVIDER_TIMEOUT_MS)]);
+      const heartbeat = setInterval(() => {
+        publish(flight.phase);
+        void deps.keepAlive?.().catch(() => undefined);
+      }, 5_000);
+      try {
+        return await transcribeErrorTaskClip({ request, audio, key, settings: asrSettings, signal,
+          fetch: deps.fetch, transcribeLocal: deps.transcribeLocal, publish });
+      } catch (error) {
+        if (signal.aborted) throw new ErrorTaskError(flight.controller.signal.aborted ? 'cancelled' : 'provider-timeout',
+          flight.controller.signal.aborted ? 'ASR alignment cancelled.' : 'ASR alignment timed out. No provider fallback was used.');
+        throw error;
+      } finally { clearInterval(heartbeat); }
+    }
     publish('cache');
     let record = await deps.store.get<Checkpoint>(key);
     if (record && record.status !== 'completed' && record.status !== 'not-dispatched') {
@@ -256,21 +277,7 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
       const secret = typeof settings.openRouterApiKey === 'string' ? settings.openRouterApiKey.trim() : '';
       if (!secret) throw new ErrorTaskError('missing-key', 'Save an OpenRouter API key in Gold settings before requesting error-task choices.');
       if (secret.length > 1024 || /[\s\u0000-\u001f\u007f]/u.test(secret)) throw new ErrorTaskError('invalid-key', 'The saved OpenRouter API key is invalid.');
-      let body: FormData | string;
-      if (request.operation === 'align') {
-        const form = new FormData();
-        form.set('file', new Blob([audio.bytes], { type: 'audio/wav' }), 'target-speaker.wav');
-        form.set('model', model);
-        if (request.comparison) form.set('language', request.comparison.language.split('-')[0]);
-        form.set('response_format', 'verbose_json');
-        form.append('timestamp_granularities[]', 'segment');
-        form.append('timestamp_granularities[]', 'word');
-        form.set('provider', JSON.stringify({ allow_fallbacks: false, options: { azure: {
-          enhancedMode: { enabled: true, model: 'MAI-Transcribe-2', modelOptions: { transcribeStyle: 'verbatim', timestamps: 'word' } },
-          diarization: { enabled: false }
-        } } }));
-        body = form;
-      } else body = JSON.stringify(buildErrorTaskDraftBody(request.comparison!, request.audio));
+      const body = JSON.stringify(buildErrorTaskDraftBody(request.comparison!, request.audio));
       if (!admitted()) throw new ErrorTaskError('cancelled', 'Request cancelled before provider dispatch.');
       const pending: Extract<Checkpoint, { status: 'pending' | 'uncertain' | 'not-dispatched' }> = {
         status: 'pending', attemptId: crypto.randomUUID(), startedAt: now()
@@ -291,8 +298,8 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
       try {
         let response: Response;
         try {
-          response = await deps.fetch(request.operation === 'align' ? 'https://openrouter.ai/api/v1/audio/transcriptions' : 'https://openrouter.ai/api/alpha/decisions', {
-            method: 'POST', headers: { Authorization: `Bearer ${secret}`, Accept: 'application/json', ...(typeof body === 'string' ? { 'Content-Type': 'application/json' } : {}) },
+          response = await deps.fetch('https://openrouter.ai/api/alpha/decisions', {
+            method: 'POST', headers: { Authorization: `Bearer ${secret}`, Accept: 'application/json', 'Content-Type': 'application/json' },
             body, signal: timeout, redirect: 'error'
           });
         } catch {
@@ -336,25 +343,7 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
           !(typeof payload.model === 'string' && payload.model.startsWith(`${expectedModel}-`)))) {
       throw new ErrorTaskError('invalid-provider-response', 'The provider returned an invalid response or an unexpected model. Paid output is retained.');
     }
-    if (request.operation === 'draft') return { draft: parseErrorTaskDraftResponse(payload), receipt: record.receipt };
-    let native: MaiNativeResponse;
-    try { native = parseMaiNativeResponse(payload); }
-    catch { throw new ErrorTaskError('invalid-provider-response', 'MAI returned invalid transcription metadata. Paid output is retained.'); }
-    if (!native.words?.length || native.words.length > 1000 || native.words.some((word, index, words) =>
-      !word.word.trim() || word.start < 0 || word.end <= word.start ||
-      (index > 0 && word.start < words[index - 1].end))) {
-      throw new ErrorTaskError('word-timestamps-unavailable', 'MAI returned missing, overlapping or reversed word timestamps. Paid output is retained; timings are never invented.');
-    }
-    const lexical = (text: string) => text.toLocaleLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu)?.join(' ') ?? '';
-    if (!lexical(native.text) || lexical(native.text) !== lexical(native.words.map((word) => word.word).join(' '))) {
-      throw new ErrorTaskError('word-timestamps-unavailable', 'MAI word timestamps do not cover its native transcript. Paid output is retained.');
-    }
-    // MAI can finish a truncated clip-edge word beyond the supplied audio.
-    // Exclude that incomplete word, never clamp its timestamp or reject the
-    // trustworthy interior words needed for the selected diff.
-    const completeWords = native.words.filter(word => word.end <= audio.durationSeconds);
-    if (!completeWords.length) throw new ErrorTaskError('word-timestamps-unavailable', 'MAI returned no complete word timestamps inside the audio clip. Paid output is retained.');
-    return { words: completeWords.map(word => ({ text: word.word, startSeconds: word.start, endSeconds: word.end })), receipt: record.receipt };
+    return { draft: parseErrorTaskDraftResponse(payload), receipt: record.receipt };
   }
   async function handle(request: ErrorTaskRequest, sender: chrome.runtime.MessageSender | undefined,
     options: { signal?: AbortSignal; onProgress?: (progress: ErrorTaskProgress) => void } = {}): Promise<ErrorTaskResult> {
@@ -363,11 +352,15 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
       if (!isErrorTaskRequest(request)) throw new ErrorTaskError('invalid-request', 'Invalid error-task identity, audio, or comparison.');
       if (options.signal?.aborted) throw new ErrorTaskError('cancelled', 'Request cancelled before provider dispatch.');
       options.onProgress?.({ phase: 'validating', elapsedMs: 0, completed: 0, total: 1, providerStreaming: false });
+      const asrSettings = request.operation === 'align' ? snapshotErrorTaskAsrSettings(await deps.loadSettings()) : null;
       const audio = await validateErrorTaskWav(request.audio);
       const decisionSchema = request.operation === 'draft'
         ? buildErrorTaskDraftBody(request.comparison!, { ...request.audio, wavBase64: '' }) : null;
-      const model = decisionSchema?.model ?? ERROR_TASK_MAI_MODEL;
-      const signature = JSON.stringify([SCHEMA_VERSION, decisionSchema, model, request.identity.reviewActionId, request.identity.diffId,
+      const model = decisionSchema?.model ?? (asrSettings!.executionLocation === 'local' ? ERROR_TASK_LOCAL_MODEL : 'remote-e2e');
+      const schema = request.operation === 'align' ? 'error-task-asr-v1' : SCHEMA_VERSION;
+      const signature = JSON.stringify([schema, decisionSchema, model,
+        ...(asrSettings ? [asrSettings.executionLocation, asrSettings.l0CustomBaseUrl, asrSettings.remoteInferenceApiKey] : []),
+        request.identity.reviewActionId, request.identity.diffId,
         request.identity.annotationId, request.identity.trackId, audio.pcmSha256, audio.sampleRate, audio.channels,
         request.audio.startSeconds, request.audio.endSeconds, request.comparison ? [request.comparison.language,
           request.comparison.humanText, request.comparison.humanSpanStart, request.comparison.humanSpanEnd,
@@ -375,29 +368,46 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
           ...(request.operation === 'draft' ? [request.comparison.styleGuide!.projectId, request.comparison.styleGuide!.id,
             request.comparison.styleGuide!.version, request.comparison.styleGuide!.createdAt] : [])] : null]);
       const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(signature));
-      const key = `${SCHEMA_VERSION}:${Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+      const key = `${schema}:${Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
       if (options.signal?.aborted) throw new ErrorTaskError('cancelled', 'Request cancelled before provider dispatch.');
       let flight = flights.get(key);
-      if (!flight) {
+      if (!flight || flight.controller.signal.aborted) {
         // Queue execution one microtask later so the first subscriber is admitted.
         const deferred = Promise.withResolvers<ErrorTaskResult>();
-        flight = { promise: deferred.promise, listeners: new Set(), subscribers: new Set(), phase: 'cache', startedAt: now() };
+        flight = { promise: deferred.promise, listeners: new Set(), subscribers: new Set(), controller: new AbortController(),
+          phase: 'cache', startedAt: now() };
         const current = flight;
-        void Promise.resolve().then(() => execute(request, audio, key, current, model)).then(
-          (result) => { flights.delete(key); deferred.resolve(result); },
-          (error: unknown) => { flights.delete(key); deferred.reject(error); }
+        const remove = () => { if (flights.get(key) === current) flights.delete(key); };
+        void Promise.resolve().then(() => execute(request, audio, key, current, model, asrSettings)).then(
+          (result) => { remove(); deferred.resolve(result); },
+          (error: unknown) => { remove(); deferred.reject(error); }
         );
         flights.set(key, flight);
       }
-      flight.subscribers.add(options.signal);
-      if (options.onProgress) flight.listeners.add(options.onProgress);
+      const subscriber = { signal: options.signal };
+      flight.subscribers.add(subscriber);
+      if (options.onProgress) {
+        flight.listeners.add(options.onProgress);
+        try { options.onProgress({ phase: flight.phase, elapsedMs: Math.max(0, now() - flight.startedAt),
+          completed: 0, total: 1, providerStreaming: false }); } catch { /* Progress consumers cannot fail provider work. */ }
+      }
+      const cancelled = Promise.withResolvers<never>();
+      const abort = () => {
+        if (request.operation === 'align' && ![...flight.subscribers].some(({ signal }) => !signal?.aborted)) flight.controller.abort();
+        cancelled.reject(new ErrorTaskError('cancelled', request.operation === 'align'
+          ? 'ASR alignment cancelled.' : 'Request cancelled; a dispatched paid result will be retained but not applied.'));
+      };
+      options.signal?.addEventListener('abort', abort, { once: true });
+      if (options.signal?.aborted) abort();
       try {
-        const result = await flight.promise;
-        if (options.signal?.aborted) throw new ErrorTaskError('cancelled', 'Request cancelled; the provider result was retained but was not applied.');
+        const result = await Promise.race([flight.promise, cancelled.promise]);
+        if (options.signal?.aborted) throw new ErrorTaskError('cancelled', 'Request cancelled; no result was applied.');
         return result;
       } finally {
-        flight.subscribers.delete(options.signal);
+        flight.subscribers.delete(subscriber);
+        options.signal?.removeEventListener('abort', abort);
         if (options.onProgress) flight.listeners.delete(options.onProgress);
+        if (request.operation === 'align' && ![...flight.subscribers].some(({ signal }) => !signal?.aborted)) flight.controller.abort();
       }
     } catch (error) {
       if (error instanceof ErrorTaskError) throw error;
@@ -441,8 +451,10 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
 }
 const runtime = globalThis.chrome?.runtime;
 if (runtime?.onConnect?.addListener) {
+  const localClient = createLocalModelClient(sendLocalModelFromBackground);
   const broker = createErrorTaskBroker({ extensionId: runtime.id, loadSettings,
     contentMatches: runtime.getManifest().content_scripts?.flatMap(script => script.matches ?? []) ?? [],
-    fetch: globalThis.fetch.bind(globalThis), store: createMaiResultStore(), keepAlive: () => runtime.getPlatformInfo() });
+    fetch: globalThis.fetch.bind(globalThis), store: createMaiResultStore(), keepAlive: () => runtime.getPlatformInfo(),
+    transcribeLocal: (audio, signal) => localClient.testLocalModelSample(audio, { maxDurationSeconds: 10, signal }) });
   runtime.onConnect.addListener(broker.connect);
 }

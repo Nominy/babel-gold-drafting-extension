@@ -36,12 +36,14 @@ export function getRemoteInferenceBaseUrl(settings: ExtensionSettings): string {
 
 
 /** Discover the server-owned pipeline before admitting audio; local model installation is irrelevant. */
-export async function assertRemoteInferenceCompatible(settings: ExtensionSettings): Promise<RemoteInferenceCapability> {
+export async function assertRemoteInferenceCompatible(settings: ExtensionSettings,
+  options: { signal?: AbortSignal; fetch?: typeof fetch } = {}): Promise<RemoteInferenceCapability> {
   const base = getRemoteInferenceBaseUrl(settings);
   let response: Response;
   try {
-    response = await fetch(`${base}/v1/e2e/capabilities`, {
-      headers: { ...remoteInferenceHeaders(settings), Accept: 'application/json' }, signal: AbortSignal.timeout(15000)
+    response = await (options.fetch ?? fetch)(`${base}/v1/e2e/capabilities`, {
+      headers: { ...remoteInferenceHeaders(settings), Accept: 'application/json' },
+      signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000)
     });
   } catch {
     throw new Error('Remote shared E2E server is unavailable. No audio was uploaded. Configure a deployed compatible GPU server in Gold Options.');

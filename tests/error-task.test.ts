@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import {
   createErrorTaskBroker, validateErrorTaskWav, parseErrorTaskDraftResponse, buildErrorTaskDraftBody,
-  assertErrorTaskSender, ERROR_TASK_MAI_MODEL, ERROR_TASK_CLEF_MODEL
+  assertErrorTaskSender, ERROR_TASK_CLEF_MODEL
 } from '../src/background/error-task-broker';
 import { createErrorTaskClient } from '../src/core/error-task-client';
+import { DEFAULT_SETTINGS } from '../src/core/settings';
 import {
   ERROR_TASK_PORT_NAME, ErrorTaskError, isErrorTaskRequest, parseErrorLabelDraft,
   type ErrorTaskRequest, type ErrorTaskProgress
@@ -61,11 +62,11 @@ function firstRecordStatus(records: Map<string, unknown>) {
 function harness(provider: (url: string, init: RequestInit) => Response | Promise<Response>, store = storeHarness().store) {
   let calls = 0;
   const broker = createErrorTaskBroker({ extensionId: sender.id!, store,
-    loadSettings: async () => ({ openRouterApiKey: secret }),
+    loadSettings: async () => ({ ...DEFAULT_SETTINGS, openRouterApiKey: secret }),
+    transcribeLocal: async () => ({ text: 'Да.', durationSeconds: 1, tokens: [{ text: 'Да.', startSeconds: 0.1, endSeconds: 0.6 }] }),
     fetch: (async (url: string | URL | Request, init: RequestInit) => { calls++; return provider(String(url), init); }) as typeof fetch });
   return { broker, calls: () => calls };
 }
-const native = { model: ERROR_TASK_MAI_MODEL, text: 'Да.', words: [{ word: 'Да.', start: 0.1, end: 0.6 }] };
 
 // The tests below use only injected fetch implementations; no provider calls.
 test('atomic choices compose the native booleans and gate a separate second error type', () => {
@@ -212,99 +213,67 @@ test('a changed unhighlighted word ending remains available for incomplete-error
 });
 
 test('changed guide content or revision invalidates only the guided decision result', async () => {
-  const h = harness(url => Response.json(url.endsWith('/audio/transcriptions') ? native : decisions()));
+  const h = harness(() => Response.json(decisions()));
   const original = request();
   await h.broker.handle(request('align'), sender);
   await h.broker.handle(original, sender);
   await h.broker.handle(original, sender);
-  assert.equal(h.calls(), 2);
+  assert.equal(h.calls(), 1);
   const revised = request();
   revised.comparison!.styleGuide!.content += '\nA newly clarified rule.';
   await h.broker.handle(revised, sender);
-  assert.equal(h.calls(), 3);
+  assert.equal(h.calls(), 2);
   await h.broker.handle(revised, sender);
-  assert.equal(h.calls(), 3);
+  assert.equal(h.calls(), 2);
   revised.comparison!.styleGuide!.version = 2;
   await h.broker.handle(revised, sender);
-  assert.equal(h.calls(), 4);
+  assert.equal(h.calls(), 3);
   await h.broker.handle(request('align'), sender);
-  assert.equal(h.calls(), 4);
+  assert.equal(h.calls(), 3, 'local alignment never calls the decision provider');
 });
 
 
-test('MAI returns only real clip-relative words and refuses repairs, absent words and mismatch', async () => {
-  const h = harness((url, init) => {
-    assert.equal(url, 'https://openrouter.ai/api/v1/audio/transcriptions');
-    const form = init.body as FormData;
-    assert.equal(form.get('model'), ERROR_TASK_MAI_MODEL);
-    assert.deepEqual(form.getAll('timestamp_granularities[]'), ['segment', 'word']);
-    assert.equal(JSON.parse(String(form.get('provider'))).allow_fallbacks, false);
-    return Response.json(native);
-  });
-  const result = await h.broker.handle(request('align'), sender);
-  assert.ok('words' in result);
-  assert.deepEqual(result.words, [{ text: 'Да.', startSeconds: 0.1, endSeconds: 0.6 }]);
-  for (const payload of [{ text: 'Да.' }, { text: 'Да.', words: [] }, { ...native, words: [{ word: 'Да.', start: -1, end: 0.5 }] },
-    { ...native, words: [{ word: 'Да.', start: 0.1, end: 2 }] }, { ...native, text: 'Нет.' },
-    { text: 'Да да', words: [{ word: 'Да', start: 0, end: 0.5 }, { word: 'да', start: 0.4, end: 0.8 }] }]) {
-    const bad = harness(() => Response.json(payload));
-    await assert.rejects(bad.broker.handle(request('align'), sender), /timestamps|cover/);
-    await assert.rejects(bad.broker.handle(request('align'), sender));
-    assert.equal(bad.calls(), 1);
-  }
-});
 
-test('a truncated MAI tail does not discard complete interior word timestamps', async () => {
-  const h = harness(() => Response.json({ text: 'Да. жен-', words: [
-    { word: 'Да.', start: 0.12, end: 0.28 }, { word: 'жен-', start: 0.96, end: 1.03 }
-  ] }));
-  const result = await h.broker.handle(request('align'), sender);
-  assert.ok('words' in result);
-  assert.deepEqual(result.words, [{ text: 'Да.', startSeconds: 0.12, endSeconds: 0.28 }]);
-  await h.broker.handle(request('align'), sender);
-  assert.equal(h.calls(), 1);
-});
-
-test('input-bound coalescing, cancellation and durable provider drain', async () => {
+test('input-bound decision coalescing, cancellation and durable paid provider drain', async () => {
   const gate = Promise.withResolvers<Response>();
   const dispatched = Promise.withResolvers<void>();
   const storage = storeHarness();
   const h = harness(() => { dispatched.resolve(); return gate.promise; }, storage.store);
   const controller = new AbortController();
   const progress: ErrorTaskProgress[] = [];
-  const first = h.broker.handle(request('align'), sender, { signal: controller.signal, onProgress: (event) => progress.push(event) });
+  const first = h.broker.handle(request(), sender, { signal: controller.signal, onProgress: (event) => progress.push(event) });
   await dispatched.promise;
-  const second = h.broker.handle(request('align'), sender);
+  const second = h.broker.handle(request(), sender);
   controller.abort();
   const cancelled = assert.rejects(first, (error) => error instanceof ErrorTaskError && error.code === 'cancelled');
-  gate.resolve(Response.json(native));
+  gate.resolve(Response.json(decisions()));
   await cancelled;
-  assert.ok('words' in await second);
+  assert.ok('draft' in await second);
   assert.equal(h.calls(), 1);
   assert.ok(progress.some((event) => event.phase === 'waiting-provider' && event.providerStreaming === false));
   const fresh = harness(() => { throw new Error('must use cache'); }, storage.store);
-  await fresh.broker.handle(request('align'), sender);
+  await fresh.broker.handle(request(), sender);
   assert.equal(fresh.calls(), 0);
 });
 
 test('uncertain paid outcomes survive retries and broker restarts without erasing markers', async () => {
   const storage = storeHarness();
   const h = harness(() => { throw new Error(`private provider error ${secret}`); }, storage.store);
-  await assert.rejects(h.broker.handle(request('align'), sender), (error) => error instanceof ErrorTaskError && error.code === 'outcome-uncertain' && !error.message.includes(secret));
-  const restarted = harness(() => Response.json(native), storage.store);
-  await assert.rejects(restarted.broker.handle(request('align'), sender), /uncertain/);
-  await assert.rejects(restarted.broker.handle(request('align'), sender), /uncertain/);
+  await assert.rejects(h.broker.handle(request(), sender), (error) => error instanceof ErrorTaskError && error.code === 'outcome-uncertain' && !error.message.includes(secret));
+  const restarted = harness(() => Response.json(decisions()), storage.store);
+  await assert.rejects(restarted.broker.handle(request(), sender), /uncertain/);
+  await assert.rejects(restarted.broker.handle(request(), sender), /uncertain/);
   assert.equal(restarted.calls(), 0);
   assert.equal(firstRecordStatus(storage.records), 'uncertain');
 });
 
 test('malformed successes and unsafe echoes are durably retained but never forwarded', async () => {
   for (const payload of [{ model: ERROR_TASK_CLEF_MODEL, answers: {} }, { error: { message: secret } },
-    { ...native, text: secret, words: [{ word: secret, start: 0.1, end: 0.5 }] },
-    { ...native, model: 'unrequested/model' }]) {
+    { ...decisions(), notes: secret },
+    { ...decisions(), model: 'unrequested/model' }]) {
     const storage = storeHarness();
     const h = harness(() => Response.json(payload), storage.store);
-    const input = request('answers' in payload ? 'draft' : 'align');
+    const input = request();
     for (let index = 0; index < 2; index++) await assert.rejects(h.broker.handle(input, sender), (error) =>
       error instanceof ErrorTaskError && !error.message.includes(secret));
     assert.equal(h.calls(), 1);
@@ -318,11 +287,14 @@ test('provider rejection, missing settings and durable-store failure do not trig
   await assert.rejects(h.broker.handle(request(), sender), /HTTP 401/);
   assert.equal(h.calls(), 1);
   let calls = 0;
-  const fetcher = (async () => { calls++; return Response.json(native); }) as typeof fetch;
-  const noKey = createErrorTaskBroker({ extensionId: sender.id!, fetch: fetcher, store: storeHarness().store, loadSettings: async () => ({ openRouterApiKey: '' }) });
+  const fetcher = (async () => { calls++; return Response.json(decisions()); }) as typeof fetch;
+  const transcribeLocal = async () => { throw new Error('Drafting must not run local ASR.'); };
+  const noKey = createErrorTaskBroker({ extensionId: sender.id!, fetch: fetcher, store: storeHarness().store,
+    transcribeLocal, loadSettings: async () => ({ ...DEFAULT_SETTINGS, openRouterApiKey: '' }) });
   await assert.rejects(noKey.handle(request(), sender), /API key/);
   const brokenStore: MaiStore = { async get() { return undefined; }, async set() { throw new Error(secret); } };
-  const noStore = createErrorTaskBroker({ extensionId: sender.id!, fetch: fetcher, store: brokenStore, loadSettings: async () => ({ openRouterApiKey: secret }) });
+  const noStore = createErrorTaskBroker({ extensionId: sender.id!, fetch: fetcher, store: brokenStore,
+    transcribeLocal, loadSettings: async () => ({ ...DEFAULT_SETTINGS, openRouterApiKey: secret }) });
   await assert.rejects(noStore.handle(request(), sender), /durable storage/);
   assert.equal(calls, 0);
 });
@@ -336,12 +308,12 @@ test('a paid success whose durable commit fails leaves a pending marker and cann
       await storage.store.set(key, value);
     }
   };
-  const h = harness(() => Response.json(native), failing);
-  await assert.rejects(h.broker.handle(request('align'), sender), /durable storage/);
+  const h = harness(() => Response.json(decisions()), failing);
+  await assert.rejects(h.broker.handle(request(), sender), /durable storage/);
   assert.equal(h.calls(), 1);
   assert.equal(firstRecordStatus(storage.records), 'pending');
-  const restarted = harness(() => Response.json(native), storage.store);
-  await assert.rejects(restarted.broker.handle(request('align'), sender), /uncertain/);
+  const restarted = harness(() => Response.json(decisions()), storage.store);
+  await assert.rejects(restarted.broker.handle(request(), sender), /uncertain/);
   assert.equal(restarted.calls(), 0);
 });
 
@@ -367,11 +339,13 @@ function portPair() {
 
 test('same-extension client/port integration and client cancellation prevent stale application', async () => {
   const ports = portPair();
-  const h = harness(() => Response.json(native));
+  const h = harness(() => { throw new Error('Local alignment must never call a cloud provider.'); });
   h.broker.connect(ports.background);
   const client = createErrorTaskClient(() => ports.client);
   const result = await client(request('align'));
   assert.ok('words' in result);
+  assert.equal(result.receipt.provider, 'local');
+  assert.equal(h.calls(), 0);
   assert.equal(JSON.stringify(ports.messages).includes(secret), false);
   const gate = Promise.withResolvers<Response>();
   const dispatched = Promise.withResolvers<void>();
@@ -381,23 +355,47 @@ test('same-extension client/port integration and client cancellation prevent sta
   pending.broker.connect(cancelledPorts.background);
   const cancelClient = createErrorTaskClient(() => cancelledPorts.client);
   const controller = new AbortController();
-  const promise = cancelClient(request('align'), { signal: controller.signal });
+  const promise = cancelClient(request(), { signal: controller.signal });
   await dispatched.promise;
   controller.abort();
   await assert.rejects(promise, (error) => error instanceof Error && error.name === 'AbortError');
-  gate.resolve(Response.json(native));
+  gate.resolve(Response.json(decisions()));
   await nextTurn();
-  await pending.broker.handle(request('align'), sender);
+  await pending.broker.handle(request(), sender);
   assert.equal(pending.calls(), 1);
   assert.equal(cancelledPorts.messages.some((message) => message && typeof message === 'object' && 'type' in message && message.type === 'result'), false);
 });
 
 test('abort before dispatch and malformed envelope never start provider work', async () => {
-  const h = harness(() => Response.json(native));
+  const h = harness(() => Response.json(decisions()));
   const controller = new AbortController(); controller.abort();
   await assert.rejects(h.broker.handle(request('align'), sender, { signal: controller.signal }), /cancelled/);
   const ports = portPair(); h.broker.connect(ports.background);
   ports.client.postMessage({ type: 'request', version: 1, requestId: 'r', request: { ...request(), notes: 'forbidden' } });
   await nextTurn();
   assert.equal(h.calls(), 0);
+});
+
+test('client accepts only selected-ASR receipts for alignment and OpenRouter receipts for decisions', async () => {
+  for (const operation of ['align', 'draft'] as const) {
+    for (const provider of ['local', 'remote', 'openrouter'] as const) {
+      const ports = portPair();
+      ports.background.onMessage.addListener((message: { type: string; requestId: string }) => {
+        if (message.type !== 'request') return;
+        if (operation === 'align') ports.background.postMessage({ type: 'progress', version: 1, requestId: message.requestId,
+          progress: { phase: provider === 'local' ? 'waiting-local' : 'waiting-remote',
+            elapsedMs: 1, completed: 0, total: 1, providerStreaming: false } });
+        ports.background.postMessage({ type: 'result', version: 1, requestId: message.requestId,
+          result: { receipt: { provider, model: 'advertised-release' },
+            ...(operation === 'align' ? { words: [
+              { text: 'Да', startSeconds: 0.1, endSeconds: 0.6 },
+              { text: 'да', startSeconds: 0.5, endSeconds: 0.8 }
+            ] } : { draft: parseErrorTaskDraftResponse(decisions()) }) } });
+      });
+      const client = createErrorTaskClient(() => ports.client);
+      const result = client(request(operation));
+      if ((operation === 'draft') === (provider === 'openrouter')) assert.equal((await result).receipt.provider, provider);
+      else await assert.rejects(result, /invalid error-task result/);
+    }
+  }
 });

@@ -131,7 +131,7 @@ export function createLocalModelClient(
    * LOCAL_MODEL_UPLOAD_MAX_IN_FLIGHT_CHUNKS unacknowledged at once; the host
    * assembles them in index order. The first failure stops new chunks.
    */
-  async function uploadAudioBlob(blob: Blob, parentOperation: LocalModelOperation, transferIds?: string[]): Promise<string> {
+  async function uploadAudioBlob(blob: Blob, parentOperation: LocalModelOperation, transferIds?: string[], signal?: AbortSignal): Promise<string> {
     if (!blob || typeof blob.type !== 'string' || typeof blob.size !== 'number' || typeof blob.slice !== 'function') {
       throw new LocalModelBridgeError(parentOperation, 'invalid-request', 'Audio payload must be a Blob.');
     }
@@ -145,9 +145,11 @@ export function createLocalModelClient(
       while (!failure && nextChunk < chunkCount) {
         const chunkIndex = nextChunk++;
         try {
+          signal?.throwIfAborted();
           const start = chunkIndex * LOCAL_MODEL_AUDIO_CHUNK_BYTES;
           const bytes = new Uint8Array(await blob.slice(start, Math.min(start + LOCAL_MODEL_AUDIO_CHUNK_BYTES, blob.size)).arrayBuffer());
           if (failure) return;
+          signal?.throwIfAborted();
           const message: LocalModelUploadRequest = {
             type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
             version: LOCAL_MODEL_OFFSCREEN_VERSION,
@@ -227,15 +229,23 @@ export function createLocalModelClient(
   return {
     async testLocalModelSample(
       audio: Blob,
-      options: { maxDurationSeconds: number }
+      options: { maxDurationSeconds: number; signal?: AbortSignal }
     ): Promise<LocalModelSampleTestResult> {
       if (!Number.isFinite(options.maxDurationSeconds) ||
           options.maxDurationSeconds <= 0 || options.maxDurationSeconds > 15) {
         throw new LocalModelBridgeError('sampleTest', 'invalid-request', 'Sample tests require a duration limit of at most 15 seconds.');
       }
       const transferIds: string[] = [];
+      options.signal?.throwIfAborted();
+      const release = () => request({
+        type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
+        target: 'background', requestId: nextRequestId('release'), operation: 'release', transferIds: [...transferIds]
+      }).catch(() => undefined);
+      const abort = () => { void release(); };
+      options.signal?.addEventListener('abort', abort, { once: true });
       try {
-        const audioTransferId = await uploadAudioBlob(audio, 'sampleTest', transferIds);
+        const audioTransferId = await uploadAudioBlob(audio, 'sampleTest', transferIds, options.signal);
+        options.signal?.throwIfAborted();
         const message: LocalModelSampleTestRequest = {
           type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
           version: LOCAL_MODEL_OFFSCREEN_VERSION,
@@ -245,12 +255,12 @@ export function createLocalModelClient(
           audioTrack: { trackId: 'test', source: 'selected-test', audioTransferId, mimeType: audio.type },
           maxDurationSeconds: options.maxDurationSeconds
         };
-        return await request<LocalModelSampleTestResult>(message);
+        const result = await request<LocalModelSampleTestResult>(message);
+        options.signal?.throwIfAborted();
+        return result;
       } finally {
-        if (transferIds.length) await request({
-          type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
-          target: 'background', requestId: nextRequestId('release'), operation: 'release', transferIds
-        }).catch(() => undefined);
+        options.signal?.removeEventListener('abort', abort);
+        if (transferIds.length) await release();
       }
     },
 

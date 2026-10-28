@@ -30,19 +30,22 @@ export function createErrorTaskClient(connect: () => chrome.runtime.Port) {
       };
       const abort = () => {
         try { port.postMessage({ type: 'cancel', version: 1, requestId }); } catch { /* Port may already be closed. */ }
-        finish(new DOMException('Error-task request cancelled. A dispatched provider call may finish into the durable cache.', 'AbortError'));
+        finish(new DOMException(request.operation === 'align' ? 'ASR alignment cancelled.'
+          : 'Error-task request cancelled. A dispatched paid call may finish into the durable cache.', 'AbortError'));
       };
       const onDisconnect = () => {
         // Consume Chrome's lastError without forwarding its possibly sensitive text.
         void globalThis.chrome?.runtime?.lastError;
-        finish(new ErrorTaskError('transport-disconnected', 'Gold disconnected. A dispatched paid outcome may be cached or uncertain; no automatic retry was made.'));
+        finish(new ErrorTaskError('transport-disconnected', request.operation === 'align' ? 'Gold disconnected; ASR alignment was cancelled.'
+          : 'Gold disconnected. A dispatched paid outcome may be cached or uncertain; no automatic retry was made.'));
       };
       const onMessage = (raw: unknown) => {
         const message = raw as ErrorTaskResponseEnvelope | null;
         if (!message || message.version !== 1 || message.requestId !== requestId) return;
         if (message.type === 'progress') {
-          if (!message.progress || !['validating', 'cache', 'waiting-provider', 'persisting', 'adapting'].includes(message.progress.phase) ||
-              !Number.isFinite(message.progress.elapsedMs) || message.progress.elapsedMs < 0 || message.progress.providerStreaming !== false) {
+          if (!message.progress || !['validating', 'cache', 'waiting-local', 'checking-remote', 'waiting-remote', 'waiting-provider', 'persisting', 'adapting'].includes(message.progress.phase) ||
+              !Number.isFinite(message.progress.elapsedMs) || message.progress.elapsedMs < 0 || message.progress.providerStreaming !== false ||
+              message.progress.completed !== 0 || message.progress.total !== 1) {
             finish(new ErrorTaskError('invalid-response', 'Gold returned invalid progress.')); return;
           }
           try { options.onProgress?.(message.progress); } catch { /* A UI callback must not interrupt durable provider work. */ }
@@ -54,18 +57,21 @@ export function createErrorTaskClient(connect: () => chrome.runtime.Port) {
         } else if (message.type === 'result') {
           const result = message.result;
           const receipt = result?.receipt;
-          const valid = receipt?.provider === 'openrouter' && typeof receipt.model === 'string' &&
+          const valid = (request.operation === 'draft' ? receipt?.provider === 'openrouter'
+            : receipt?.provider === 'local' || receipt?.provider === 'remote') && typeof receipt.model === 'string' && Boolean(receipt.model.trim()) &&
             (request.operation === 'draft' ? 'draft' in result && isErrorLabelDraft(result.draft) :
               'words' in result && Array.isArray(result.words) && result.words.length > 0 && result.words.every((word, index, words) =>
                 typeof word?.text === 'string' && Boolean(word.text.trim()) && Number.isFinite(word.startSeconds) && Number.isFinite(word.endSeconds) &&
                 word.startSeconds >= 0 && word.endSeconds > word.startSeconds && word.endSeconds <= request.audio.endSeconds - request.audio.startSeconds + 0.001 &&
-                (index === 0 || word.startSeconds >= words[index - 1].endSeconds)));
+                (index === 0 || word.startSeconds >= words[index - 1].startSeconds)));
           if (!valid) finish(new ErrorTaskError('invalid-response', 'Gold returned an invalid error-task result.'));
           else finish(undefined, result);
         } else finish(new ErrorTaskError('invalid-response', 'Gold returned an unknown error-task response.'));
       };
       const deadline = setTimeout(() => {
-        finish(new ErrorTaskError('transport-timeout', 'Gold response timed out. The paid outcome may be cached or uncertain; no automatic retry was made.'));
+        try { port.postMessage({ type: 'cancel', version: 1, requestId }); } catch { /* Port may already be closed. */ }
+        finish(new ErrorTaskError('transport-timeout', request.operation === 'align' ? 'ASR alignment timed out. No provider fallback was attempted.'
+          : 'Gold response timed out. The paid outcome may be cached or uncertain; no automatic retry was made.'));
       }, ERROR_TASK_PROVIDER_TIMEOUT_MS + 30_000);
       port.onMessage.addListener(onMessage);
       port.onDisconnect.addListener(onDisconnect);

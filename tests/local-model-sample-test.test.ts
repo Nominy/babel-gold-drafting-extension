@@ -36,7 +36,8 @@ test('sample test uses background/offscreen upload ownership and explicitly admi
       transcriptions += 1;
       assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), bytes);
       assert.equal(blob.type, 'audio/wav');
-      assert.deepEqual(options, { maxDurationSeconds: 15 });
+      assert.equal(options?.maxDurationSeconds, 15);
+      assert.equal(options?.signal?.aborted, false);
       return result;
     }
   });
@@ -86,6 +87,36 @@ test('failed sample inference releases its uploaded audio and retains the origin
   const replay = await host.handleRequest(sample);
   assert.equal(replay.ok, false);
   if (!replay.ok) assert.equal(replay.error.code, 'invalid-request');
+});
+
+test('error ASR cancellation releases audio and aborts the executing sample without returning a stale result', async () => {
+  const started = Promise.withResolvers<AbortSignal>();
+  const drain = Promise.withResolvers<void>();
+  const host = createLocalModelHost(undefined, {
+    transcribeSample: async (_blob, options) => {
+      started.resolve(options!.signal!);
+      await drain.promise;
+      return result;
+    }
+  });
+  const client = createLocalModelClient(message => host.handleRequest(message));
+  const controller = new AbortController();
+  const pending = client.testLocalModelSample(new Blob(['speech']), { maxDurationSeconds: 10, signal: controller.signal });
+  const signal = await started.promise;
+  const rejected = assert.rejects(pending, /abort/i);
+  controller.abort();
+  assert.equal(signal.aborted, true);
+  drain.resolve();
+  await rejected;
+});
+
+test('cancelled error ASR starts no upload or queued inference', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  let calls = 0;
+  const client = createLocalModelClient(async () => { calls++; });
+  await assert.rejects(client.testLocalModelSample(new Blob(['speech']), { maxDurationSeconds: 10, signal: controller.signal }), /abort/i);
+  assert.equal(calls, 0);
 });
 
 test('sample requests and responses reject unbounded duration, extra audio ownership and malformed results', async () => {

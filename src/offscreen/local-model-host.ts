@@ -141,6 +141,7 @@ export function createLocalModelHost(
   const transfers = new Map<string, AudioTransfer>();
   const outputs = new Map<string, OutputAudioTransfer>();
   const timings = new Map<string, L0TimingResponse>();
+  const sampleControllers = new Map<string, AbortController>();
   let bufferedBytes = 0;
   let inferenceTail: Promise<void> = Promise.resolve();
 
@@ -168,6 +169,7 @@ export function createLocalModelHost(
   }
 
   function handleRelease(request: LocalModelReleaseRequest): LocalModelReleaseSuccessResponse {
+    for (const transferId of request.transferIds) sampleControllers.get(transferId)?.abort();
     consumeTransfers(request.transferIds);
     for (const transferId of request.transferIds) discardOutput(transferId);
     return { type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
@@ -357,13 +359,18 @@ export function createLocalModelHost(
       }
       if (request.operation === 'sampleTest') {
         const audio = resolveCapturedAudioTrack(request.audioTrack);
-        const result = await (options.transcribeSample ?? transcribeLocalAudio)(audio.blob, {
-          maxDurationSeconds: request.maxDurationSeconds
-        });
-        return {
-          type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
-          requestId: request.requestId, operation: 'sampleTest', ok: true, result
-        };
+        const controller = new AbortController();
+        sampleControllers.set(request.audioTrack.audioTransferId, controller);
+        try {
+          const result = await (options.transcribeSample ?? transcribeLocalAudio)(audio.blob, {
+            maxDurationSeconds: request.maxDurationSeconds, signal: controller.signal
+          });
+          controller.signal.throwIfAborted();
+          return {
+            type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
+            requestId: request.requestId, operation: 'sampleTest', ok: true, result
+          };
+        } finally { sampleControllers.delete(request.audioTrack.audioTransferId); }
       }
       if (request.operation === 'timing') {
         let result = timings.get(buildCanonicalTaskIdentity(request.job));

@@ -465,16 +465,20 @@ Helper's explicitly requested text redistribution and error-categorization actio
 
 ## Error-categorization clip alignment and choices
 
-With Babel Helper's native error-focus view, error-categorization tasks use a
-separate, explicitly cloud-based path regardless of the ordinary transcription execution location.
-The saved OpenRouter key remains in the background. Full-recording automatic L0
-timing is excluded for these tasks. When native audio is ready, MAI transcribes
-only a target-recording mono PCM16 crop, bounded to ten seconds. Proportional text
-position selects the first rough crop, never a final timestamp. If confirmed ASR
-words locate the diff outside that crop, alignment may continue through at most
-three bounded windows within the native segment. Only actual returned word
-intervals and unambiguous neighboring text establish the final diff/audio context;
-failure never substitutes estimated timing.
+Error-editor ASR follows **Run on: This PC / Remote GPU**. This PC runs the
+installed GigaAM model; Remote GPU sends the bounded target-speaker clip to the
+configured coordinator, using the existing public address when none is configured.
+Remote ASR needs neither installed local models nor an OpenRouter key. Neither
+path silently falls back to paid MAI transcription. The ASR provider choice and
+remote address are captured per operation; changing them cannot join an older
+operation on the other provider.
+
+Full-recording automatic L0 timing is excluded for these tasks. Alignment uses a
+mono PCM16 crop bounded to ten seconds. Proportional text position selects only
+the initial crop, never final timestamps. Confirmed ASR evidence can move the
+search through up to three windows. For a native segment of at most ten seconds,
+an unresolved diff can use the actual full-segment capture and ASR, explicitly
+labelled as whole-segment context rather than precise diff bounds.
 Alignment matching uses only letters/digits and attached combining marks.
 Punctuation and symbols, including hyphens, commas and underscores, are matching
 boundaries; nonspoken tags are excluded. Displayed text is not rewritten. Every
@@ -496,7 +500,9 @@ malformed output is reported, not replaced with a guessed answer. Notes and
 “Other issues” are never requested, sent, or filled.
 
 Each explicit **Initial fill** loads the current native project's complete style
-guide through Babel's own guide endpoint. Missing, invalid, unavailable or
+guide from the same document list and document-body APIs used by **Docs**.
+It selects the task-visible markdown style guide and uses its latest revision.
+Missing, invalid, unavailable or
 over-64,000-character guides block the paid decision request rather than silently
 using no guide or truncating it. Clef receives the guide and separate
 `before` / `highlighted` / `after` fragments for each transcript. The first choice
@@ -506,8 +512,8 @@ Clef also receives the aligned ASR excerpt and explicit unhighlighted word-edge
 fragments, so a changed ending just outside the selection remains available when
 judging whether the highlighted span captures the complete error.
 The guide's content/revision and prompt participate in the decision-schema cache
-identity: old unguided decisions are not reused. MAI alignment cache identity is
-unchanged, so adding the guide does not repeat successful transcription.
+identity: old unguided decisions are not reused. Clef classification remains
+independent of the selected ASR provider and uses the existing OpenRouter key.
 
 The MAIN bridge binds captures to the current review/diff/annotation/recording and
 decoded AudioBuffer identity. It applies through the verified native questionnaire

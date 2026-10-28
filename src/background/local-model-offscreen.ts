@@ -244,8 +244,13 @@ function getDefaultDependencies(): LocalModelOffscreenDependencies | null {
 }
 
 const defaultDependencies = getDefaultDependencies();
-if (defaultDependencies) {
-  const bridge = createLocalModelOffscreenBridge(defaultDependencies);
+const defaultBridge = defaultDependencies ? createLocalModelOffscreenBridge(defaultDependencies) : null;
+export function sendLocalModelFromBackground(message: LocalModelOffscreenRequest): Promise<LocalModelOffscreenResponse> {
+  if (!defaultBridge) return Promise.reject(new Error('Local model offscreen bridge is unavailable.'));
+  return defaultBridge.handleRequest(message);
+}
+if (defaultDependencies && defaultBridge) {
+  const bridge = defaultBridge;
   chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
     if (isLocalModelEnhancementProgress(message, 'background') || isLocalModelTimingProgress(message, 'background')) {
       void bridge.handleProgress(message, sender).then(sendResponse).catch((error: unknown) => {

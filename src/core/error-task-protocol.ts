@@ -17,7 +17,7 @@ export interface ErrorLabelDraft {
   capturesWholeError: boolean; meaningChanged: boolean; humanTranscriptWrong: boolean; categoryKeys: string[];
 }
 export interface ErrorTaskReceipt {
-  provider: 'openrouter'; model: string; id?: string;
+  provider: 'local' | 'remote' | 'openrouter'; model: string; id?: string;
   usage?: Record<string, number>; cost?: number;
 }
 export interface ErrorTaskWord { text: string; startSeconds: number; endSeconds: number }
@@ -30,9 +30,9 @@ export type ErrorTaskRequest = {
 export interface ErrorTaskRequestEnvelope { type: 'request'; version: 1; requestId: string; request: ErrorTaskRequest }
 export interface ErrorTaskCancelEnvelope { type: 'cancel'; version: 1; requestId: string }
 export interface ErrorTaskProgress {
-  phase: 'validating' | 'cache' | 'waiting-provider' | 'persisting' | 'adapting';
+  phase: 'validating' | 'cache' | 'waiting-local' | 'checking-remote' | 'waiting-remote' | 'waiting-provider' | 'persisting' | 'adapting';
   elapsedMs: number; completed: number; total: 1;
-  // Decisions and MAI use complete responses. Generated-token progress is unavailable.
+  // ASR and decisions return complete responses, not generated-token streams.
   providerStreaming: false;
 }
 export type ErrorTaskResponseEnvelope =
