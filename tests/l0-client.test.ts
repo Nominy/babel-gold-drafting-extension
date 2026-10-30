@@ -24,8 +24,7 @@ const canonicalResponse = { rows: [
   { id: 'row-2', lane: 'speaker-2', startSeconds: 1, endSeconds: 2, text: 'two' }
 ], summary: { rowCount: 2 }, models: remoteModels };
 
-test('remote drafting requires an explicit secure base and never defaults to the legacy ensemble', () => {
-  assert.throws(() => getL0DraftEndpoint(DEFAULT_SETTINGS), /explicitly configured/);
+test('remote drafting preserves custom bases and rejects insecure or malformed servers', () => {
   assert.equal(getL0DraftEndpoint({ ...remoteSettings, l0CustomBaseUrl: 'https://engine.test/root///' }), 'https://engine.test/root/v1/e2e/draft');
   assert.throws(() => getL0DraftEndpoint({ ...remoteSettings, l0CustomBaseUrl: 'not a URL' }));
   assert.throws(() => getL0DraftEndpoint({ ...remoteSettings, l0CustomBaseUrl: 'http://remote.test' }), /HTTPS/);

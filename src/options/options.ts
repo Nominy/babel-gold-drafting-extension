@@ -122,8 +122,8 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
   const volunteerInferenceEnabledInput = requireElement<HTMLInputElement>('#volunteerInferenceEnabled');
   const volunteerLabel = document.querySelector<HTMLElement>('[data-role="volunteer-label"]');
   const volunteerDescription = document.querySelector<HTMLElement>('[data-role="volunteer-description"]');
-  if (volunteerLabel) volunteerLabel.textContent = "Volunteer GPU for other users' ZipEnhancer / L0 audio";
-  if (volunteerDescription) volunteerDescription.textContent = 'Off for new installs. This permits downloading other users’ audio and using your GPU/network. ZipEnhancer needs a supported GPU; L0 also needs its verified downloaded bundle. Save Settings to apply.';
+  if (volunteerLabel) volunteerLabel.textContent = "Volunteer GPU for other users' enhancement and L0 replacement";
+  if (volunteerDescription) volunteerDescription.textContent = 'Off for new installs. This permits downloading other users’ Original audio and using your GPU/network. L0 replacement requires the current installed bundle and a passed WebGPU test; enhancement is admitted independently. It does not upload your own tasks. Save Settings to apply.';
   const localModelDownloadButton = requireElement<HTMLButtonElement>('[data-role="local-model-download"]');
   const localModelStopButton = requireElement<HTMLButtonElement>('[data-role="local-model-stop"]');
   const localModelRemoveButton = requireElement<HTMLButtonElement>('[data-role="local-model-remove"]');
@@ -497,7 +497,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
       serviceTier: serviceTierSelect.value,
       reasoningEffort: reasoningEffortSelect.value,
       aiBrokerProvider: aiBrokerProviderSelect.value,
-      l0CustomBaseUrl: normalizeL0CustomBaseUrl(l0CustomBaseUrlInput.value),
+      l0CustomBaseUrl: l0CustomBaseUrlInput.value.trim() ? normalizeL0CustomBaseUrl(l0CustomBaseUrlInput.value) : PUBLIC_L0_BASE_URL,
       remoteInferenceApiKey: remoteInferenceApiKeyInput.value,
       audioInputEnabled: audioInputEnabledInput.checked,
       audioEnhancementBackend: audioEnhancementBackendSelect.value,

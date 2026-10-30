@@ -54,12 +54,28 @@ test('migration retains secrets and preferences but drops legacy controls and mo
   });
 });
 
-test('remote address is never defaulted to the old ensemble and URL secrets are stripped', () => {
-  assert.equal(DEFAULT_SETTINGS.l0CustomBaseUrl, '');
+test('remote URL normalization strips secrets and preserves loopback HTTP', () => {
   for (const value of [undefined, null, '', 'not a URL', 'file:///tmp/engine']) assert.equal(normalizeL0CustomBaseUrl(value), '');
   assert.equal(normalizeL0CustomBaseUrl('http://localhost:9000///'), 'http://localhost:9000');
   assert.equal(normalizeL0CustomBaseUrl('https://user:secret@remote.example/base/?token=secret#secret'), 'https://remote.example/base');
   assert.equal(normalizeSettings({ remoteInferenceApiKey: true }).remoteInferenceApiKey, '');
+});
+
+test('public Remote GPU address is included without changing local execution or private endpoints', () => {
+  const publicHttp = 'http://reviewgen.ovh/a3f73d6cf25fa138be653daaf2d7cd0702c0b2d69c40fb9eaee4e07d4b067dd5';
+  const publicHttps = publicHttp.replace('http:', 'https:');
+  for (const l0CustomBaseUrl of [undefined, null, '', publicHttp, `${publicHttp}/`]) {
+    const local = normalizeSettings({ l0CustomBaseUrl });
+    assert.equal(local.l0CustomBaseUrl, publicHttps);
+    assert.equal(local.executionLocation, 'local');
+    const remote = normalizeSettings({ executionLocation: 'remote', l0CustomBaseUrl });
+    assert.equal(remote.l0CustomBaseUrl, publicHttps);
+    assert.equal(remote.executionLocation, 'remote');
+  }
+  assert.equal(normalizeSettings({ l0CustomBaseUrl: 'https://private.example/api' }).l0CustomBaseUrl, 'https://private.example/api');
+  assert.equal(normalizeSettings({ l0CustomBaseUrl: 'invalid-private-address' }).l0CustomBaseUrl, '');
+  assert.equal(normalizeL0CustomBaseUrl(publicHttp.replace('reviewgen.ovh', 'reviewgen.ovh.evil.example')),
+    publicHttp.replace('reviewgen.ovh', 'reviewgen.ovh.evil.example'));
 });
 
 test('enhancement coordinator migrates legacy URLs but never follows a new ASR endpoint', () => {

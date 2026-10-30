@@ -137,7 +137,7 @@ function defaultSettings(): Record<string, unknown> {
     serviceTier: 'flex',
     reasoningEffort: 'low',
     aiBrokerProvider: 'auto',
-    l0CustomBaseUrl: '',
+    l0CustomBaseUrl: PUBLIC_L0_BASE_URL,
     remoteInferenceApiKey: '',
     llmRefinementEnabled: false,
     audioInputEnabled: true,
@@ -505,7 +505,7 @@ test('settings controls use canonical enum normalization and retain unsaved edit
   assert.equal(storage.getStoredSettings()?.serviceTier, 'default');
 });
 
-test('remote execution avoids local setup and requires an explicit compatible endpoint', async (t) => {
+test('remote execution uses the included endpoint without local setup and permits a private override', async (t) => {
   const dom = createDom();
   t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); });
   const previousFetch = globalThis.fetch, previousCaches = globalThis.caches;
@@ -524,10 +524,10 @@ test('remote execution avoids local setup and requires an explicit compatible en
   document.querySelector<HTMLButtonElement>('[data-role="local-model-supplied-test"]')!.click();
   document.querySelector<HTMLButtonElement>('[data-role="save"]')!.click();
   await waitForImmediate();
-  assert.match(document.querySelector('[data-role="status"]')!.textContent ?? '', /Enter a compatible Remote GPU/);
-  assert.equal(storage.getStoredSettings(), undefined);
+  assert.equal(storage.getStoredSettings()?.l0CustomBaseUrl, PUBLIC_L0_BASE_URL);
+  assert.equal(storage.getStoredSettings()?.executionLocation, 'remote');
   assert.equal(localSideEffects, 0);
-  assert.deepEqual(storage.getPermissionRequests(), []);
+  assert.deepEqual(storage.getPermissionRequests(), [['https://reviewgen.ovh/*']]);
   document.querySelector<HTMLInputElement>('#l0CustomBaseUrl')!.value = 'https://gpu.example/base';
   document.querySelector<HTMLInputElement>('#remoteInferenceApiKey')!.value = ' remote-secret ';
   document.querySelector<HTMLButtonElement>('[data-role="save"]')!.click();
@@ -535,7 +535,7 @@ test('remote execution avoids local setup and requires an explicit compatible en
   assert.equal(storage.getStoredSettings()?.executionLocation, 'remote');
   assert.equal(storage.getStoredSettings()?.remoteInferenceApiKey, 'remote-secret');
   assert.equal(storage.getStoredSettings()?.llmRefinementEnabled, false);
-  assert.deepEqual(storage.getPermissionRequests(), [['https://gpu.example/*']]);
+  assert.deepEqual(storage.getPermissionRequests(), [['https://reviewgen.ovh/*'], ['https://gpu.example/*']]);
 });
 
 test('stored keys never enable refinement and independent opt-in preserves preferences across locations', async (t) => {

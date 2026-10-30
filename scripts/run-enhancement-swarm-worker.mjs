@@ -100,7 +100,7 @@ try {
   event('ownership', { runDir, status: files['status.json'], events: files['events.jsonl'], log: files['worker.log'],
     stop: `Create ${files.STOP} or send SIGINT/SIGTERM`,
     resume: 'Remove STOP and rerun the identical command with the same profile, run directory, extension, and coordinator.',
-    restartBoundary: 'Completed coordinator acknowledgements are retained. Cancellation aborts the current lease; only an unacknowledged unit may run again after coordinator reconciliation/expiry. No local ASR is advertised.' });
+    restartBoundary: 'Completed coordinator acknowledgements are retained. Cancellation aborts the current lease; only an unacknowledged unit may run again after coordinator reconciliation/expiry. Replacement is advertised only after installed-model WebGPU readiness succeeds.' });
   status();
   if (existsSync(files.STOP)) stop('STOP file exists at startup');
   if (stopReason) throw new Error('Worker stopping');
@@ -183,7 +183,7 @@ try {
     phase = latest.state === 'busy' ? (latest.progress?.phase ?? 'downloading-originals') : latest.state;
     state = latest.state === 'error' ? 'waiting-on-coordinator' : 'running';
     status({ lastReceiptAt });
-    if (!ready && ['connected', 'busy'].includes(latest.state)) { ready = true; event('ready'); console.log('ZipEnhancer swarm GPU worker connected'); }
+    if (!ready && ['connected', 'busy'].includes(latest.state)) { ready = true; event('ready'); console.log('Gold swarm GPU worker connected'); }
     if (!ready && Date.now() > startupDeadline) throw new Error(`GPU worker admission failed: ${latest.detail || latest.state}`);
     await guard(delay(250));
   }

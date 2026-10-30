@@ -27,7 +27,15 @@ const canonical = value => JSON.stringify(value, (_key, item) => item && typeof 
 async function atomic(file, value) {
   const temporary = `${file}.${randomBytes(6).toString('hex')}.tmp`;
   await writeFile(temporary, JSON.stringify(value), { mode: 0o600 });
-  await rename(temporary, file);
+  // Windows readers/antivirus may briefly hold the destination without delete sharing.
+  // Keep the prior checkpoint intact; retry only the atomic replacement, not inference.
+  for (let attempt = 0; ; attempt++) {
+    try { await rename(temporary, file); return; }
+    catch (error) {
+      if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt === 10) throw error;
+      await new Promise(resolve => setTimeout(resolve, 50 * (attempt + 1)));
+    }
+  }
 }
 function event(type, values = {}) {
   const item = { time: new Date().toISOString(), type, ...values };

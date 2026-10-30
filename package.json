@@ -1,6 +1,6 @@
 {
   "name": "babel-gold-drafting-extension",
-  "version": "0.3.8",
+  "version": "0.3.9",
   "private": true,
   "license": "Apache-2.0 AND LGPL-2.1-or-later",
   "type": "module",
@@ -15,6 +15,7 @@
     "setup:github-secrets": "node scripts/setup-github-secrets.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test --test-concurrency=2 tests/*.test.ts",
+    "test:webgpu-normalization": "node scripts/test-webgpu-normalization.mjs",
     "models:serve-dev": "node scripts/serve-dev-local-model.mjs",
     "announcement:schedule": "node --import tsx scripts/schedule-update-announcement.mjs",
     "build:backend": "node scripts/build-inference-backend.mjs",

@@ -63,12 +63,16 @@ Quantitative model comparisons remain historical; the owner approved this releas
 
 ## Shared remote inference
 
-Remote drafting does not use the legacy public ensemble or the public volunteer
-registry. A separately hosted, trusted GPU machine owns its deployed shared E2E
-bundle and browser runtime. Remote clients need no installed model, model cache,
-download, or matching local model/application/runtime release. No hosted service
-is implied by selecting **Remote GPU**. Configure its explicit HTTPS base URL
-and optional remote API key in Gold Options. HTTP is accepted only on loopback.
+Remote drafting uses the shared E2E protocol, not the legacy ensemble's job format.
+The updated coordinator tries compatible official GPU services first, then matching
+volunteer L0 replacement workers. A direct private GPU host can still serve this
+protocol, but bypassing the coordinator also bypasses swarm fallback. Remote clients
+need no local model installation. Gold includes the public coordinator address
+below for new or blank configurations, while retaining explicit private endpoints.
+Its HTTP spelling is upgraded to HTTPS before use; other remote HTTP servers
+remain disallowed outside loopback. This PC stays the default execution location.
+Selecting Remote GPU is still an explicit choice; the public service needs no
+user API key. Private hosts can use the optional key field.
 The API key uses `X-Babel-Remote-Key`; a separate per-task bearer capability
 protects timing and draft ownership. Never put either credential in the URL.
 
@@ -81,11 +85,39 @@ does not introduce a client credential or a separate user-facing endpoint.
 
 `GET /v1/e2e/capabilities` must succeed before any recording upload. Discovery
 sends no client-local release pin; admission validates protocol and readiness.
-The server owns its model and runtime. Each operation retains the advertised
-release for upload, lookup, draft, segment and queue requests. Model and build
-checksums are not execution gates. Task ownership, audio identity, result shapes
-and request cancellation still apply. No automatic paid retry or model download
+Each operation retains the advertised release for upload, lookup, draft, segment
+and queue requests. The coordinator matches the donor's model/resource digests;
+the requester needs no matching local application build. Task ownership, Original
+audio identity, result shapes and request cancellation still apply. No paid retry
 is introduced by Remote mode.
+
+Opted-in donors advertise `e2e-transcribe` and `e2e-draft` together with an
+`e2eModel` descriptor only after the current local bundle has passed its WebGPU
+test and compatible hardware is available. Its installed manifest release and
+graph/resource digests must match the advertised model; missing or unpinned files
+are not advertised. Enhancement remains independently admitted. Legacy
+`transcribe`/`draft` leases are never treated as shared
+E2E jobs. Draft leases carry completed decode records, not Original audio or the
+requester's bearer token. Disabling volunteering cancels queued donor execution.
+Deploy the matching coordinator/configuration first, route `/v1/e2e/*` through it,
+then distribute the updated donor build. Older installed extensions do not gain
+replacement advertising from a coordinator restart alone.
+
+Windows service checkpoints retain atomic replacement while retrying transient
+`EPERM`, `EACCES`, or `EBUSY` rename failures for at most 2.75 seconds of backoff.
+The previous checkpoint remains intact until replacement succeeds. Other errors
+and exhausted retries still fail; this does not replay inference. After a service
+exit, reconcile persisted queued/in-flight work before explicitly resuming.
+An SSH tunnel remaining connected does not prove its GPU service is alive.
+
+Readiness and matching model hashes do not establish recognition quality. Verify
+actual words on the same Original audio through the public transcription route
+after recovery, not merely a nonempty response. If an existing browser profile
+produces different words from the same frozen runtime in a clean profile, retain
+the old profile for diagnosis and validate the replacement with the deployed
+browser/channel. Quarantine prior result-cache files rather than serving their
+transcripts after recovery; keep the archive for inspection instead of deleting
+it. A clean-profile recovery alone does not identify the faulty cached component.
 
 ### Host prerequisites and launch
 
@@ -428,6 +460,20 @@ so approval-only metadata changes do not create a circular digest. These identit
 software; they are not model-quality approval gates.
 
 The backend also submits queued commands before uploading a new dynamic feed, so a recycled GPU buffer cannot overwrite selectors still referenced by an unsubmitted Gather. This is a queue-ordering correction, not a GPU-completion wait or numerical-precision change. It can correct previously wrong numeral outputs; earlier backend proofs remain historical evidence.
+
+The pinned WebGPU LayerNormalization kernel uses two-pass, anchor-centered FP32 statistics.
+The former `E[x²] − E[x]²` formula could produce negative variance from finite constant
+inputs; widening accumulators alone did not prevent that cancellation. The replacement
+preserves model weights, storage types, epsilon, scale and bias, without variance clamps,
+NaN substitution or CPU fallback. RMS normalization keeps its original arithmetic.
+
+Run `npm run test:webgpu-normalization -- --out <durable-run-directory>` inside a detached
+psmux session after `npm run build:backend`; add `--legacy-half-array` to exercise
+the Uint16 half-float representation used when the browser lacks native Float16Array.
+The fixture suite checks actual GPU dispatch and centered Float64 references for scalar,
+unpacked and packed widths, constant, low-variance and ordinary inputs in FP16 and FP32.
+Per-case results, source-bound checkpoints and STOP/resume controls remain in that directory.
+Passing this suite covers the reproduced cancellation defect, not every driver or device fault.
 
 Whole-bundle manifest/completeness validation is shared once per immutable cache generation, including concurrent graph reads. Installing, activating or removing a bundle invalidates that generation; each actual file read still checks for missing or truncated chunks.
 

@@ -5,6 +5,7 @@ import type { ExtensionSettings } from './types';
 export const SETTINGS_STORAGE_KEY = 'babel_gold_drafting_settings';
 export const PUBLIC_L0_BASE_URL =
   'https://reviewgen.ovh/a3f73d6cf25fa138be653daaf2d7cd0702c0b2d69c40fb9eaee4e07d4b067dd5';
+const PUBLIC_L0_URL = new URL(PUBLIC_L0_BASE_URL);
 declare const __BABEL_DEV_LOCAL_MODEL_URL__: string | undefined;
 declare const __BABEL_PRIVATE_VALIDATION_BUILD__: boolean | undefined;
 export const IS_PRIVATE_VALIDATION_BUILD = typeof __BABEL_PRIVATE_VALIDATION_BUILD__ === 'boolean' && __BABEL_PRIVATE_VALIDATION_BUILD__;
@@ -38,7 +39,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   serviceTier: 'flex',
   reasoningEffort: 'low',
   aiBrokerProvider: 'auto',
-  l0CustomBaseUrl: '',
+  l0CustomBaseUrl: PUBLIC_L0_BASE_URL,
   remoteInferenceApiKey: '',
   llmRefinementEnabled: false,
   audioInputEnabled: true,
@@ -67,6 +68,8 @@ export function normalizeL0CustomBaseUrl(input: unknown): string {
     url.search = '';
     url.hash = '';
     url.pathname = url.pathname.replace(/\/+$/, '') || '/';
+    if (url.protocol === 'http:' && url.hostname === PUBLIC_L0_URL.hostname && !url.port &&
+        url.pathname === PUBLIC_L0_URL.pathname) url.protocol = 'https:';
     return url.toString().replace(/\/+$/, '');
   } catch {
     return '';
@@ -107,7 +110,9 @@ export function normalizeSettings(input: unknown): ExtensionSettings {
     raw.aiBrokerProvider === 'local-gemini-nano'
       ? raw.aiBrokerProvider
       : DEFAULT_SETTINGS.aiBrokerProvider;
-  const l0CustomBaseUrl = normalizeL0CustomBaseUrl(raw.l0CustomBaseUrl);
+  const remoteAddress = raw.l0CustomBaseUrl;
+  const l0CustomBaseUrl = remoteAddress == null || (typeof remoteAddress === 'string' && !remoteAddress.trim())
+    ? PUBLIC_L0_BASE_URL : normalizeL0CustomBaseUrl(remoteAddress);
   const remoteInferenceApiKey = typeof raw.remoteInferenceApiKey === 'string' ? raw.remoteInferenceApiKey.trim() : '';
   const audioInputEnabled =
     typeof raw.audioInputEnabled === 'boolean'

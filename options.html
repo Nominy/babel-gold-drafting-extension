@@ -33,9 +33,9 @@
 <p id="audio-enhancement-description" class="bui-hint">This PC uses your local GPU and fails visibly if unsupported; it never switches to remote processing automatically. Remote GPU explicitly uploads both Original tracks to the configured trusted coordinator on a cache miss. Cached enhancement is reused without uploading again.</p>
 <p class="bui-hint">Independent of transcription location and LLM refinement. Playback can mix Original and Enhanced, but transcription always consumes Original. Volunteering is a separate opt-in. Save Settings to apply the next enhancement.</p>
 <div data-role="enhancement-remote-settings" hidden>
-<label for="audioEnhancementBaseUrl" class="bui-label">ZipEnhancer coordinator base URL</label>
+<label for="audioEnhancementBaseUrl" class="bui-label">Enhancement and volunteer swarm coordinator</label>
 <input id="audioEnhancementBaseUrl" name="audioEnhancementBaseUrl" inputmode="url" class="bui-input">
-<p class="bui-hint">Separate from the GigaAM E2E Remote GPU address. Remote enhancement sends Original audio to this trusted coordinator. The ASR access key is never sent here.</p>
+<p class="bui-hint">Separate from your Remote GPU transcription address. Remote enhancement uploads Original audio here; opted-in donors also register their ready enhancement and L0 replacement capabilities here. The ASR access key is never sent with donor requests.</p>
 </div>
 </div>
 <section data-role="local-settings" class="bui-card" aria-labelledby="local-heading">
@@ -46,7 +46,8 @@
 <section data-role="remote-settings" class="bui-card" hidden>
 <h2 class="bui-title">Same GigaAM E2E pipeline on a remote GPU</h2>
 <label for="l0CustomBaseUrl" class="bui-label">Remote GPU base URL</label>
-<input id="l0CustomBaseUrl" name="l0CustomBaseUrl" inputmode="url" placeholder="https://your-gpu.example" class="bui-input">
+<input id="l0CustomBaseUrl" name="l0CustomBaseUrl" inputmode="url" placeholder="https://reviewgen.ovh/a3f73d6cf25fa138be653daaf2d7cd0702c0b2d69c40fb9eaee4e07d4b067dd5" class="bui-input">
+<p class="bui-hint">The public reviewgen.ovh L0 replacement endpoint is included by default and needs no user access key. Its HTTP address is upgraded to HTTPS before use. Choosing This PC still keeps your transcription local.</p>
 <label for="remoteInferenceApiKey" class="bui-label">Remote GPU access key (optional)</label>
 <input id="remoteInferenceApiKey" name="remoteInferenceApiKey" type="password" autocomplete="off" class="bui-input">
 <p class="bui-hint">Sent only to this remote endpoint in the X-Babel-Remote-Key header, never in its URL. Leave empty if the server does not require a key.</p>
@@ -138,8 +139,8 @@
           <label class="checkbox-row bui-label bui-card bui-setting-toggle" for="volunteerInferenceEnabled">
             <input id="volunteerInferenceEnabled" name="volunteerInferenceEnabled" type="checkbox" class="bui-checkbox">
             <span>
-              <span data-role="volunteer-label">Volunteer to process other users' L0 audio</span>
-              <span class="field-help bui-hint" data-role="volunteer-description">Off for new installs. This permits downloading other users' audio and using your compute/network. L0 volunteering requires its verified downloaded bundle. Save Settings to apply.</span>
+              <span data-role="volunteer-label">Volunteer GPU for other users' enhancement and L0 replacement</span>
+              <span class="field-help bui-hint" data-role="volunteer-description">Off for new installs. This permits downloading other users' Original audio and using your GPU/network. L0 replacement requires the current installed bundle and a passed WebGPU test; enhancement is admitted independently. It does not upload your own tasks. Save Settings to apply.</span>
             </span>
           </label>
           <button type="button" data-role="local-model-remove" disabled="" class="bui-button">Remove installed models</button>

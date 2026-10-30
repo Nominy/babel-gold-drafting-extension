@@ -9,6 +9,8 @@ import { enhancementSha256 } from '../src/core/audio-enhancement-cache';
 import { ENHANCEMENT_MAX_TRACK_BYTES, ENHANCEMENT_MODEL_ID, ENHANCEMENT_SOURCE_GRAPH_SHA256, getEnhancementClientId } from '../src/core/audio-enhancement-swarm-protocol';
 import type { EnhancedAudioBatch } from '../src/core/audio-enhancement-runtime';
 import { INFERENCE_RELEASE } from '../src/core/inference-release';
+import { E2E_SWARM_MODEL, isE2ESwarmBundleReady } from '../src/core/e2e-swarm-protocol';
+import { generateLocalL0Timing } from '../src/core/local-model-runtime';
 
 const enhancementModel = { id: ENHANCEMENT_MODEL_ID, sha256: 'e'.repeat(64), sourceGraphSha256: ENHANCEMENT_SOURCE_GRAPH_SHA256 };
 
@@ -31,6 +33,8 @@ function fixture(jobs: unknown[], ready = true) {
     ready: async () => ready ? { enhancementModel } : {},
     runExclusive: async (action) => { calls.push('exclusive'); return action(); },
     enhance: async () => { assert.fail('The control-only fixture must not start GPU inference.'); },
+    transcribe: async () => { assert.fail('This fixture must not start transcription.'); },
+    draft: async () => { assert.fail('This fixture must not start drafting.'); },
     wait: async (_ms, signal) => {
       idle.resolve();
       if (signal.aborted) return;
@@ -61,7 +65,7 @@ function fixture(jobs: unknown[], ready = true) {
 
 
 
-test('no ready ZipEnhancer means no registration even when ASR is available elsewhere', async () => {
+test('no verified local operation prevents registration', async () => {
   const harness = fixture([], false);
   const worker = createVolunteer(harness.dependencies);
   worker.start();
@@ -371,7 +375,6 @@ test('volunteer admits GPU-only enhancement without an external provider or ASR 
   assert.equal((await defaultVolunteerDependencies.ready()).enhancementModel, undefined);
   available = true;
   const admission = await defaultVolunteerDependencies.ready();
-  assert.deepEqual(Object.keys(admission), ['enhancementModel']);
   assert.ok(admission.enhancementModel);
   assert.equal(requested, 2);
 });
@@ -392,3 +395,54 @@ test('worker independently refuses corrupt or remote runtime results before mult
   }
 });
 
+test('replacement leases reject other models and owner bearer disclosure before execution', () => {
+  const base = { jobId: 'job-1', leaseToken: 'lease-secret', operation: 'e2e-draft', audio: [],
+    payload: { taskId: 'task', e2eModel: E2E_SWARM_MODEL,
+      tracks: [{ lane: 'one', fieldName: 'audio:1', sourceSha256: 'a'.repeat(64), bytes: 100 }],
+      timing: { taskId: 'task', accessToken: 'owner-secret' } } };
+  assert.throws(() => parseLease(base), /draft lease/);
+  assert.throws(() => parseLease({ ...base, payload: { ...base.payload,
+    timing: { taskId: 'task' }, e2eModel: { ...E2E_SWARM_MODEL, graphSha256: '0'.repeat(64) } } }), /incompatible/);
+});
+
+test('replacement refuses changed Original bytes before invoking the acoustic model', async () => {
+  const audio = encodeEnhancementWav(new Float32Array(1600), 16000, 1600);
+  const lease = { jobId: 'job-1', leaseToken: 'lease-secret', operation: 'e2e-transcribe',
+    payload: { taskId: 'task', e2eModel: E2E_SWARM_MODEL,
+      tracks: [{ lane: 'one', fieldName: 'audio:1', sourceSha256: '0'.repeat(64), bytes: audio.byteLength }] },
+    audio: [{ fieldName: 'audio:1', url: '/v1/jobs/job-1/audio/audio%3A1' }] };
+  const harness = fixture([lease]);
+  harness.dependencies.ready = async () => ({ e2eModel: { ...E2E_SWARM_MODEL } });
+  const original = harness.dependencies.fetch;
+  harness.dependencies.fetch = async (url, init) => url.includes('/audio/')
+    ? new Response(audio) : original(url, init);
+  const worker = createVolunteer(harness.dependencies);
+  worker.start();
+  await harness.idle;
+  assert.match(String(harness.completed[0].error), /Original audio identity mismatch/);
+  assert.equal(worker.getStatus().failedJobs, 1);
+  assert.deepEqual(harness.calls, []);
+  worker.stop();
+});
+
+test('cancelled replacement work cannot enter model preparation', async () => {
+  const controller = new AbortController();
+  controller.abort(new Error('lease withdrawn'));
+  await assert.rejects(generateLocalL0Timing(DEFAULT_SETTINGS, { jobId: 'cancelled', rows: [] }, [],
+    undefined, 'cancelled', controller.signal), /lease withdrawn/);
+});
+
+
+test('replacement advertisement requires tested installed files matching the advertised model', () => {
+  const files = Object.entries({ ...INFERENCE_RELEASE.graphs, ...INFERENCE_RELEASE.resources })
+    .map(([path, sha256]) => ({ path, sha256, bytes: 1 }));
+  const bundle = { releaseId: INFERENCE_RELEASE.id, files, totalBytes: files.length,
+    source: { e2e: {} }, identity: 'verified-generation', baseUrl: 'https://models.example', tested: true, verification: null };
+  assert.equal(isE2ESwarmBundleReady(bundle), true);
+  assert.equal(isE2ESwarmBundleReady(null), false);
+  assert.equal(isE2ESwarmBundleReady({ ...bundle, tested: false }), false);
+  assert.equal(isE2ESwarmBundleReady({ ...bundle, releaseId: 'other-model' }), false);
+  assert.equal(isE2ESwarmBundleReady({ ...bundle, files: files.slice(1) }), false);
+  assert.equal(isE2ESwarmBundleReady({ ...bundle, files: files.map((file, index) =>
+    index === 0 ? { ...file, sha256: '0'.repeat(64) } : file) }), false);
+});

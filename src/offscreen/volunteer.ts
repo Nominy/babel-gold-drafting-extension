@@ -1,6 +1,6 @@
 import { INFERENCE_RELEASE, INFERENCE_HEADERS } from '../core/inference-release';
-import { IS_DEV_LOCAL_MODEL, PUBLIC_L0_BASE_URL, normalizeL0CustomBaseUrl, normalizeSettings } from '../core/settings';
-import type { CapturedAudioTrack, ExtensionSettings } from '../core/types';
+import { IS_DEV_LOCAL_MODEL, LOCAL_MODEL_BASE_URL, PUBLIC_L0_BASE_URL, normalizeL0CustomBaseUrl, normalizeSettings } from '../core/settings';
+import type { CapturedAudioTrack, ExtensionSettings, L0TimingResponse, L0DraftResponse, LocalInferenceProgress } from '../core/types';
 import type { VolunteerStatus } from '../core/volunteer-protocol';
 import { selectZipEnhancementBackend } from '../core/audio-enhancement-backend';
 import { enhanceAudioTracks, getAudioEnhancementModel, type EnhancedAudioBatch } from '../core/audio-enhancement-runtime';
@@ -9,14 +9,19 @@ import {
   parseEnhancementWorkerProgress, readBoundedSwarmBlob, readBoundedSwarmJson, sameEnhancementModel, verifyEnhancementWav,
   type EnhancementModelDescriptor, type EnhancementSwarmPayload, type EnhancementWorkerProgress
 } from '../core/audio-enhancement-swarm-protocol';
+import { E2E_LEASE_BYTES, E2E_SWARM_MODEL, isE2ESwarmBundleReady, sameE2ESwarmModel, parseE2ESwarmLease, type E2ESwarmModel, type E2ESwarmLease } from '../core/e2e-swarm-protocol';
+import { getCachedBundleDescriptor } from '../core/local-model-bundle';
+import { generateLocalL0Timing, generateLocalL0DraftFromTiming } from '../core/local-model-runtime';
+import { parseL0TimingResponse } from '../core/l0-timing-client';
+import { enhancementSha256 } from '../core/audio-enhancement-cache';
 
-// ZipEnhancer sharing has its own deployed coordinator contract; shared E2E ASR
-// is served separately and must never be advertised to this coordinator.
+// The transport retains the coordinator protocol; shared E2E has distinct operations
+// and an explicit model descriptor, never the legacy ensemble's transcribe/draft lease.
 const COORDINATOR_SCHEMA = 'babel-browser-model-bundle-v3';
 const COORDINATOR_PROTOCOL_VERSION = 3;
 const CONTROL_REQUEST_TIMEOUT_MS = 45_000;
 const AUDIO_REQUEST_TIMEOUT_MS = 5 * 60_000;
-const LEASE_RESPONSE_BYTES = 64 * 1024;
+const LEASE_RESPONSE_BYTES = E2E_LEASE_BYTES;
 const IDLE_POLL_MS = 3_000;
 const MAX_BACKOFF_MS = 30_000;
 
@@ -27,10 +32,11 @@ type EnhanceLease = LeaseBase & {
   payload: EnhancementSwarmPayload;
   audio: Array<{ fieldName: string; url: string }>;
 };
-type Lease = EnhanceLease;
+type Lease = EnhanceLease | E2ESwarmLease;
 
 export interface VolunteerReadiness {
   enhancementModel?: EnhancementModelDescriptor;
+  e2eModel?: E2ESwarmModel;
 }
 
 export interface VolunteerDependencies {
@@ -39,7 +45,15 @@ export interface VolunteerDependencies {
   ready: () => Promise<VolunteerReadiness>;
   runExclusive: <T>(action: () => Promise<T>) => Promise<T>;
   enhance: typeof enhanceAudioTracks;
+  transcribe: typeof generateLocalL0Timing;
+  draft: typeof generateLocalL0DraftFromTiming;
   wait: (ms: number, signal: AbortSignal) => Promise<void>;
+}
+
+export interface Volunteer {
+  start(): VolunteerStatus;
+  stop(): VolunteerStatus;
+  getStatus(): VolunteerStatus;
 }
 
 export async function loadVolunteerSettings(): Promise<ExtensionSettings> {
@@ -61,10 +75,22 @@ export const defaultVolunteerDependencies: VolunteerDependencies = {
     try {
       if ((await selectZipEnhancementBackend()).backend === 'webgpu') enhancementModel = getAudioEnhancementModel();
     } catch { /* Enhancement admission is independent of the verified e2e-tag bundle. */ }
-    return enhancementModel ? { enhancementModel } : {};
+    let e2eModel: E2ESwarmModel | undefined;
+    try {
+      const bundle = await getCachedBundleDescriptor(LOCAL_MODEL_BASE_URL);
+      if (isE2ESwarmBundleReady(bundle)) {
+        const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance', forceFallbackAdapter: false });
+        if (adapter?.info.isFallbackAdapter === false && adapter.features.has('shader-f16') && adapter.features.has('timestamp-query')) {
+          e2eModel = { ...E2E_SWARM_MODEL };
+        }
+      }
+    } catch { /* Uninstalled or untested ASR does not disable enhancement sharing. */ }
+    return { enhancementModel, e2eModel };
   },
   runExclusive: (action) => action(),
   enhance: enhanceAudioTracks,
+  transcribe: generateLocalL0Timing,
+  draft: generateLocalL0DraftFromTiming,
   wait: (ms, signal) => new Promise<void>((resolve) => {
     if (signal.aborted) { resolve(); return; }
     const finish = () => {
@@ -88,6 +114,7 @@ function parseCredentials(value: unknown): Credentials {
 }
 
 export function parseLease(value: unknown): Lease {
+  if (record(value) && (value.operation === 'e2e-transcribe' || value.operation === 'e2e-draft')) return parseE2ESwarmLease(value);
   if (!record(value) || typeof value.jobId !== 'string' || !value.jobId ||
       typeof value.leaseToken !== 'string' || !value.leaseToken ||
       value.operation !== 'enhance' ||
@@ -113,7 +140,7 @@ async function request(dependencies: VolunteerDependencies, baseUrl: string, pat
   });
 }
 
-async function executeLease(lease: Lease, readiness: VolunteerReadiness, credentials: Credentials,
+async function executeLease(lease: EnhanceLease, readiness: VolunteerReadiness, credentials: Credentials,
   dependencies: VolunteerDependencies, baseUrl: string, signal: AbortSignal,
   updateStatus: (status: VolunteerStatus) => void): Promise<EnhancedAudioBatch> {
   signal.throwIfAborted();
@@ -156,7 +183,75 @@ async function executeLease(lease: Lease, readiness: VolunteerReadiness, credent
   });
 }
 
-export function createVolunteer(dependencies: VolunteerDependencies = defaultVolunteerDependencies) {
+async function executeE2ELease(lease: E2ESwarmLease, readiness: VolunteerReadiness, credentials: Credentials,
+  dependencies: VolunteerDependencies, settings: ExtensionSettings, baseUrl: string, ownerSignal: AbortSignal,
+  updateStatus: (status: VolunteerStatus) => void): Promise<L0TimingResponse | L0DraftResponse> {
+  if (!readiness.e2eModel || !sameE2ESwarmModel(lease.payload.e2eModel)) throw new Error('L0 replacement capability is unavailable.');
+  const failedProgress = new AbortController();
+  const signal = AbortSignal.any([ownerSignal, failedProgress.signal]);
+  let progressTail = Promise.resolve(), lastProgressAt = -Infinity, lastPhase = '';
+  const publish = (progress: LocalInferenceProgress) => {
+    if (signal.aborted) return;
+    const now = performance.now();
+    if (progress.phase === lastPhase && progress.completed !== progress.total && now - lastProgressAt < 500) return;
+    lastProgressAt = now; lastPhase = progress.phase;
+    updateStatus({ state: 'busy', jobId: lease.jobId, totalTracks: lease.payload.tracks.length,
+      detail: `L0 replacement: ${progress.phase} ${progress.completed}/${progress.total || '?'}`,
+      lastActivityAt: new Date().toISOString() });
+    const snapshot = { phase: progress.phase, completed: progress.completed, total: progress.total,
+      ...(progress.lane ? { lane: progress.lane } : {}), ...(progress.model ? { model: progress.model } : {}) };
+    progressTail = progressTail.then(async () => {
+      signal.throwIfAborted();
+      const response = await request(dependencies, baseUrl, `/v1/jobs/${encodeURIComponent(lease.jobId)}/progress`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...credentials, leaseToken: lease.leaseToken, progress: snapshot })
+      }, signal);
+      await response.body?.cancel();
+      if (!response.ok) throw new Error(`L0 replacement lease progress rejected: HTTP ${response.status}`);
+    }).catch(error => { failedProgress.abort(error); });
+  };
+  signal.throwIfAborted();
+  if (lease.operation === 'e2e-draft') {
+    const timing = parseL0TimingResponse(lease.payload.timing, lease.payload.taskId);
+    if (timing.models.release !== lease.payload.e2eModel.release) throw new Error('Draft timing belongs to a different L0 replacement.');
+    const result = await dependencies.runExclusive(() => {
+      signal.throwIfAborted();
+      return dependencies.draft(timing, lease.payload.options?.preserveRows);
+    });
+    signal.throwIfAborted();
+    return result;
+  }
+  const tracks: CapturedAudioTrack[] = [];
+  for (const track of lease.payload.tracks) {
+    signal.throwIfAborted();
+    const entry = lease.audio.find(audio => audio.fieldName === track.fieldName)!;
+    const response = await request(dependencies, baseUrl, entry.url, { headers: { Authorization: `Bearer ${lease.leaseToken}` } }, signal);
+    if (!response.ok) { await response.body?.cancel(); throw new Error(`L0 audio download failed: HTTP ${response.status}`); }
+    const blob = await readBoundedSwarmBlob(response, track.bytes, signal);
+    if (blob.size !== track.bytes || await enhancementSha256(await blob.arrayBuffer()) !== track.sourceSha256) {
+      throw new Error('L0 replacement Original audio identity mismatch.');
+    }
+    tracks.push({ trackId: track.fieldName, speakerKey: track.lane, trackLabel: track.lane,
+      source: 'swarm-original', mimeType: 'audio/wav', blob, originalBlob: blob, originalSource: 'swarm-original' });
+    updateStatus({ state: 'busy', jobId: lease.jobId, downloadedTracks: tracks.length,
+      totalTracks: lease.payload.tracks.length, lastActivityAt: new Date().toISOString() });
+  }
+  try {
+    const result = await dependencies.runExclusive(() => dependencies.transcribe(settings, {
+      jobId: lease.payload.taskId, rows: lease.payload.tracks.map((track, index) => ({
+        rowId: `swarm:${index}`, speakerKey: track.lane, index, text: '', startSeconds: null, endSeconds: null
+      }))
+    }, tracks, { onInferenceProgress: publish }, lease.payload.taskId, signal));
+    await progressTail;
+    signal.throwIfAborted();
+    if (result.taskId !== lease.payload.taskId || result.models.release !== lease.payload.e2eModel.release) {
+      throw new Error('L0 replacement returned a different task or model.');
+    }
+    return result;
+  } finally { await progressTail; }
+}
+
+export function createVolunteer(dependencies: VolunteerDependencies = defaultVolunteerDependencies): Volunteer {
   let controller: AbortController | null = null;
   let status: VolunteerStatus = { state: 'disabled' };
   let loop: Promise<void> | null = null;
@@ -182,15 +277,19 @@ export function createVolunteer(dependencies: VolunteerDependencies = defaultVol
           return;
         }
         const readiness = await dependencies.ready();
-        if (!readiness.enhancementModel) {
-          status = { state: 'disabled', detail: 'No verified local ZipEnhancer GPU capability is available.' };
+        if (!readiness.enhancementModel && !readiness.e2eModel) {
+          status = { state: 'disabled', detail: 'No tested local L0 replacement or ZipEnhancer GPU capability is available.' };
           return;
         }
-        parseEnhancementModel(readiness.enhancementModel);
+        if (readiness.enhancementModel) parseEnhancementModel(readiness.enhancementModel);
+        if (readiness.e2eModel && !sameE2ESwarmModel(readiness.e2eModel)) throw new Error('Installed L0 replacement differs from this worker release.');
         const baseUrl = normalizeL0CustomBaseUrl(settings.audioEnhancementBaseUrl) || PUBLIC_L0_BASE_URL;
         const registration = { modelBundleSchema: COORDINATOR_SCHEMA, protocolVersion: COORDINATOR_PROTOCOL_VERSION,
           modelRelease: INFERENCE_RELEASE.remoteReleaseId, clientId: getEnhancementClientId(),
-          maxLeaseBytes: LEASE_RESPONSE_BYTES, operations: ['enhance'], enhancementModel: readiness.enhancementModel };
+          maxLeaseBytes: LEASE_RESPONSE_BYTES,
+          operations: [...(readiness.enhancementModel ? ['enhance'] : []), ...(readiness.e2eModel ? ['e2e-transcribe', 'e2e-draft'] : [])],
+          ...(readiness.enhancementModel ? { enhancementModel: readiness.enhancementModel } : {}),
+          ...(readiness.e2eModel ? { e2eModel: readiness.e2eModel } : {}) };
         const nextKey = JSON.stringify([baseUrl, registration]);
         if (nextKey !== registrationKey) { credentials = null; registrationKey = nextKey; }
         if (!credentials) {
@@ -220,11 +319,18 @@ export function createVolunteer(dependencies: VolunteerDependencies = defaultVol
         }
         if (!response.ok) throw new Error(`Worker lease failed: HTTP ${response.status}`);
         const lease = parseLease(JSON.parse(await (await readBoundedSwarmBlob(response, LEASE_RESPONSE_BYTES, signal)).text()));
-        status = { state: 'busy', jobId: lease.jobId, downloadedTracks: 0, totalTracks: 2, lastActivityAt: new Date().toISOString() };
+        status = { state: 'busy', jobId: lease.jobId, downloadedTracks: 0, totalTracks: lease.payload.tracks.length, lastActivityAt: new Date().toISOString() };
         let completion: RequestInit;
         let failed = false;
         const leaseSignal = AbortSignal.any([signal, AbortSignal.timeout(8 * 60_000)]);
         try {
+          if (lease.operation !== 'enhance') {
+            const result = await executeE2ELease(lease, readiness, credentials, dependencies, settings, baseUrl, leaseSignal,
+              next => { status = next; });
+            leaseSignal.throwIfAborted();
+            completion = { headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ...credentials, leaseToken: lease.leaseToken, result }) };
+          } else {
           const batch = await executeLease(lease, readiness, credentials, dependencies, baseUrl, leaseSignal,
             next => { status = next; });
           leaseSignal.throwIfAborted();
@@ -243,6 +349,7 @@ export function createVolunteer(dependencies: VolunteerDependencies = defaultVol
           form.append('payload', JSON.stringify({ ...credentials, leaseToken: lease.leaseToken,
             result: { model: batch.model, modelSha256: batch.modelSha256, tracks: batch.tracks.map(track => track.metadata) } }));
           completion = { headers: { Authorization: `Bearer ${lease.leaseToken}` }, body: form };
+          }
         } catch (error) {
           failed = true;
           completion = { headers: { 'Content-Type': 'application/json' },
