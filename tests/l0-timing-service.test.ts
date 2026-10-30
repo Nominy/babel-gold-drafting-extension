@@ -719,7 +719,7 @@ test('execution location changes invalidate an in-flight result even after switc
     publish: message => published.push(message)
   }));
   const waiting = service.waitForTiming(job, settings);
-  const rejected = assert.rejects(waiting, /execution location changed/);
+  const rejected = assert.rejects(waiting, /settings changed/);
   await flushAsyncWork();
   settings = { ...DEFAULT_SETTINGS, executionLocation: 'remote', l0CustomBaseUrl: 'https://gpu.example' };
   service.onSettingsChanged(settings);
@@ -742,7 +742,7 @@ test('changing a remote endpoint invalidates its pending timing without publishi
     publish: message => published.push(message)
   }));
   const waiting = service.waitForTiming(job, settings);
-  const rejected = assert.rejects(waiting, /execution location changed/);
+  const rejected = assert.rejects(waiting, /settings changed/);
   await flushAsyncWork();
   settings = { ...settings, l0CustomBaseUrl: 'https://second.example' };
   service.onSettingsChanged(settings);

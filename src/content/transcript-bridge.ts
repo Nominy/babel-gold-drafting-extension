@@ -45,7 +45,7 @@ export function registerTranscriptBridge(
   let applying = false;
   const readCurrent = (): Bindings => {
     const bindings = readBindings(documentRef);
-    if (!bindings?.reviewActionId) throw new Error('The native transcript is not ready. Wait for the task to load.');
+    if (!bindings?.reviewActionId) throw new Error('The transcript isn’t ready. Wait for the task to load.');
     return bindings;
   };
   const requireExpected = (expected: TranscriptJob): Bindings => {
@@ -54,23 +54,23 @@ export function registerTranscriptBridge(
     const current = capture(bindings, documentRef);
     current.audioDependent = expected.audioDependent;
     if (!expected.taskScoped || buildCanonicalTaskIdentity(current) !== buildCanonicalTaskIdentity(expected)) {
-      throw new Error('The task or audio source changed. Generate a new draft.');
+      throw new Error('The task or audio changed. Generate a new draft.');
     }
     const byId = new Map(current.rows.map((row) => [row.rowId, row]));
     if (byId.size !== current.rows.length || expected.rows.length !== current.rows.length ||
       expected.rows.some((row) => !byId.has(row.rowId) || !sameRow(row, byId.get(row.rowId)!))) {
-      throw new Error('The transcript changed since capture. Generate a new draft before applying.');
+      throw new Error('The transcript changed. Generate a new draft.');
     }
     return bindings;
   };
   const handle = async (request: Extract<TranscriptRequest, { operation: 'apply' }>): Promise<TranscriptResponse> => {
-    if (applying) throw new Error('Another transcript update is still running.');
+    if (applying) throw new Error('Another update is still running.');
     let bindings = requireExpected(request.expected);
     const original = new Map(request.expected.rows.map((row) => [row.rowId, row]));
     const seen = new Set<string>();
     for (const row of request.rows) {
       if (!row || typeof row.rowId !== 'string' || typeof row.rewrittenText !== 'string' ||
-        seen.has(row.rowId) || !original.has(row.rowId)) throw new Error('Draft contains duplicate or unknown rows. Nothing was applied.');
+        seen.has(row.rowId) || !original.has(row.rowId)) throw new Error('The draft doesn’t match this transcript. Nothing was applied.');
       seen.add(row.rowId);
     }
     const changed = request.rows.filter((row) => row.rewrittenText !== original.get(row.rowId)!.text);
@@ -83,14 +83,14 @@ export function registerTranscriptBridge(
         return rows.length === request.expected.rows.length &&
           rows.every((row, index) => sameRow(row, request.expected.rows[index]!)) ? current : null;
       }, 2000, 16);
-      if (!committed) throw new Error('Finish editing the current turn before applying the draft.');
-      if (applying) throw new Error('Another transcript update is still running.');
+      if (!committed) throw new Error('Finish editing the current segment, then apply.');
+      if (applying) throw new Error('Another update is still running.');
       bindings = requireExpected(request.expected);
     }
     const changeText = bindings.panel.onChangeAnnotationContent;
-    if (typeof changeText !== 'function') throw new Error('Native transcript editing is unavailable.');
+    if (typeof changeText !== 'function') throw new Error('Editing isn’t available. Reload the page.');
     const history = bindings.history;
-    if (!history) throw new Error('Native transcript history is unavailable. Nothing was applied.');
+    if (!history) throw new Error('Undo isn’t available. Reload the page. Nothing was applied.');
     const previousCommands = history.undoStack;
     const appliedCommands: Array<{ do(): void; undo(): void }> = [];
     applying = true;
@@ -109,12 +109,12 @@ export function registerTranscriptBridge(
             (stack.length !== expectedDepth && stack.length !== expectedDepth + 1) ||
             previousCommands.some((command, index) => stack[index] !== command) ||
             appliedCommands.some((command, index) => stack[previousCommands.length + index] !== command)) {
-            throw new Error('The native edit did not produce its expected history receipt.');
+            throw new Error('Couldn’t apply the draft.');
           }
           if (stack.length === expectedDepth + 1) appliedCommands.push(stack[stack.length - 1]!);
         }
         if (previousCommands.length + appliedCommands.length !== expectedDepth + 1) {
-          throw new Error('The native edit did not create an undoable command.');
+          throw new Error('Couldn’t apply the draft.');
         }
       }
       const replacements = new Map(request.rows.map((row) => [row.rowId, row.rewrittenText]));
@@ -125,13 +125,13 @@ export function registerTranscriptBridge(
       const committed = await waitFor(() => {
         const current = readCurrent();
         if (current.reviewActionId !== request.expected.jobId || current.readOnly) {
-          throw new Error('The task changed during apply.');
+          throw new Error('The task changed. Check the transcript.');
         }
         const actual = capture(current, documentRef);
         return actual.rows.length === after.rows.length && actual.rows.every((row, index) => sameRow(row, after.rows[index]!))
           ? current : null;
       }, 2000, 16);
-      if (!committed) throw new Error('The native editor did not commit the complete draft.');
+      if (!committed) throw new Error('Couldn’t apply the whole draft.');
       requireExpected(after);
       return { version: 1, requestId: request.requestId, ok: true, result: { appliedCount: request.rows.length, missingRowIds: [] } };
     } catch (error) {
@@ -140,17 +140,17 @@ export function registerTranscriptBridge(
       const current = await waitFor(() => {
         const now = readCurrent();
         if (now.reviewActionId !== request.expected.jobId || now.readOnly) {
-          throw new Error('The task changed before native rollback.');
+          throw new Error('The task changed. Check the transcript.');
         }
         return now.history && now.history.undoStack.length >= previousCommands.length + appliedCommands.length ? now : null;
       }, 2000, 16);
-      if (!current) throw new Error('Native history did not commit before rollback. Check the transcript before retrying.');
+      if (!current) throw new Error('Couldn’t undo the partial draft. Check the transcript before retrying.');
       const stack = current.history?.undoStack;
       if (current.reviewActionId !== request.expected.jobId || current.readOnly || !stack ||
         stack.length !== previousCommands.length + appliedCommands.length ||
         previousCommands.some((command, index) => stack[index] !== command) ||
         appliedCommands.some((command, index) => stack[previousCommands.length + index] !== command)) {
-        throw new Error(`Draft update failed; native history changed before rollback. ${error instanceof Error ? error.message : error}`);
+        throw new Error('Couldn’t apply the draft, and newer edits exist, so nothing was undone. Check the transcript.');
       }
       for (let index = 0; index < appliedCommands.length; index += 1) current.history!.undo();
       const restored = await waitFor(() => {
@@ -158,7 +158,7 @@ export function registerTranscriptBridge(
         return now.jobId === request.expected.jobId && now.rows.length === request.expected.rows.length &&
           now.rows.every((row, index) => sameRow(row, request.expected.rows[index]!)) ? true : null;
       }, 2000, 16);
-      if (!restored) throw new Error('Draft update failed and native rollback did not complete. Check the transcript before retrying.');
+      if (!restored) throw new Error('Couldn’t undo the partial draft. Check the transcript before retrying.');
       throw error;
     } finally {
       applying = false;

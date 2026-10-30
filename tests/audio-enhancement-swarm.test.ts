@@ -83,7 +83,7 @@ test('default swarm coordinator is loaded from saved background settings, not pu
 test('no matching worker is actionable and no enhanced output is accepted', async t => {
   const data = await fixture();
   t.mock.method(globalThis, 'fetch', async () => Response.json({ error: 'No matching WebGPU volunteer is registered' }, { status: 503 }));
-  await assert.rejects(enhanceAudioThroughSwarm(data.sources, model, { taskId: data.payload.taskId, baseUrl }), /Originals remain selected.*compatible GPU inference service or volunteer/);
+  await assert.rejects(enhanceAudioThroughSwarm(data.sources, model, { taskId: data.payload.taskId, baseUrl }), /Remote denoising isn’t available right now/);
 });
 
 test('client rejects wrong task/model/source identity, clocks, hashes, and malformed enhanced WAVs', async t => {

@@ -137,7 +137,7 @@ test('remote failure never falls back to local GPU, even when hardware is usable
   });
   await assert.rejects(enhanceAudioTracks(originalPair('remote-failure'), undefined, {
     backend: 'swarm', swarmBaseUrl: 'https://inference.example', taskId: 'native-failure', cache: false
-  }), /No compatible remote GPU available.*Originals remain selected/);
+  }), /Original audio still plays.*No compatible remote GPU available/);
   assert.equal(probes, 0);
   assert.equal(requests, 1);
 });
@@ -174,7 +174,7 @@ test('a remote wait allows local-only volunteer work and its failure never waits
   const local = enhanceAudioTracks(originalPair('volunteer-lease'), undefined, {
     backend: 'swarm', allowRemote: false, cache: false, taskId: 'leased-task'
   });
-  const localRejected = assert.rejects(local, /packaged ZipEnhancer assets could not be loaded/);
+  const localRejected = assert.rejects(local, /Couldn’t load Denoise/);
   let entered = false, remoteFinished = false;
   // Bounded guards; cancelled once settled so no timer outlives the test.
   const guard = new AbortController();

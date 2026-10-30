@@ -132,19 +132,19 @@ export function parseErrorTaskDraftResponse(value: unknown): ErrorLabelDraft {
   const answers = object(value) ? value.answers : null;
   if (!object(answers) || Object.keys(answers).length !== Object.keys(CLEF_QUESTIONS).length ||
       Object.keys(answers).some(key => !Object.hasOwn(CLEF_QUESTIONS, key))) {
-    throw new ErrorTaskError('invalid-provider-response', 'Clef returned an incomplete or unexpected questionnaire. Paid output is retained; no choices were applied.');
+    throw new ErrorTaskError('invalid-provider-response', 'Clef returned an incomplete answer. Nothing was applied.');
   }
   for (const [key, question] of Object.entries(CLEF_QUESTIONS)) {
     const answer = answers[key];
     if (!object(answer) || answer.type !== 'choice' || typeof answer.choice !== 'string' || !Object.hasOwn(question.criteria, answer.choice)) {
-      throw new ErrorTaskError('invalid-provider-response', 'Clef returned an unsupported typed choice. Paid output is retained; no choices were applied.');
+      throw new ErrorTaskError('invalid-provider-response', 'Clef returned an unexpected choice. Nothing was applied.');
     }
   }
   const choices = answers as Record<keyof typeof CLEF_QUESTIONS, { choice: string }>;
   const whole = choices.errorOutsideHighlight.choice === 'no';
   const secondary = whole && choices.hasSecondaryCategory.choice === 'yes';
   if (secondary && choices.secondaryCategory.choice === 'none') {
-    throw new ErrorTaskError('invalid-provider-response', 'Clef reported a second error type without selecting its category. Paid output is retained; review manually.');
+    throw new ErrorTaskError('invalid-provider-response', 'Clef’s answer was incomplete. Please review by hand.');
   }
   const draft = { capturesWholeError: whole, meaningChanged: choices.onlyNonSemanticDifference.choice === 'no',
     humanTranscriptWrong: choices.humanTranscriptWrong.choice === 'yes',
@@ -272,20 +272,20 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
       throw new ErrorTaskError('outcome-uncertain', 'A previous paid request has no durable result. Its outcome and charge are uncertain. Reconcile it before any new paid attempt.');
     }
     if (record?.status !== 'completed') {
-      if (!admitted()) throw new ErrorTaskError('cancelled', 'Request cancelled before provider dispatch.');
+      if (!admitted()) throw new ErrorTaskError('cancelled', 'Cancelled.');
       const settings = await deps.loadSettings();
       const secret = typeof settings.openRouterApiKey === 'string' ? settings.openRouterApiKey.trim() : '';
-      if (!secret) throw new ErrorTaskError('missing-key', 'Save an OpenRouter API key in Gold settings before requesting error-task choices.');
-      if (secret.length > 1024 || /[\s\u0000-\u001f\u007f]/u.test(secret)) throw new ErrorTaskError('invalid-key', 'The saved OpenRouter API key is invalid.');
+      if (!secret) throw new ErrorTaskError('missing-key', 'Add an OpenRouter API key in Gold Drafting settings first.');
+      if (secret.length > 1024 || /[\s\u0000-\u001f\u007f]/u.test(secret)) throw new ErrorTaskError('invalid-key', 'Your OpenRouter API key looks invalid. Check it in settings.');
       const body = JSON.stringify(buildErrorTaskDraftBody(request.comparison!, request.audio));
-      if (!admitted()) throw new ErrorTaskError('cancelled', 'Request cancelled before provider dispatch.');
+      if (!admitted()) throw new ErrorTaskError('cancelled', 'Cancelled.');
       const pending: Extract<Checkpoint, { status: 'pending' | 'uncertain' | 'not-dispatched' }> = {
         status: 'pending', attemptId: crypto.randomUUID(), startedAt: now()
       };
       await deps.store.set(key, pending);
       if (!admitted()) {
         await deps.store.set(key, { ...pending, status: 'not-dispatched' });
-        throw new ErrorTaskError('cancelled', 'Request cancelled before provider dispatch.');
+        throw new ErrorTaskError('cancelled', 'Cancelled.');
       }
       publish('waiting-provider');
       // Once dispatched, cancellation detaches consumers, not the paid request.
@@ -304,7 +304,7 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
           });
         } catch {
           await deps.store.set(key, { ...pending, status: 'uncertain' });
-          throw new ErrorTaskError('outcome-uncertain', 'Provider connection failed or timed out. The paid outcome is uncertain; no automatic retry was made.');
+          throw new ErrorTaskError('outcome-uncertain', 'Couldn’t reach the AI service. You may still be charged. Try again if needed.');
         }
         if (!response.ok) {
           // 5xx can occur after a paid provider call, so never erase uncertainty.
@@ -320,7 +320,7 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
         try { payload = await response.json(); }
         catch {
           await deps.store.set(key, { ...pending, status: 'uncertain' });
-          throw new ErrorTaskError('outcome-uncertain', 'The provider response could not be retained as JSON. Its charge is uncertain; no automatic retry was made.');
+          throw new ErrorTaskError('outcome-uncertain', 'The AI service sent an unreadable reply. You may still be charged. Try again if needed.');
         }
         publish('persisting');
         const unsafeOutput = JSON.stringify(payload).includes(secret);
@@ -335,13 +335,13 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
     publish('adapting');
     if (!record || record.status !== 'completed') throw new ErrorTaskError('cache-unavailable', 'No durable provider result is available.');
     // Safety rejection is durable too: a cache hit must never release an echoed credential.
-    if (record.unsafeOutput) throw new ErrorTaskError('invalid-provider-response', 'Provider output contains unsafe metadata and cannot be forwarded.');
+    if (record.unsafeOutput) throw new ErrorTaskError('invalid-provider-response', 'The AI reply was unsafe and was discarded.');
     const payload = record.payload;
     const expectedModel = model;
     if (!payload || typeof payload !== 'object' || Array.isArray(payload) || 'error' in payload ||
         ('model' in payload && payload.model !== expectedModel &&
           !(typeof payload.model === 'string' && payload.model.startsWith(`${expectedModel}-`)))) {
-      throw new ErrorTaskError('invalid-provider-response', 'The provider returned an invalid response or an unexpected model. Paid output is retained.');
+      throw new ErrorTaskError('invalid-provider-response', 'The AI service sent an unexpected reply.');
     }
     return { draft: parseErrorTaskDraftResponse(payload), receipt: record.receipt };
   }
@@ -350,7 +350,7 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
     try {
       assertErrorTaskSender(sender, deps.extensionId, deps.contentMatches);
       if (!isErrorTaskRequest(request)) throw new ErrorTaskError('invalid-request', 'Invalid error-task identity, audio, or comparison.');
-      if (options.signal?.aborted) throw new ErrorTaskError('cancelled', 'Request cancelled before provider dispatch.');
+      if (options.signal?.aborted) throw new ErrorTaskError('cancelled', 'Cancelled.');
       options.onProgress?.({ phase: 'validating', elapsedMs: 0, completed: 0, total: 1, providerStreaming: false });
       const asrSettings = request.operation === 'align' ? snapshotErrorTaskAsrSettings(await deps.loadSettings()) : null;
       const audio = await validateErrorTaskWav(request.audio);
@@ -369,7 +369,7 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
             request.comparison.styleGuide!.version, request.comparison.styleGuide!.createdAt] : [])] : null]);
       const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(signature));
       const key = `${schema}:${Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
-      if (options.signal?.aborted) throw new ErrorTaskError('cancelled', 'Request cancelled before provider dispatch.');
+      if (options.signal?.aborted) throw new ErrorTaskError('cancelled', 'Cancelled.');
       let flight = flights.get(key);
       if (!flight || flight.controller.signal.aborted) {
         // Queue execution one microtask later so the first subscriber is admitted.
@@ -401,7 +401,7 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
       if (options.signal?.aborted) abort();
       try {
         const result = await Promise.race([flight.promise, cancelled.promise]);
-        if (options.signal?.aborted) throw new ErrorTaskError('cancelled', 'Request cancelled; no result was applied.');
+        if (options.signal?.aborted) throw new ErrorTaskError('cancelled', 'Cancelled. Nothing was applied.');
         return result;
       } finally {
         flight.subscribers.delete(subscriber);

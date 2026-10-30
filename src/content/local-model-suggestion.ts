@@ -99,12 +99,12 @@ function createSuggestion(documentRef: Document, optionsUrl: string, openOptions
   const title = documentRef.createElement('strong');
   title.id = `${SUGGESTION_ID}-title`;
   applyComponent(title, 'title');
-  title.textContent = 'Use your GPU for local AI';
+  title.textContent = 'Run drafting on this PC';
   const copy = documentRef.createElement('p');
   copy.id = `${SUGGESTION_ID}-description`;
   applyComponent(copy, 'hint');
   copy.textContent =
-    'Your browser supports GPU-accelerated local speech models. Set them up once to run word timing and drafting locally.';
+    'Your browser can run the models locally. Set up once for timestamps and drafts on this PC.';
   const actions = documentRef.createElement('div');
   actions.className = 'bgd-local-model-actions bui-row';
   const setupLink = documentRef.createElement('a');
@@ -112,7 +112,7 @@ function createSuggestion(documentRef: Document, optionsUrl: string, openOptions
   applyComponent(setupLink, 'button', { variant: 'primary' });
   setupLink.target = '_blank';
   setupLink.rel = 'noopener noreferrer';
-  setupLink.textContent = 'Set up local AI';
+  setupLink.textContent = 'Set up';
   setupLink.addEventListener('click', (event) => {
     event.preventDefault();
     void openOptions();

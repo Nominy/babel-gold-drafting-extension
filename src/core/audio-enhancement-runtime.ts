@@ -90,12 +90,12 @@ async function initialize(
 ): Promise<ZipResources> {
   throwIfZipCancelled(signal);
   const metadata = artifact(), runtime = globalThis.chrome?.runtime;
-  if (typeof runtime?.getURL !== 'function') throw new Error('ZipEnhancer cannot locate its packaged browser model assets.');
+  if (typeof runtime?.getURL !== 'function') throw new Error('Denoise files are missing. Reinstall the extension.');
   const [planResponse, weightsResponse] = await Promise.all([
     fetch(runtime.getURL(`dist/${metadata.planPath}`), { signal }),
     fetch(runtime.getURL(`dist/${metadata.weightsPath}`), { signal }),
   ]);
-  if (!planResponse.ok || !weightsResponse.ok) throw new Error(`The packaged ZipEnhancer assets could not be loaded (plan HTTP ${planResponse.status}, weights HTTP ${weightsResponse.status}).`);
+  if (!planResponse.ok || !weightsResponse.ok) throw new Error(`Couldn’t load Denoise. Reload the extension and try again. (HTTP ${planResponse.status}/${weightsResponse.status})`);
   const [planBytes, weightsBytes] = await Promise.all([planResponse.arrayBuffer(), weightsResponse.arrayBuffer()]);
   throwIfZipCancelled(signal);
   if (weightsBytes.byteLength !== metadata.weightsByteLength) throw new Error('ZipEnhancer browser asset length mismatch.');
@@ -245,8 +245,8 @@ async function enhanceAudioTracksSelected(
     backend = selection;
     throwIfZipCancelled(options.signal);
     if (selection.backend === 'swarm') {
-      if (options.allowRemote === false) throw new Error('Hardware WebGPU is unavailable. Local-only enhancement cannot fall back to remote inference.');
-      if (!options.taskId) throw new Error('Remote enhancement requires the current native task identity.');
+      if (options.allowRemote === false) throw new Error('This GPU can’t denoise on this PC. Choose Remote GPU for Denoise in Gold settings.');
+      if (!options.taskId) throw new Error('Open the task in Babel to denoise it.');
       provider = 'swarm';
       return enhanceAudioThroughSwarm(sources, getAudioEnhancementModel(), {
         taskId: options.taskId, signal: options.signal, onProgress: reportProgress, baseUrl: options.swarmBaseUrl

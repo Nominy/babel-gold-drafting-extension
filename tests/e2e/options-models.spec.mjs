@@ -18,7 +18,7 @@ async function openOptions(babel) {
 }
 async function install(options) {
   await download(options).click();
-  await expect(options.locator(STATUS)).toContainText(/Installation complete and verified|Installation verified/, { timeout: 120_000 });
+  await expect(options.locator(STATUS)).toContainText(/Download complete|Models ready\./, { timeout: 120_000 });
   await expect(remove(options)).toBeEnabled();
 }
 async function cachesIn(options) {
@@ -74,7 +74,7 @@ test.describe('Gold actual options, cache, and offscreen controls', () => {
     // enough. Keep chrome.permissions and the user-gesture Save handler real.
     await options.locator('[data-role="save"]').click();
     await babel.cancelExtensionPermission('gold');
-    await expect(options.locator('[data-role="status"][role="alert"]')).toContainText('Host access is required');
+    await expect(options.locator('[data-role="status"][role="alert"]')).toContainText('Chrome needs access');
     expect(await options.evaluate((origin) => chrome.permissions.contains({ origins: [origin] }), deniedPattern)).toBe(false);
     await options.reload();
     await options.locator('#executionLocation').selectOption('remote');
@@ -110,7 +110,7 @@ test.describe('Gold actual options, cache, and offscreen controls', () => {
     const initialCache = await cachesIn(options);
     expect(initialCache).toHaveLength(1);
     await options.reload();
-    await expect(options.locator(STATUS)).toContainText('verified and cached');
+    await expect(options.locator(STATUS)).toContainText('Models ready');
     await expect(sample(options)).toBeEnabled();
     await expect(options.locator('#executionLocation')).toHaveValue('local');
     await babel.control({ routes: { [`${babel.modelPath}/manifest.json`]: { error: { status: 503, message: 'E2E model supplier unavailable' }, times: 1 } } });
@@ -121,11 +121,11 @@ test.describe('Gold actual options, cache, and offscreen controls', () => {
     await expect(options.locator(STATUS)).toContainText('HTTP 503');
     await expect(sample(options)).toBeDisabled();
     await remove(options).click();
-    await options.getByRole('dialog', { name: 'Remove local models?' }).getByRole('button', { name: 'Cancel', exact: true }).click();
+    await options.getByRole('dialog', { name: 'Remove models?' }).getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(remove(options)).toBeEnabled();
     expect(await cachesIn(options)).toEqual(initialCache);
     await remove(options).click();
-    await options.getByRole('dialog', { name: 'Remove local models?' }).getByRole('button', { name: 'Remove models', exact: true }).click();
+    await options.getByRole('dialog', { name: 'Remove models?' }).getByRole('button', { name: 'Remove', exact: true }).click();
     await expect(options.locator(STATUS)).toContainText('removed');
     expect(await cachesIn(options)).toEqual([]);
     await expect(sample(options)).toBeDisabled();
@@ -158,7 +158,7 @@ test.describe('Gold actual options, cache, and offscreen controls', () => {
     wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(frames * 2, 40);
     await options.locator('#localModelTestAudio').setInputFiles({ name: 'sixteen-seconds.wav', mimeType: 'audio/wav', buffer: wav });
     await options.locator('[data-role="local-model-test"]').click();
-    await expect(options.locator(STATUS)).toContainText('no longer than 15 seconds');
+    await expect(options.locator(STATUS)).toContainText('up to 15 seconds');
     await expect(options.locator('#executionLocation')).toHaveValue('local');
     await expect(options.locator('[data-role="local-model-test"]')).toBeEnabled();
     await options.close();
@@ -178,7 +178,7 @@ test.describe('Gold actual options, cache, and offscreen controls', () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       await page.locator('#babel-gold-drafting-magic-button').click();
       await expect(page.locator('#babel-gold-drafting-overlay .bgd-status[data-error="true"]')).toContainText(/model|cache|download/i, { timeout: 60_000 });
-      await expect(page.getByRole('button', { name: 'Apply Draft', exact: true })).toBeDisabled();
+      await expect(page.getByRole('button', { name: 'Apply draft', exact: true })).toBeDisabled();
       expect((await babel.state()).calls.filter((call) => call.path === '/v1/draft' || call.path.startsWith('/api/draft/'))).toEqual([]);
       expect(await page.evaluate(() => window.__BABEL_E2E__.snapshot().annotations)).toEqual(original);
       await page.getByRole('button', { name: 'Close', exact: true }).click();
@@ -203,7 +203,7 @@ test.describe('Gold enabled browser models with real Helper replacement', () => 
     const options = await openOptions(babel);
     await install(options);
     await sample(options).click();
-    await expect(options.locator(STATUS)).toContainText('Test succeeded', { timeout: 120_000 });
+    await expect(options.locator(STATUS)).toContainText('Test passed', { timeout: 120_000 });
     if (babel.browserModels === 'placeholder') {
       await expect(options.locator(STATUS)).toContainText(/E2E|placeholder/i);
     }
@@ -228,7 +228,7 @@ test.describe('Gold enabled browser models with real Helper replacement', () => 
         });
       });
       await page.locator('#babel-gold-drafting-magic-button').click();
-      await expect(page.locator('#babel-gold-drafting-overlay .bgd-status')).toContainText('L0 replacement complete', { timeout: 120_000 });
+      await expect(page.locator('#babel-gold-drafting-overlay .bgd-status')).toContainText('Draft ready:', { timeout: 120_000 });
       const observations = await page.evaluate(() => window.__goldModelReplacementObservations);
       const requests = observations.filter((event) => event.type === 'babel-gold-drafting:l0-replace-request');
       expect(requests).toHaveLength(1);
@@ -295,7 +295,7 @@ test.describe('Gold installed-model inference failure boundary', () => {
     const options = await openOptions(babel);
     await install(options);
     await sample(options).click();
-    await expect(options.locator(STATUS)).toContainText('Local model test failed:', { timeout: 120_000 });
+    await expect(options.locator(STATUS)).toContainText('Test failed.', { timeout: 120_000 });
     await expect(options.locator('#executionLocation')).toHaveValue('local');
     await expect(sample(options)).toBeEnabled();
     // The verified artifact is still installed; inference failure must not
@@ -303,12 +303,12 @@ test.describe('Gold installed-model inference failure boundary', () => {
     expect(await cachesIn(options)).toHaveLength(1);
     expect((await babel.state()).calls.filter((call) => call.path.startsWith('/api/draft/') || call.path === '/v1/draft')).toEqual([]);
     await remove(options).click();
-    await options.getByRole('dialog', { name: 'Remove local models?' }).getByRole('button', { name: 'Remove models', exact: true }).click();
+    await options.getByRole('dialog', { name: 'Remove models?' }).getByRole('button', { name: 'Remove', exact: true }).click();
     await expect(options.locator(STATUS)).toContainText('removed');
     await babel.control({ models: {} });
     await install(options);
     await sample(options).click();
-    await expect(options.locator(STATUS)).toContainText('Test succeeded', { timeout: 120_000 });
+    await expect(options.locator(STATUS)).toContainText('Test passed', { timeout: 120_000 });
     await expect(options.locator('#executionLocation')).toHaveValue('local');
     await options.close();
   });

@@ -298,7 +298,7 @@ test('version changes close cached connections rather than blocking another exte
   upgrade.close();
   const result = await runWithAudioEnhancementPairCache(originals(), model, cache, generateFixtureEnhancement);
   assert.equal(result.cacheStatus, 'unavailable', 'the old schema cannot be silently reused after a future version upgrade');
-  assert.match(result.cacheMessage!, /could not be opened/i);
+  assert.match(result.cacheMessage!, /Couldn’t open saved denoised audio/i);
   assert.equal(result.tracks.length, 2);
   cache.close();
 });

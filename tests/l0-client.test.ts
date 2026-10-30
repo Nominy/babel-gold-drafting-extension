@@ -27,7 +27,7 @@ const canonicalResponse = { rows: [
 test('remote drafting preserves custom bases and rejects insecure or malformed servers', () => {
   assert.equal(getL0DraftEndpoint({ ...remoteSettings, l0CustomBaseUrl: 'https://engine.test/root///' }), 'https://engine.test/root/v1/e2e/draft');
   assert.throws(() => getL0DraftEndpoint({ ...remoteSettings, l0CustomBaseUrl: 'not a URL' }));
-  assert.throws(() => getL0DraftEndpoint({ ...remoteSettings, l0CustomBaseUrl: 'http://remote.test' }), /HTTPS/);
+  assert.throws(() => getL0DraftEndpoint({ ...remoteSettings, l0CustomBaseUrl: 'http://remote.test' }), /https:\/\//);
 });
 
 test('draft negotiates the server model without installing models or injecting a client build identity', async (t) => {
@@ -73,7 +73,7 @@ test('legacy, malformed and unready capabilities prevent any draft submission', 
       if (init?.method === 'POST') posts++;
       return Response.json(report);
     });
-    await assert.rejects(generateL0Draft(remoteSettings, job), /not ready|response protocol/);
+    await assert.rejects(generateL0Draft(remoteSettings, job), /isn’t ready/);
     mock.mock.restore();
   }
   assert.equal(posts, 0);
@@ -82,7 +82,7 @@ test('legacy, malformed and unready capabilities prevent any draft submission', 
 test('draft rejects a model-switched result despite a valid preflight', async (t) => {
   t.mock.method(globalThis, 'fetch', async (url: string | URL | Request) => String(url).endsWith('/capabilities')
     ? capabilityResponse() : Response.json({ ...canonicalResponse, models: { asr: 'legacy-ensemble' } }));
-  await assert.rejects(generateL0Draft(remoteSettings, job), /incompatible pipeline/);
+  await assert.rejects(generateL0Draft(remoteSettings, job), /unexpected result/);
 });
 
 test('draft and segment reject a different response release', async (t) => {
@@ -91,8 +91,8 @@ test('draft and segment reject a different response release', async (t) => {
   ]) {
     const mock = t.mock.method(globalThis, 'fetch', async (url: string | URL | Request) => String(url).endsWith('/capabilities')
       ? capabilityResponse() : Response.json({ ...canonicalResponse, models }));
-    await assert.rejects(generateL0Draft(remoteSettings, job), /incompatible pipeline/);
-    await assert.rejects(generateL0SegmentDraft(remoteSettings, 'canonical-task', job.rows[0]), /incompatible pipeline/);
+    await assert.rejects(generateL0Draft(remoteSettings, job), /unexpected result/);
+    await assert.rejects(generateL0SegmentDraft(remoteSettings, 'canonical-task', job.rows[0]), /unexpected result/);
     mock.mock.restore();
   }
 });
@@ -100,7 +100,7 @@ test('draft and segment reject a different response release', async (t) => {
 test('draft surfaces HTTP details after successful capability admission', async (t) => {
   t.mock.method(globalThis, 'fetch', async (url: string | URL | Request) => String(url).endsWith('/capabilities')
     ? capabilityResponse() : Response.json({ detail: 'engine is busy' }, { status: 429 }));
-  await assert.rejects(generateL0Draft(remoteSettings, job), /L0 drafting failed: engine is busy/);
+  await assert.rejects(generateL0Draft(remoteSettings, job), /Drafting failed.*engine is busy/);
 });
 
 test('overlapping drafts retain their own advertised capability rather than the last server negotiation', async t => {

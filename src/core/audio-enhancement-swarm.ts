@@ -29,7 +29,7 @@ async function coordinatorBaseUrl(override?: string): Promise<string> {
     return normalizeL0CustomBaseUrl(override);
   }
   const settings: unknown = await chrome.runtime.sendMessage({ type: 'babel-l0-volunteer', target: 'background', action: 'settings' });
-  if (!swarmRecord(settings)) throw new Error('Saved swarm coordinator settings are unavailable.');
+  if (!swarmRecord(settings)) throw new Error('Couldn’t read Denoise settings. Reload the page and try again.');
   return normalizeL0CustomBaseUrl(settings.audioEnhancementBaseUrl);
 }
 
@@ -83,10 +83,10 @@ export async function enhanceAudioThroughSwarm(
     fieldName: `audio:${index + 1}`, sourceSha256: source.sourceSha256, sampleRate: source.sampleRate, frameCount: source.frameCount
   })) });
   if (sources.reduce((sum, source) => sum + source.bytes.byteLength, ENHANCEMENT_CONTROL_BYTES) > ENHANCEMENT_MAX_REQUEST_BYTES) {
-    throw new Error('Original recordings exceed the swarm upload limit; Originals remain selected.');
+    throw new Error('This recording is too long to denoise remotely. Original audio still plays.');
   }
   const controller = new AbortController(), pollController = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error('Remote enhancement timed out; Originals remain selected. Try again when a compatible GPU inference service or volunteer is available.')), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(new Error('Remote denoising took too long. Original audio still plays. Try again later.')), REQUEST_TIMEOUT_MS);
   const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
   const pollSignal = AbortSignal.any([signal, pollController.signal]);
   let polling: Promise<void> | undefined;
@@ -142,7 +142,7 @@ export async function enhanceAudioThroughSwarm(
       const error = await readBoundedSwarmJson(response, signal).catch(() => undefined);
       const detail = swarmRecord(error) && typeof error.detail === 'string' ? error.detail.slice(0, 500)
         : swarmRecord(error) && typeof error.error === 'string' ? error.error.slice(0, 500) : `HTTP ${response.status}`;
-      throw new Error(`Remote enhancement unavailable: ${detail}. Originals remain selected; try again when a compatible GPU inference service or volunteer is available.`);
+      throw new Error(`Remote denoising isn’t available right now. Original audio still plays. Try again later. (${detail})`);
     }
     receiving = true;
     await options.onProgress?.({ phase: 'transferring', backend: 'swarm',

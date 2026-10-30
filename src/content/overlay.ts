@@ -227,8 +227,8 @@ export class DraftingOverlayController {
       if (state || wasErrorTask) this.button.dataset.state =
         state && ['waiting-audio', 'aligning', 'drafting'].includes(state.phase) ? 'loading' : state?.phase === 'error' ? 'error' : 'idle';
       this.button.disabled = state?.phase === 'waiting-audio' || state?.phase === 'drafting';
-      this.button.setAttribute('aria-label', state ? 'Initial fill questionnaire' : 'Gold Draft');
-      this.button.title = state ? 'Fill only unanswered choices using Clef Omni and the aligned target-speaker clip. Review before Submit.' : '';
+      this.button.setAttribute('aria-label', state ? 'Initial fill' : 'Gold Draft');
+      this.button.title = state ? 'Fill unanswered choices. Review before Submit.' : '';
     }
   }
 
@@ -287,7 +287,7 @@ export class DraftingOverlayController {
     activity.append(createElement('div', 'bui-progress-fill'));
     activity.hidden = true;
     state.append(activity);
-    const retry = createElement('button', 'bgd-timing-retry bui-button', 'Regenerate timestamp data');
+    const retry = createElement('button', 'bgd-timing-retry bui-button', 'Regenerate timestamps');
     retry.type = 'button';
     retry.addEventListener('click', () => {
       void Promise.resolve().then(() => {
@@ -342,26 +342,23 @@ export class DraftingOverlayController {
     const status = availability?.status ?? 'unavailable';
     const progress = availability?.status === 'running' ? availability.progress : undefined;
     const progressLabel = progress
-      ? [progress.phase, progress.model, progress.lane,
-        `${progress.completed} / ${progress.total > 0 ? progress.total : 'unknown'}${progress.unit ? ` ${progress.unit}` : ''}`]
-        .filter(Boolean).join(' · ')
+      ? `Timestamps… ${progress.completed}/${progress.total > 0 ? progress.total : '?'}`
       : '';
     const copyByStatus: Record<L0TimingAvailability['status'], string> = {
-      available: 'Timestamp data available',
+      available: 'Timestamps ready',
       unavailable: availability?.status === 'unavailable' && availability.error
-        ? `Timestamp data not available: ${availability.error}`
-        : 'Timestamp data not available',
-      preparing: 'Generating timestamp data…',
+        ? `No timestamps. ${availability.error}`
+        : 'No timestamps',
+      preparing: 'Timestamps…',
       queued:
         availability?.status === 'queued'
-          ? `Timestamp generation queued · #${availability.position}`
-          : 'Timestamp generation queued',
-      running: progressLabel || 'Generating timestamp data…',
-      retrying: 'Retrying timestamp generation…'
+          ? `Timestamps queued · #${availability.position}`
+          : 'Timestamps queued',
+      running: progressLabel || 'Timestamps…',
+      retrying: 'Timestamps… trying again'
     };
     const statusLabel = [
       (availability?.validationOnly ?? progress?.validationOnly) ? PRIVATE_LOCAL_VALIDATION_NOTICE : '',
-      (availability?.strictNumericPass ?? progress?.strictNumericPass) === false ? 'strictNumericPass:false (semantic FP16 profile).' : '',
       copyByStatus[status]
     ].filter(Boolean).join(' ');
     this.timingPanel.dataset.status = status;
@@ -430,20 +427,20 @@ export class DraftingOverlayController {
     const supportLink = createElement(
       'a',
       'bgd-support-link bui-link',
-      'if this extension saves you time, consider supporting development on Ko-Fi',
+      'Saves you time? Support on Ko-fi',
     );
     supportLink.href = 'https://ko-fi.com/naftsan';
     supportLink.target = '_blank';
     supportLink.rel = 'noopener noreferrer';
     titleRow.append(createElement('div', 'bgd-header-title bui-title', 'Gold Draft'), supportLink);
-    titleWrap.append(titleRow, createElement('div', 'bgd-header-subtitle bui-subtitle', 'Generated transcript; review before saving or submitting.'));
+    titleWrap.append(titleRow, createElement('div', 'bgd-header-subtitle bui-subtitle', 'Review before you save or submit.'));
     const closeButton = createElement('button', 'bgd-close bui-button', 'Close');
     closeButton.type = 'button';
     closeButton.addEventListener('click', () => this.closeDialog());
     header.append(titleWrap, closeButton);
 
     const main = createElement('div', 'bgd-main bui-body');
-    const statusEl = createElement('div', 'bgd-status bui-status', 'Click the wand to generate a draft.');
+    const statusEl = createElement('div', 'bgd-status bui-status', 'Click the wand to draft.');
     const activity = createElement('div', 'bgd-activity bui-progress');
     activity.dataset.indeterminate = 'true';
     activity.setAttribute('aria-hidden', 'true');
@@ -456,28 +453,28 @@ export class DraftingOverlayController {
     const summaryBlock = createElement('section', 'bgd-block bui-panel');
     summaryBlock.append(createElement('div', 'bgd-block-header bui-section-title', 'Summary'));
     const summaryBody = createElement('div', 'bgd-block-body bui-body');
-    const summaryEl = createElement('div', 'bgd-empty bui-empty', 'No draft generated yet.');
+    const summaryEl = createElement('div', 'bgd-empty bui-empty', 'No draft yet.');
     summaryBody.append(summaryEl);
     summaryBlock.append(summaryBody);
 
     const previewBlock = createElement('section', 'bgd-block bui-panel');
-    previewBlock.append(createElement('div', 'bgd-block-header bui-section-title', 'Diff Preview'));
+    previewBlock.append(createElement('div', 'bgd-block-header bui-section-title', 'Changes'));
     const previewBody = createElement('div', 'bgd-block-body bui-body');
-    const previewEl = createElement('div', 'bgd-empty bui-empty', 'The diff will appear here after generation.');
+    const previewEl = createElement('div', 'bgd-empty bui-empty', 'Changes will appear here.');
     previewBody.append(previewEl);
     previewBlock.append(previewBody);
 
     main.append(statusEl, activity, audioGuardEl, summaryBlock, previewBlock);
 
     const footer = createElement('div', 'bgd-footer bui-footer');
-    const restoreButton = createElement('button', 'bgd-button bui-button', 'Restore Original');
+    const restoreButton = createElement('button', 'bgd-button bui-button', 'Restore original');
     restoreButton.type = 'button';
     restoreButton.addEventListener('click', () => void this.restoreOriginal());
-    const applyButton = createElement('button', 'bgd-button bui-button', 'Apply Draft');
+    const applyButton = createElement('button', 'bgd-button bui-button', 'Apply draft');
     applyButton.type = 'button';
     applyButton.dataset.variant = 'primary';
     applyButton.addEventListener('click', () => void this.applyDraft());
-    const refinementRetryButton = createElement('button', 'bgd-button bui-button', 'Retry LLM Refinement');
+    const refinementRetryButton = createElement('button', 'bgd-button bui-button', 'Retry refinement');
     refinementRetryButton.type = 'button';
     refinementRetryButton.hidden = true;
     refinementRetryButton.addEventListener('click', () => void this.retryRefinement());
@@ -592,15 +589,15 @@ export class DraftingOverlayController {
 
     const problem =
       issue.kind === 'missing'
-        ? `No speaker-lane audio was captured. ${issue.capturedTracks} generic audio source(s) were ignored.`
-        : `Only ${issue.capturedSpeakerLanes} of ${issue.expectedSpeakerLanes} speaker lane(s) were captured.`;
+        ? 'Couldn’t capture speaker audio.'
+        : `Captured audio for ${issue.capturedSpeakerLanes} of ${issue.expectedSpeakerLanes} speakers.`;
     const message = createElement(
       'div',
       '',
-      `${problem} Audio cues may miss laughter or other events if the draft starts now.`
+      `${problem} The draft may miss laughter and other sounds.`
     );
     const actions = createElement('div', 'bgd-audio-actions bui-row');
-    const retryButton = createElement('button', 'bgd-button bui-button', 'Retry Audio');
+    const retryButton = createElement('button', 'bgd-button bui-button', 'Retry audio');
     retryButton.type = 'button';
     retryButton.dataset.bgdAudioAction = 'retry';
     retryButton.addEventListener('click', () => void this.retryPendingAudioCapture());
@@ -608,14 +605,14 @@ export class DraftingOverlayController {
     actions.append(retryButton);
 
     if (issue.kind === 'partial' && audioTracks.length) {
-      const usePartialButton = createElement('button', 'bgd-button bui-button', 'Use Captured Audio');
+      const usePartialButton = createElement('button', 'bgd-button bui-button', 'Use captured audio');
       usePartialButton.type = 'button';
       usePartialButton.dataset.bgdAudioAction = 'use-partial';
       usePartialButton.addEventListener('click', () => void this.continuePendingDraft('captured-audio'));
       actions.append(usePartialButton);
     }
 
-    const textOnlyButton = createElement('button', 'bgd-button bui-button', 'Continue Text Only');
+    const textOnlyButton = createElement('button', 'bgd-button bui-button', 'Continue without audio');
     textOnlyButton.type = 'button';
     textOnlyButton.dataset.bgdAudioAction = 'text-only';
     textOnlyButton.addEventListener('click', () => void this.continuePendingDraft('text-only'));
@@ -623,7 +620,7 @@ export class DraftingOverlayController {
 
     this.audioGuardEl.hidden = false;
     this.audioGuardEl.replaceChildren(message, actions);
-    this.setStatus('Audio capture needs review before generating.');
+    this.setStatus('Audio is incomplete. Choose how to continue.');
   }
 
   private logCapturedAudioTracks(tracks: CapturedAudioTrack[]): void {
@@ -640,7 +637,7 @@ export class DraftingOverlayController {
   }
 
   private async captureAudioTracksWithStatus(): Promise<CapturedAudioTrack[]> {
-    this.setStatus('Capturing available task audio...');
+    this.setStatus('Capturing audio…');
     const tracks = await captureAudioTracksForDrafting();
     this.logCapturedAudioTracks(tracks);
     return tracks;
@@ -653,15 +650,15 @@ export class DraftingOverlayController {
 
     if (!this.state.capturedJob) {
       this.summaryEl.className = 'bgd-empty bui-empty';
-      this.summaryEl.textContent = 'No transcript captured yet.';
+      this.summaryEl.textContent = 'No transcript yet.';
       return;
     }
 
     const summary = createElement('div', 'bgd-summary bui-row');
     summary.append(this.createSummaryPill(this.activeDraftLabel));
     summary.append(
-      this.createSummaryPill(`Job ${this.state.capturedJob.jobId}`),
-      this.createSummaryPill(`${this.state.capturedJob.rows.length} rows captured`)
+      this.createSummaryPill(`Task ${this.state.capturedJob.jobId}`),
+      this.createSummaryPill(`${this.state.capturedJob.rows.length} segments`)
     );
 
     if (draftResponse) {
@@ -671,7 +668,7 @@ export class DraftingOverlayController {
         this.createSummaryPill(`${draftResponse.summary.failedRows} failed`)
       );
     } else if (this.streamedTotalRows > 0) {
-      summary.append(this.createSummaryPill(`${this.streamedCompletedRows}/${this.streamedTotalRows} rows complete`));
+      summary.append(this.createSummaryPill(`${this.streamedCompletedRows}/${this.streamedTotalRows} done`));
       if (this.streamedSummary) {
         summary.append(
           this.createSummaryPill(`${this.streamedSummary.rewrittenRows} rewritten`),
@@ -707,21 +704,21 @@ export class DraftingOverlayController {
     const draft = this.state.draftResponse;
     if (!captured) {
       this.previewEl.className = 'bgd-empty bui-empty';
-      this.previewEl.textContent = 'The diff will appear here after generation.';
+      this.previewEl.textContent = 'Changes will appear here.';
       return;
     }
 
     const sourceRows = draft ? draft.draftRows : this.streamedRows;
     if (!sourceRows.length) {
       this.previewEl.className = 'bgd-empty bui-empty';
-      this.previewEl.textContent = 'Waiting for the first completed row...';
+      this.previewEl.textContent = 'Waiting for the first segment…';
       return;
     }
 
     const diffItems = buildDiffPreviewItems(captured.rows, sourceRows);
     if (!diffItems.length) {
       this.previewEl.className = 'bgd-empty bui-empty';
-      this.previewEl.textContent = draft ? 'No row text changed.' : 'Completed rows have no visible text changes yet.';
+      this.previewEl.textContent = draft ? 'No changes.' : 'No changes yet.';
       return;
     }
 
@@ -730,7 +727,7 @@ export class DraftingOverlayController {
       const card = createElement('article', `bgd-card bui-card ${item.status === 'failed' ? 'failed' : ''}`);
       const top = createElement('div', 'bgd-card-top bui-row');
       top.append(
-        createElement('div', 'bgd-card-title bui-title', `Row ${item.index + 1}`),
+        createElement('div', 'bgd-card-title bui-title', `Segment ${item.index + 1}`),
         createElement('div', 'bgd-badge bui-badge', item.status)
       );
       card.append(top);
@@ -761,7 +758,7 @@ export class DraftingOverlayController {
     }
 
     if (diffItems.length > 40) {
-      list.append(createElement('div', 'bgd-empty bui-empty', `Showing first 40 of ${diffItems.length} changed rows.`));
+      list.append(createElement('div', 'bgd-empty bui-empty', `Showing 40 of ${diffItems.length} changes.`));
     }
 
     this.previewEl.className = '';
@@ -821,11 +818,11 @@ export class DraftingOverlayController {
 
     try {
       this.setBusy(true);
-      this.setButtonState('loading', 'Generating...');
-      this.setStatus('Capturing transcript...');
+      this.setButtonState('loading', 'Drafting…');
+      this.setStatus('Reading transcript…');
 
       let capturedJob: TranscriptJob = { ...captureTranscriptJob(), audioDependent: false };
-      if (capturedJob.readOnly) throw new Error('This transcript is read-only or the native editor is not ready.');
+      if (capturedJob.readOnly) throw new Error('This transcript is read-only or still loading.');
       const settings = await loadSettings();
       controller.signal.throwIfAborted();
       this.state.capturedJob = capturedJob;
@@ -834,12 +831,12 @@ export class DraftingOverlayController {
       this.render();
 
       this.activeDraftLabel = isBrowserLocalMode(settings)
-        ? 'GigaAM E2E / This PC (WebGPU)'
-        : 'GigaAM E2E / Remote GPU';
+        ? 'This PC'
+        : 'Remote GPU';
       capturedJob = await this.runL0Replacement(capturedJob, settings);
       this.state.capturedJob = capturedJob;
       if (!shouldRunGoldLlmAfterL0(settings)) {
-        this.setButtonState('done', 'Model Draft Ready');
+        this.setButtonState('done', 'Draft ready');
         window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 1600);
         return;
       }
@@ -849,7 +846,7 @@ export class DraftingOverlayController {
       if (controller.signal.aborted) return;
       const message = error instanceof Error ? error.message : String(error);
       this.setStatus(message, true);
-      this.setButtonState('error', 'Draft Failed');
+      this.setButtonState('error', 'Draft failed');
       window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 2200);
     } finally {
       if (!controller.signal.aborted) {
@@ -866,7 +863,7 @@ export class DraftingOverlayController {
     const current = { ...readTranscriptTaskIdentity(), audioDependent: capturedJob.audioDependent };
     if (buildCanonicalTaskIdentity(current) !== buildCanonicalTaskIdentity(capturedJob) ||
         (capturedJob.audioDependent !== false && !isAudioSelectionReady(document, capturedJob.jobId))) {
-      throw new Error('The task or selected audio changed while drafting. Discard this draft and generate again for the current source.');
+      throw new Error('The task or audio changed. Generate a new draft.');
     }
   }
 
@@ -877,7 +874,7 @@ export class DraftingOverlayController {
     const pendingJob = { ...capturedJob, audioDependent: false };
     this.state.capturedJob = pendingJob;
     this.requireCurrentTask(pendingJob);
-    this.setStatus('Waiting for the selected audio to finish preparing...');
+    this.setStatus('Waiting for audio…');
     const ready = await waitForAudioSelection(pendingJob, {
       signal: this.draftAbort?.signal,
       isCurrent: () => this.state.capturedJob === pendingJob
@@ -898,7 +895,7 @@ export class DraftingOverlayController {
       (!isBrowserLocalMode(settings) && saved.remoteInferenceApiKey !== settings.remoteInferenceApiKey) ||
       saved.llmRefinementEnabled !== settings.llmRefinementEnabled ||
       (timingGeneration !== undefined && getCurrentL0TimingGeneration() !== timingGeneration)) {
-      throw new Error('The drafting settings changed. Generate again with the current settings.');
+      throw new Error('Settings changed. Generate again.');
     }
     this.requireCurrentTask(capturedJob);
   }
@@ -907,26 +904,26 @@ export class DraftingOverlayController {
     capturedJob: TranscriptJob,
     settings: ExtensionSettings
   ): Promise<TranscriptJob> {
-    this.setStatus('Checking Babel Helper availability...');
+    this.setStatus('Checking Babel Helper…');
     const helperConfirmed = await requireL0ReplacementConsumer(this.draftAbort?.signal);
     this.requireCurrentTask(capturedJob);
     if (!helperConfirmed) {
-      throw new Error('Babel Helper is required for native editor integration. Install or enable Babel Helper and reload this task before transcribing.');
+      throw new Error('Gold Drafting needs Babel Helper. Install or enable it, then reload this task.');
     }
     capturedJob = await this.prepareSelectedAudio(capturedJob);
     await this.requireCurrentDraft(capturedJob, settings);
     this.setStatus(isBrowserLocalMode(settings)
-      ? 'Preparing the shared GigaAM E2E model on WebGPU using Original audio...'
-      : 'Preparing the same shared GigaAM E2E model on the compatible Remote GPU endpoint using Original audio...');
+      ? 'Preparing the model on this PC…'
+      : 'Preparing the model on the remote GPU…');
     await waitForCurrentL0Timing(capturedJob, settings, this.draftAbort?.signal);
     const timingGeneration = getCurrentL0TimingGeneration();
     await this.requireCurrentDraft(capturedJob, settings, timingGeneration);
-    this.setStatus('Rendering the shared E2E output: punctuation, case, numerals, event and angle tags...');
+    this.setStatus('Drafting…');
     const generated = await generateConfiguredL0Draft(settings, capturedJob);
     const response = { ...generated, rows: generated.rows.map((row) => ({ ...row, text: removeWordFinalEllipsis(row.text) })) };
     await this.requireCurrentDraft(capturedJob, settings, timingGeneration);
 
-    this.setStatus(`Replacing current transcript with ${response.rows.length} L0 segment(s) through Babel Helper...`);
+    this.setStatus(`Writing ${response.rows.length} segments…`);
     this.mutationBusy = true;
     this.setBusy(true);
     let created;
@@ -943,7 +940,7 @@ export class DraftingOverlayController {
     const verification = (response.models.execution as { verification?: LocalModelVerification } | undefined)?.verification;
     const validationLabel = [
       verification?.validationOnly ? PRIVATE_LOCAL_VALIDATION_NOTICE : '',
-      verification?.strictNumericPass === false ? 'strictNumericPass:false (semantic FP16 profile).' : ''
+      verification?.strictNumericPass === false ? 'Reduced precision.' : ''
     ].filter(Boolean).join(' ');
     this.state.draftResponse = {
       draftRows: matchedRows.map(({ engineRow, capturedRow }) => ({
@@ -967,16 +964,16 @@ export class DraftingOverlayController {
       }
     };
     this.setStatus((validationLabel ? `${validationLabel} ` : '') +
-      `Model draft complete: ${created.length} segment(s), computed ${isBrowserLocalMode(settings) ? 'on This PC' : 'on Remote GPU'}.` +
-      (settings.llmRefinementEnabled ? ' Optional LLM refinement is next.' : ' LLM refinement is off.'));
+      `Draft ready: ${created.length} segments.` +
+      (settings.llmRefinementEnabled ? ' Refining next.' : ''));
     this.render();
     return populatedJob;
   }
 
   private async runRefinement(capturedJob: TranscriptJob, settings: ExtensionSettings): Promise<void> {
     try {
-      if (!settings.llmRefinementEnabled) throw new Error('LLM refinement is off in extension options.');
-      if (!settings.openRouterApiKey.trim()) throw new Error('LLM refinement requires an OpenRouter API key in extension options.');
+      if (!settings.llmRefinementEnabled) throw new Error('Refinement is off in settings.');
+      if (!settings.openRouterApiKey.trim()) throw new Error('Refinement needs an OpenRouter API key in settings.');
       if (settings.audioInputEnabled) capturedJob = await this.prepareSelectedAudio(capturedJob);
       const tracks = settings.audioInputEnabled ? await this.captureAudioTracksWithStatus() : [];
       this.requireCurrentTask(capturedJob);
@@ -988,8 +985,8 @@ export class DraftingOverlayController {
       await this.generateDraftFromCapture(capturedJob, settings, tracks);
     } catch (error) {
       if (this.draftAbort?.signal.aborted) return;
-      this.setStatus(`Model draft retained. LLM refinement failed: ${error instanceof Error ? error.message : String(error)} You can apply the model draft or retry refinement.`, true);
-      this.setButtonState('error', 'Model Draft Retained');
+      this.setStatus(`Draft kept. Refinement failed: ${error instanceof Error ? error.message : String(error)} Apply the draft or retry refinement.`, true);
+      this.setButtonState('error', 'Draft kept');
     }
   }
 
@@ -1000,7 +997,7 @@ export class DraftingOverlayController {
       const settings = await loadSettings();
       await this.runRefinement(this.state.capturedJob, settings);
     } catch (error) {
-      this.setStatus(`Model draft retained. ${error instanceof Error ? error.message : String(error)}`, true);
+      this.setStatus(`Draft kept. ${error instanceof Error ? error.message : String(error)}`, true);
     } finally {
       this.setBusy(false);
       this.render();
@@ -1022,12 +1019,8 @@ export class DraftingOverlayController {
     }
     await this.requireCurrentDraft(capturedJob, settings);
     this.clearAudioGuard();
-    const streamStatusLabel = audioTracks.length ? 'Streaming Gold draft with audio cues' : 'Streaming Gold draft';
-    this.setStatus(
-      `Starting Gold draft stream for ${capturedJob.rows.length} rows${
-        audioTracks.length ? ` with ${audioTracks.length} audio track(s)` : ''
-      }...`
-    );
+    const streamStatusLabel = 'Refining';
+    this.setStatus(`Refining ${capturedJob.rows.length} segments…`);
 
     const draftResponse = await generateDraftStream(settings.backendBaseUrl, {
       projectPreset: settings.projectPreset,
@@ -1042,7 +1035,7 @@ export class DraftingOverlayController {
       onStarted: ({ totalRows }) => {
         this.requireCurrentTask(capturedJob);
         this.streamedTotalRows = totalRows;
-        this.setStatus(`${streamStatusLabel}... 0 / ${totalRows} rows complete.`);
+        this.setStatus(`${streamStatusLabel}… 0/${totalRows}`);
         this.render();
       },
       onRow: ({ row, completedRows, totalRows, summary }) => {
@@ -1056,7 +1049,7 @@ export class DraftingOverlayController {
         this.streamedCompletedRows = completedRows;
         this.streamedTotalRows = totalRows;
         this.streamedSummary = summary;
-        this.setStatus(`${streamStatusLabel}... ${completedRows} / ${totalRows} rows complete.`);
+        this.setStatus(`${streamStatusLabel}… ${completedRows}/${totalRows}`);
         this.render();
       },
       onDone: (response) => {
@@ -1068,7 +1061,7 @@ export class DraftingOverlayController {
       },
       onReconnect: () => {
         this.requireCurrentTask(capturedJob);
-        this.setStatus('Stream connection lost. Reconciling final draft response...');
+        this.setStatus('Connection lost. Reconnecting…');
         this.render();
       }
     }, audioTracks, this.draftAbort?.signal);
@@ -1079,30 +1072,30 @@ export class DraftingOverlayController {
     this.state.draftResponse = { ...draftResponse, draftRows };
     this.refinementPending = false;
     this.setStatus(
-      `Draft ready. ${draftResponse.summary.rewrittenRows} rewritten, ${draftResponse.summary.failedRows} failed fallback rows.`
+      `Draft ready. ${draftResponse.summary.rewrittenRows} changed, ${draftResponse.summary.failedRows} left as is.`
     );
-    this.setButtonState('done', 'Draft Ready');
+    this.setButtonState('done', 'Draft ready');
     window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 1600);
   }
 
   private async retryPendingAudioCapture(): Promise<void> {
     const pending = this.pendingAudioDraft;
     if (!pending) {
-      this.setStatus('No pending audio capture to retry.', true);
+      this.setStatus('Nothing to retry.', true);
       return;
     }
     const signal = this.draftAbort?.signal;
 
     try {
       this.setBusy(true);
-      this.setButtonState('loading', 'Retrying audio...');
+      this.setButtonState('loading', 'Retrying audio…');
       pending.capturedJob = await this.prepareSelectedAudio(pending.capturedJob);
       const audioTracks = await this.captureAudioTracksWithStatus();
       this.requireCurrentTask(pending.capturedJob);
       const audioIssue = assessAudioCaptureForDrafting(pending.capturedJob, audioTracks);
       if (audioIssue) {
         this.showAudioGuard(pending.capturedJob, pending.settings, audioTracks, audioIssue);
-        this.setButtonState('error', 'Audio Capture Needs Review');
+        this.setButtonState('error', 'Audio incomplete');
         window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 2200);
         return;
       }
@@ -1111,8 +1104,8 @@ export class DraftingOverlayController {
     } catch (error) {
       if (signal?.aborted) return;
       const message = error instanceof Error ? error.message : String(error);
-      this.setStatus(`Model draft retained. LLM refinement failed: ${message} You can apply the model draft or retry refinement.`, true);
-      this.setButtonState('error', 'Model Draft Retained');
+      this.setStatus(`Draft kept. Refinement failed: ${message} Apply the draft or retry refinement.`, true);
+      this.setButtonState('error', 'Draft kept');
       window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 2200);
     } finally {
       if (!signal?.aborted) {
@@ -1125,14 +1118,14 @@ export class DraftingOverlayController {
   private async continuePendingDraft(mode: 'captured-audio' | 'text-only'): Promise<void> {
     const pending = this.pendingAudioDraft;
     if (!pending) {
-      this.setStatus('No pending draft to continue.', true);
+      this.setStatus('Nothing to continue.', true);
       return;
     }
     const signal = this.draftAbort?.signal;
 
     try {
       this.setBusy(true);
-      this.setButtonState('loading', 'Generating...');
+      this.setButtonState('loading', 'Drafting…');
       await this.generateDraftFromCapture(
         pending.capturedJob,
         pending.settings,
@@ -1141,8 +1134,8 @@ export class DraftingOverlayController {
     } catch (error) {
       if (signal?.aborted) return;
       const message = error instanceof Error ? error.message : String(error);
-      this.setStatus(`Model draft retained. LLM refinement failed: ${message} You can apply the model draft or retry refinement.`, true);
-      this.setButtonState('error', 'Model Draft Retained');
+      this.setStatus(`Draft kept. Refinement failed: ${message} Apply the draft or retry refinement.`, true);
+      this.setButtonState('error', 'Draft kept');
       window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 2200);
     } finally {
       if (!signal?.aborted) {
@@ -1154,7 +1147,7 @@ export class DraftingOverlayController {
 
   private async applyDraft(): Promise<void> {
     if (!this.state.draftResponse) {
-      this.setStatus('No draft available yet.', true);
+      this.setStatus('No draft yet.', true);
       return;
     }
     if (!this.state.capturedJob) return;
@@ -1163,7 +1156,7 @@ export class DraftingOverlayController {
       this.mutationBusy = true;
       this.setBusy(true);
       const result = await applyDraftRows(this.state.draftResponse.draftRows, this.state.capturedJob);
-      this.setStatus(`Applied draft to ${result.appliedCount} rows.`);
+      this.setStatus(`Applied to ${result.appliedCount} segments.`);
       this.setButtonState('done', 'Applied');
       this.mutationBusy = false;
       this.setBusy(false);
@@ -1180,7 +1173,7 @@ export class DraftingOverlayController {
 
   private async restoreOriginal(): Promise<void> {
     if (!this.state.capturedJob) {
-      this.setStatus('No captured snapshot to restore.', true);
+      this.setStatus('Nothing to restore.', true);
       return;
     }
     try {
@@ -1188,7 +1181,7 @@ export class DraftingOverlayController {
       this.mutationBusy = true;
       this.setBusy(true);
       const result = await restoreCapturedRows(this.state.capturedJob, captureTranscriptJob());
-      this.setStatus(`Restored ${result.appliedCount} original rows.`);
+      this.setStatus(`Restored ${result.appliedCount} segments.`);
       this.setButtonState('done', 'Restored');
       window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 1600);
     } catch (error) {

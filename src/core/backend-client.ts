@@ -100,7 +100,7 @@ async function fetchBrokerJsonResponse<T>(
   const endpointUrl = getEndpointUrl(backendBaseUrl, path);
   const controller = new AbortController();
   const timeoutId = setTimeout(() => {
-    controller.abort(new Error(`Gold Drafting broker request to ${endpointUrl} timed out after ${timeoutMs}ms.`));
+    controller.abort(new Error(`The server took too long to respond. Try again. (${endpointUrl})`));
   }, timeoutMs);
 
   try {
@@ -119,7 +119,7 @@ async function fetchBrokerJsonResponse<T>(
       const reason = (controller.signal as AbortSignal & { reason?: unknown }).reason;
       throw reason instanceof Error
         ? reason
-        : new Error(`Gold Drafting broker request to ${endpointUrl} timed out after ${timeoutMs}ms.`);
+        : new Error(`The server took too long to respond. Try again. (${endpointUrl})`);
     }
     throw error;
   } finally {

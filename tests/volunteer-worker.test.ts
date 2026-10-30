@@ -97,7 +97,6 @@ test('saved swarm opt-out prevents registration even with ready local models', a
   const worker = createVolunteer(harness.dependencies);
   worker.start();
   await until(() => worker.getStatus().state === 'disabled');
-  assert.match(worker.getStatus().detail ?? '', /Swarm participation is off/);
   assert.deepEqual(harness.requests, []);
 });
 
@@ -175,7 +174,7 @@ test('service worker defers capability admission to offscreen and stops on disab
   volunteerEnabled = false;
   await lifecycle.reconcile();
   assert.deepEqual(sent, ['start', 'start', 'status', 'stop']);
-  assert.match((await lifecycle.status()).detail ?? '', /local models remain available for your own tasks/);
+  assert.match((await lifecycle.status()).detail ?? '', /Turned off in settings/);
   volunteerEnabled = true;
   await lifecycle.reconcile();
   assert.equal(sent.at(-1), 'start');

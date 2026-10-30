@@ -126,7 +126,7 @@ export async function storeModelFileChunks(
     if (bytes.byteLength !== expected.bytes) {
       await cache.delete(chunkUrl(stored, index));
       stored.chunks.length = index; stored.complete = false; await saveDescriptor(cache, url, stored);
-      throw new Error(`Cached model chunk has invalid length: ${file.path} (${index + 1}). Click Download to resume from the retained prefix.`);
+      throw new Error(`Part of a model file is damaged. Click Download to resume. (${file.path}, part ${index + 1})`);
     }
     offset += bytes.byteLength;
     await progress({ phase: 'verifying', fileBytes: offset, fileTotalBytes: file.bytes });
@@ -147,7 +147,7 @@ export async function storeModelFileChunks(
       }));
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      throw new Error(`Unable to save model chunk ${index + 1} for ${file.path}. Check available disk/browser storage. ${detail}`, { cause: error });
+      throw new Error(`Couldn’t save the models. Free up disk space and try again. (${detail})`, { cause: error });
     }
     stored.chunks.push({ bytes: bytes.byteLength });
     offset += bytes.byteLength;

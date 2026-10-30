@@ -9,7 +9,7 @@ const PUBLIC_L0_URL = new URL(PUBLIC_L0_BASE_URL);
 declare const __BABEL_DEV_LOCAL_MODEL_URL__: string | undefined;
 declare const __BABEL_PRIVATE_VALIDATION_BUILD__: boolean | undefined;
 export const IS_PRIVATE_VALIDATION_BUILD = typeof __BABEL_PRIVATE_VALIDATION_BUILD__ === 'boolean' && __BABEL_PRIVATE_VALIDATION_BUILD__;
-export const PRIVATE_LOCAL_VALIDATION_NOTICE = 'PRIVATE VALIDATION ONLY — productionApproved:false. Hardware readiness is not production approval.';
+export const PRIVATE_LOCAL_VALIDATION_NOTICE = 'Test build. Not approved for everyday use.';
 const DEV_LOCAL_MODEL_URL =
   typeof __BABEL_DEV_LOCAL_MODEL_URL__ === 'string' ? __BABEL_DEV_LOCAL_MODEL_URL__ : '';
 export const IS_DEV_LOCAL_MODEL = IS_PRIVATE_VALIDATION_BUILD || Boolean(DEV_LOCAL_MODEL_URL);

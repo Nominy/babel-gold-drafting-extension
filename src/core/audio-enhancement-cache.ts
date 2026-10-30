@@ -122,10 +122,10 @@ export function createAudioEnhancementPairCache(options: EnhancementPairCacheOpt
           request.result.createObjectStore(AUDIO_ENHANCEMENT_CACHE_STORE);
         }
       };
-      request.onerror = () => { reject(new Error('Local enhanced-audio storage could not be opened.', { cause: request.error })); };
+      request.onerror = () => { reject(new Error('Couldn’t open saved denoised audio. Reload and try again.', { cause: request.error })); };
       request.onblocked = () => {
         abandoned = true;
-        reject(new Error('Local enhanced-audio storage is blocked by another extension context.'));
+        reject(new Error('Saved denoised audio is busy in another tab. Close other Babel tabs and try again.'));
       };
       request.onsuccess = () => {
         const db = request.result;
@@ -134,7 +134,7 @@ export function createAudioEnhancementPairCache(options: EnhancementPairCacheOpt
         db.onclose = () => { if (database === promise) database = undefined; };
         resolve(db);
       };
-    } catch (error) { reject(new Error('Local enhanced-audio storage is unavailable.', { cause: error })); }
+    } catch (error) { reject(new Error('Couldn’t open saved denoised audio. Reload and try again.', { cause: error })); }
     void promise.catch(() => { if (database === promise) database = undefined; });
     return promise;
   }

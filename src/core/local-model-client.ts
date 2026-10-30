@@ -271,7 +271,7 @@ export function createLocalModelClient(
     ): Promise<AudioEnhancementResult> {
       const transferIds: string[] = [];
       const assertCurrent = () => {
-        if (!callbacks.isCurrent()) throw new LocalModelBridgeError('enhanceAudio', 'stale-task', 'The native audio task changed during enhancement.');
+        if (!callbacks.isCurrent()) throw new LocalModelBridgeError('enhanceAudio', 'stale-task', 'The task changed while denoising. Try again.');
       };
       try {
         assertCurrent();

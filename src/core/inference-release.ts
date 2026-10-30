@@ -23,13 +23,13 @@ export function remoteInferenceHeaders(settings: ExtensionSettings, capability?:
 
 export function getRemoteInferenceBaseUrl(settings: ExtensionSettings): string {
   const value = settings.l0CustomBaseUrl.trim();
-  if (!value) throw new Error('Remote GPU requires an explicitly configured shared E2E server address in Gold Options.');
+  if (!value) throw new Error('Add a server address for Remote GPU in Gold settings.');
   const url = new URL(value);
   if (!['http:', 'https:'].includes(url.protocol) || !url.hostname || url.username || url.password || url.search || url.hash) {
-    throw new Error('Remote GPU address must be an HTTP(S) base URL without credentials, query, or fragment.');
+    throw new Error('The Remote GPU server address isn’t valid. Check it in Gold settings.');
   }
   if (url.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
-    throw new Error('Remote GPU requires HTTPS outside localhost to protect recordings and credentials.');
+    throw new Error('The Remote GPU server address must start with https://.');
   }
   return value.replace(/\/+$/, '');
 }
@@ -46,19 +46,19 @@ export async function assertRemoteInferenceCompatible(settings: ExtensionSetting
       signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000)
     });
   } catch {
-    throw new Error('Remote shared E2E server is unavailable. No audio was uploaded. Configure a deployed compatible GPU server in Gold Options.');
+    throw new Error('Remote GPU server isn’t reachable. No audio was sent. Check the server address in Gold settings.');
   }
-  if (!response.ok) throw new Error(`Remote GPU capability check failed (HTTP ${response.status}). No audio was uploaded; legacy ensemble servers are incompatible.`);
+  if (!response.ok) throw new Error(`Remote GPU server isn’t responding properly. No audio was sent. Check the server address in Gold settings. (HTTP ${response.status})`);
   let payload: unknown;
   try { payload = await response.json(); }
-  catch { throw new Error('Remote GPU server returned no valid shared E2E capability. No audio was uploaded; legacy servers are incompatible.'); }
+  catch { throw new Error('This server can’t draft for Gold. No audio was sent. Check the server address in Gold settings.'); }
   const report = payload as Partial<RemoteInferenceCapability> | null;
   if (!report || typeof report !== 'object' || Array.isArray(report) ||
       report.ready !== true || report.protocol !== SHARED_E2E_PROTOCOL ||
       typeof report.release !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(report.release) ||
       report.provider !== 'webgpu' || report.audio !== 'original' ||
       report.neuralCpuFallback !== false || report.llm !== false) {
-    throw new Error('Remote GPU server is not ready or does not support the shared E2E response protocol.');
+    throw new Error('Remote GPU server isn’t ready. Try again later.');
   }
   // Own an immutable operation-scoped snapshot, never a mutable shared negotiation cache.
   return Object.freeze({
@@ -74,7 +74,7 @@ export function assertRemoteModelResult(models: Record<string, unknown>, capabil
   if (models.release !== capability.release || execution?.provider !== 'webgpu' ||
       execution.observedNeuralCpuFallback !== false ||
       e2e?.audio !== 'original' || e2e.llm !== false) {
-    throw new Error('Remote GPU returned a result from an incompatible pipeline.');
+    throw new Error('Remote GPU server sent an unexpected result. Check the server address in Gold settings.');
   }
 }
 /** Esbuild injects a fresh snapshot after preparation and on each watch rebuild. */

@@ -82,7 +82,7 @@ test('replacement bridge surfaces Helper failure without fallback', async () => 
     );
   }) as typeof dom.window.postMessage;
   try {
-    await assert.rejects(replaceTranscriptWithL0Rows(rows, expected), /mutation-failed.*Could not create segment/);
+    await assert.rejects(replaceTranscriptWithL0Rows(rows, expected), /Could not create segment.*mutation-failed/);
   } finally {
     dom.window.close();
   }
@@ -169,8 +169,8 @@ test('replacement refuses read-only and unscoped captures without posting a dest
   const dom = installBridgeDom();
   t.after(() => dom.window.close());
   dom.window.postMessage = (() => { assert.fail('No replacement request should be posted'); }) as typeof dom.window.postMessage;
-  assert.throws(() => replaceTranscriptWithL0Rows(rows, { ...expected, readOnly: true }), /editable native task/);
-  assert.throws(() => replaceTranscriptWithL0Rows(rows, { ...expected, taskScoped: false }), /editable native task/);
+  assert.throws(() => replaceTranscriptWithL0Rows(rows, { ...expected, readOnly: true }), /editable task/);
+  assert.throws(() => replaceTranscriptWithL0Rows(rows, { ...expected, taskScoped: false }), /editable task/);
 });
 
 test('cancelled readiness cannot warn late or confirm the next draft request', async (t) => {

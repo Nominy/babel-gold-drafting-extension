@@ -15,7 +15,7 @@ export function createErrorTaskClient(connect: () => chrome.runtime.Port) {
       if (options.signal?.aborted) { reject(new DOMException('Error-task request cancelled.', 'AbortError')); return promise; }
       let port: chrome.runtime.Port;
       try { port = connect(); }
-      catch { reject(new ErrorTaskError('transport-unavailable', 'Gold background connection is unavailable.')); return promise; }
+      catch { reject(new ErrorTaskError('transport-unavailable', 'Couldn’t reach Gold Drafting. Reload the page and try again.')); return promise; }
       const requestId = crypto.randomUUID();
       let settled = false;
       const finish = (error?: Error, result?: ErrorTaskResult) => {
@@ -36,7 +36,7 @@ export function createErrorTaskClient(connect: () => chrome.runtime.Port) {
       const onDisconnect = () => {
         // Consume Chrome's lastError without forwarding its possibly sensitive text.
         void globalThis.chrome?.runtime?.lastError;
-        finish(new ErrorTaskError('transport-disconnected', request.operation === 'align' ? 'Gold disconnected; ASR alignment was cancelled.'
+        finish(new ErrorTaskError('transport-disconnected', request.operation === 'align' ? 'Gold Drafting disconnected. Reload the page and try again.'
           : 'Gold disconnected. A dispatched paid outcome may be cached or uncertain; no automatic retry was made.'));
       };
       const onMessage = (raw: unknown) => {
@@ -70,7 +70,7 @@ export function createErrorTaskClient(connect: () => chrome.runtime.Port) {
       };
       const deadline = setTimeout(() => {
         try { port.postMessage({ type: 'cancel', version: 1, requestId }); } catch { /* Port may already be closed. */ }
-        finish(new ErrorTaskError('transport-timeout', request.operation === 'align' ? 'ASR alignment timed out. No provider fallback was attempted.'
+        finish(new ErrorTaskError('transport-timeout', request.operation === 'align' ? 'Timestamps took too long. Try again.'
           : 'Gold response timed out. The paid outcome may be cached or uncertain; no automatic retry was made.'));
       }, ERROR_TASK_PROVIDER_TIMEOUT_MS + 30_000);
       port.onMessage.addListener(onMessage);
@@ -78,13 +78,13 @@ export function createErrorTaskClient(connect: () => chrome.runtime.Port) {
       options.signal?.addEventListener('abort', abort, { once: true });
       if (options.signal?.aborted) { abort(); return promise; }
       try { port.postMessage({ type: 'request', version: 1, requestId, request }); }
-      catch { finish(new ErrorTaskError('transport-unavailable', 'Could not send the error-task request.')); }
+      catch { finish(new ErrorTaskError('transport-unavailable', 'Couldn’t send the request. Reload the page and try again.')); }
     return promise;
   }
   return request;
 }
 export const requestErrorTask = createErrorTaskClient(() => {
   const runtime = globalThis.chrome?.runtime;
-  if (!runtime?.connect) throw new ErrorTaskError('transport-unavailable', 'Gold extension transport is unavailable.');
+  if (!runtime?.connect) throw new ErrorTaskError('transport-unavailable', 'Couldn’t reach Gold Drafting. Make sure it’s on and reload the page.');
   return runtime.connect({ name: ERROR_TASK_PORT_NAME });
 });

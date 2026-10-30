@@ -123,7 +123,7 @@ test('resuming a damaged chunk retains only the complete prefix for a later retr
   const cache = new MemoryCache() as unknown as Cache;
   await legacyDescriptor(cache);
   await cache.put(legacyUrl, new Response(new Uint8Array(3)));
-  await assert.rejects(storeModelFileChunks(cache, url, file, async () => data, async () => undefined), /invalid length/);
+  await assert.rejects(storeModelFileChunks(cache, url, file, async () => data, async () => undefined), /damaged/);
   assert.equal(await isCachedModelFileComplete(cache, url, file), false);
   assert.deepEqual((await (await cache.match(url))!.json()).chunks, []);
   await storeModelFileChunks(cache, url, file, async () => data, async () => undefined);

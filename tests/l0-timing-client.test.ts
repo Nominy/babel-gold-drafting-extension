@@ -74,7 +74,7 @@ test('queue routing encodes request identities', () => {
 
 test('both execution locations may explicitly admit a full lane with a missing peer', () => {
   assert.equal(prepareL0TimingTracks(job, audioTracks.slice(0, 1), { allowMissingPeer: true })[0].audio, audioTracks[0]);
-  assert.throws(() => prepareL0TimingTracks(job, audioTracks.slice(0, 1)), /exactly two/);
+  assert.throws(() => prepareL0TimingTracks(job, audioTracks.slice(0, 1)), /both speakers/);
   assert.throws(() => prepareL0TimingTracks(job, [], { allowMissingPeer: true }), /found 0/);
 });
 
@@ -291,7 +291,7 @@ test('remote timing rejects old servers before any Original WAV upload', async (
     if (init?.method === 'POST') posts++;
     return Response.json({ ok: true, service: 'legacy-ensemble' });
   });
-  await assert.rejects(generateL0Timing(remoteSettings, singleLaneJob, audioTracks), /not ready|response protocol/);
+  await assert.rejects(generateL0Timing(remoteSettings, singleLaneJob, audioTracks), /isn’t ready/);
   assert.equal(posts, 0);
 });
 

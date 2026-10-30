@@ -369,7 +369,7 @@ test('same-extension client/port integration and client cancellation prevent sta
 test('abort before dispatch and malformed envelope never start provider work', async () => {
   const h = harness(() => Response.json(decisions()));
   const controller = new AbortController(); controller.abort();
-  await assert.rejects(h.broker.handle(request('align'), sender, { signal: controller.signal }), /cancelled/);
+  await assert.rejects(h.broker.handle(request('align'), sender, { signal: controller.signal }), /Cancelled/);
   const ports = portPair(); h.broker.connect(ports.background);
   ports.client.postMessage({ type: 'request', version: 1, requestId: 'r', request: { ...request(), notes: 'forbidden' } });
   await nextTurn();

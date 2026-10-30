@@ -416,9 +416,9 @@ are downloaded from the release's static `modelBaseUrl`; there is no folder-pick
 full-validation segmentation evidence, assembles all three graph policies, and generates the release pins.
 An unpublished development worktree is not proof that its model supplier or browser acceptance is ready.
 
-1. Open Gold Drafting **Options → Run on: This PC → Download models** and grant Chrome permission to reach the model supplier.
+1. Open Gold Drafting **Settings → Where to draft: This PC → Download models** and grant Chrome permission to reach the model supplier.
 2. Wait for complete model download and atomic activation. Downloading and saving progress and errors appear beneath the controls. Model files are stored in chunks of at most **16 MiB**, avoiding a single huge `Cache.put()` per graph. **Stop download** drains the active network or storage operation before unlocking controls. Completed chunks are retained; no partial bundle is activated. Click **Download models** again to resume after a stop or failure. Keep enough browser storage available for the full bundle; chunking does not remove the disk-space requirement. Model downloads and cache reads do not verify SHA-256 checksums.
-3. Click **Test supplied public-domain sample**, or choose your own speech recording of at most **15 seconds** and click **Test selected audio**. The supplied sample downloads from the model server; testing your own audio needs no sample-service connection.
+3. Click **Test with sample**, or choose your own speech recording of at most **15 seconds** and click **Test clip**. The supplied sample downloads from the model server; testing your own audio needs no sample-service connection.
 4. The audio test must prove hardware WebGPU (`shader-f16`, no fallback adapter) execution of all three released
    graphs. Its receipt belongs to the current installation generation, not a model checksum.
    Every graph run is profiled: each required GPU node must be observed, and executed/verified run counts

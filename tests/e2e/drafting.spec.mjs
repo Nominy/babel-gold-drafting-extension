@@ -40,7 +40,7 @@ async function configure(page, babel, settings = {}, overrides = {}) {
 }
 async function ready(page) {
   await expect(page.locator(`${OVERLAY} .bgd-status`)).toContainText('Draft ready.', { timeout: 60_000 });
-  await expect(page.getByRole('button', { name: 'Apply Draft', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Apply draft', exact: true })).toBeEnabled();
 }
 
 for (const extensions of [['gold'], ['helper', 'gold', 'review']]) {
@@ -52,8 +52,8 @@ for (const extensions of [['gold'], ['helper', 'gold', 'review']]) {
       const original = await values(page);
       await babel.control({ routes: { [STREAM]: { eventDelayMs: 500 } } });
       await page.locator(WAND).click();
-      await expect(page.locator(`${OVERLAY} .bgd-status`)).toContainText(/rows complete/);
-      await expect(page.getByRole('button', { name: 'Apply Draft', exact: true })).toBeDisabled();
+      await expect(page.locator(`${OVERLAY} .bgd-status`)).toContainText(/Refining… \d+\/\d+/);
+      await expect(page.getByRole('button', { name: 'Apply draft', exact: true })).toBeDisabled();
       expect(await values(page)).toEqual(original);
       await ready(page);
       const preview = await page.locator(`${OVERLAY} .bgd-card .bgd-diff-pane:last-child .bgd-diff-content`).allTextContents();
@@ -70,9 +70,9 @@ for (const extensions of [['gold'], ['helper', 'gold', 'review']]) {
       await fillText(page.locator(ROW).first(), 'Редактирование после захвата.');
       await page.locator(ROW).first().press('Enter');
       await expect(page.locator(ROW).first()).toHaveText('Редактирование после захвата.');
-      await page.getByRole('button', { name: 'Restore Original', exact: true }).click();
+      await page.getByRole('button', { name: 'Restore original', exact: true }).click();
       await expect.poll(() => values(page)).toEqual(original);
-      await page.getByRole('button', { name: 'Apply Draft', exact: true }).click();
+      await page.getByRole('button', { name: 'Apply draft', exact: true }).click();
       await expect(page.locator(OVERLAY)).toBeHidden();
       await expectNativeTexts(page, result.map((row) => row.after));
       const applied = await values(page);
@@ -87,7 +87,7 @@ for (const extensions of [['gold'], ['helper', 'gold', 'review']]) {
         [FINAL]: { delayMs: 800, disconnect: true, times: 1 },
       } });
       await page.locator(WAND).click();
-      await expect(page.locator(`${OVERLAY} .bgd-status`)).toContainText('Reconciling');
+      await expect(page.locator(`${OVERLAY} .bgd-status`)).toContainText('Reconnecting');
       await ready(page);
       const calls = draftCalls(await babel.state());
       expect(calls.filter((call) => call.path === STREAM)).toHaveLength(1);
@@ -96,7 +96,7 @@ for (const extensions of [['gold'], ['helper', 'gold', 'review']]) {
       expect(calls[0].body.draftSessionId).toBeTruthy();
       expect(new Set(calls.map((call) => call.body.draftSessionId))).toEqual(new Set([calls[0].body.draftSessionId]));
       const result = await completedDraft(babel);
-      await page.getByRole('button', { name: 'Apply Draft', exact: true }).click();
+      await page.getByRole('button', { name: 'Apply draft', exact: true }).click();
       await expectNativeTexts(page, result.map((row) => row.after));
     });
 
@@ -106,13 +106,13 @@ for (const extensions of [['gold'], ['helper', 'gold', 'review']]) {
       await babel.control({ routes: { [STREAM]: { error: { status: 422, message: 'E2E drafting refused' }, times: 1 } } });
       await page.locator(WAND).click();
       await expect(page.locator(`${OVERLAY} .bgd-status[data-error="true"]`)).toContainText('E2E drafting refused');
-      await expect(page.getByRole('button', { name: 'Apply Draft', exact: true })).toBeDisabled();
+      await expect(page.getByRole('button', { name: 'Apply draft', exact: true })).toBeDisabled();
       expect(await values(page)).toEqual(original);
       await page.getByRole('button', { name: 'Close', exact: true }).click();
       await page.locator(WAND).click();
       await ready(page);
       const result = await completedDraft(babel);
-      await page.getByRole('button', { name: 'Apply Draft', exact: true }).click();
+      await page.getByRole('button', { name: 'Apply draft', exact: true }).click();
       await expectNativeTexts(page, result.map((row) => row.after));
     });
 
@@ -122,14 +122,14 @@ for (const extensions of [['gold'], ['helper', 'gold', 'review']]) {
       await babel.control({ routes: { [STREAM]: { eventDelayMs: 300, streamError: 'E2E terminal inference failure', times: 1 } } });
       await page.locator(WAND).click();
       await expect(page.locator(`${OVERLAY} .bgd-status[data-error="true"]`)).toContainText('E2E terminal inference failure');
-      await expect(page.getByRole('button', { name: 'Apply Draft', exact: true })).toBeDisabled();
+      await expect(page.getByRole('button', { name: 'Apply draft', exact: true })).toBeDisabled();
       expect(await values(page)).toEqual(original);
       expect(draftCalls(await babel.state()).filter((call) => call.path === FINAL)).toEqual([]);
       await page.getByRole('button', { name: 'Close', exact: true }).click();
       await page.locator(WAND).click();
       await ready(page);
       const result = await completedDraft(babel);
-      await page.getByRole('button', { name: 'Apply Draft', exact: true }).click();
+      await page.getByRole('button', { name: 'Apply draft', exact: true }).click();
       await expectNativeTexts(page, result.map((row) => row.after));
     });
 
@@ -154,7 +154,7 @@ for (const extensions of [['gold'], ['helper', 'gold', 'review']]) {
       await page.locator(ROW).first().focus();
       await fillText(page.locator(ROW).first(), 'Новый ручной текст.');
       await page.locator(ROW).first().press('Enter');
-      await page.getByRole('button', { name: 'Apply Draft', exact: true }).click();
+      await page.getByRole('button', { name: 'Apply draft', exact: true }).click();
       await expect(page.locator(`${OVERLAY} .bgd-status[data-error="true"]`)).toContainText('transcript changed');
       await expect(page.locator(OVERLAY)).toBeVisible();
       await expect.poll(() => page.evaluate(() => window.__BABEL_E2E__.snapshot().annotations[0].content)).toBe('Новый ручной текст.');
@@ -165,14 +165,14 @@ for (const extensions of [['gold'], ['helper', 'gold', 'review']]) {
       const original = await values(page);
       await babel.control({ routes: { [STREAM]: { eventDelayMs: 1500, times: 1 } } });
       await page.locator(WAND).click();
-      await expect(page.locator(`${OVERLAY} .bgd-status`)).toContainText(/rows complete/);
+      await expect(page.locator(`${OVERLAY} .bgd-status`)).toContainText(/Refining… \d+\/\d+/);
       await page.getByRole('button', { name: 'Close', exact: true }).click();
       await expect(page.locator(OVERLAY)).toBeHidden();
       await expect(page.locator(WAND)).toBeEnabled();
       expect(await values(page)).toEqual(original);
       await page.locator(WAND).click();
       await ready(page);
-      await page.getByRole('button', { name: 'Apply Draft', exact: true }).click();
+      await page.getByRole('button', { name: 'Apply draft', exact: true }).click();
       await expect(page.locator(OVERLAY)).toBeHidden();
       const calls = draftCalls(await babel.state());
       expect(calls.filter((call) => call.path === FINAL)).toHaveLength(0);
@@ -185,7 +185,7 @@ for (const extensions of [['gold'], ['helper', 'gold', 'review']]) {
       await page.locator(WAND).click();
       await ready(page);
       const result = await completedDraft(babel);
-      await page.getByRole('button', { name: 'Apply Draft', exact: true }).click();
+      await page.getByRole('button', { name: 'Apply draft', exact: true }).click();
       await expect(page.locator(OVERLAY)).toBeHidden();
       await expectNativeTexts(page, result.map((row) => row.after));
       await saved(page, babel);
@@ -247,13 +247,13 @@ test.describe('Gold audio decisions', () => {
   test('missing lane audio blocks generation until the user chooses text-only', async ({ page, babel }) => {
     await configure(page, babel, { audioInputEnabled: true }, { audio: { laneCount: 0 } });
     await page.locator(WAND).click();
-    await expect(page.locator(`${OVERLAY} .bgd-audio-guard`)).toContainText('No speaker-lane audio was captured');
+    await expect(page.locator(`${OVERLAY} .bgd-audio-guard`)).toContainText('Couldn’t capture speaker audio');
     expect(draftCalls(await babel.state())).toHaveLength(0);
-    await expect(page.getByRole('button', { name: 'Use Captured Audio', exact: true })).toHaveCount(0);
-    await page.getByRole('button', { name: 'Retry Audio', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Use captured audio', exact: true })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Retry audio', exact: true }).click();
     await expect(page.locator(`${OVERLAY} .bgd-audio-guard`)).toBeVisible();
     expect(draftCalls(await babel.state())).toHaveLength(0);
-    await page.getByRole('button', { name: 'Continue Text Only', exact: true }).click();
+    await page.getByRole('button', { name: 'Continue without audio', exact: true }).click();
     await ready(page);
     const call = draftCalls(await babel.state()).find((item) => item.path === STREAM);
     expect(call.files).toEqual([]);
@@ -262,9 +262,9 @@ test.describe('Gold audio decisions', () => {
   test('partial audio requires an explicit decision and sends only the captured lane', async ({ page, babel }) => {
     await configure(page, babel, { audioInputEnabled: true }, { audio: { ...speechForInference(babel), laneCount: 1 } });
     await page.locator(WAND).click();
-    await expect(page.locator(`${OVERLAY} .bgd-audio-guard`)).toContainText('Only 1 of 2 speaker lane(s)');
+    await expect(page.locator(`${OVERLAY} .bgd-audio-guard`)).toContainText('Captured audio for 1 of 2 speakers');
     expect(draftCalls(await babel.state())).toHaveLength(0);
-    await page.getByRole('button', { name: 'Use Captured Audio', exact: true }).click();
+    await page.getByRole('button', { name: 'Use captured audio', exact: true }).click();
     await ready(page);
     const call = draftCalls(await babel.state()).find((item) => item.path === STREAM);
     expect([call.files[0].speakerKey, call.files[0].trackLabel]).toContain(call.body.rows[0].speakerKey);
@@ -275,7 +275,7 @@ test.describe('Gold audio decisions', () => {
     await configure(page, babel, { openRouterApiKey: '' });
     const original = await values(page);
     await page.locator(WAND).click();
-    await expect(page.locator(`${OVERLAY} .bgd-status[data-error="true"]`)).toContainText('OpenRouter API key is required');
+    await expect(page.locator(`${OVERLAY} .bgd-status[data-error="true"]`)).toContainText('OpenRouter API key');
     expect(draftCalls(await babel.state())).toHaveLength(0);
     expect(await values(page)).toEqual(original);
   });

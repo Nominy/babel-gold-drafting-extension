@@ -35,8 +35,8 @@ function unavailableReason(error: unknown, fallback: string): string {
 }
 
 function exhaustedRetriesReason(error: Error | null): string {
-  return unavailableReason(error, `Word timestamp generation failed after ${MAX_AUTOMATIC_RETRIES + 1} attempts. ` +
-    'Check your remote endpoint in Gold Drafting settings, then regenerate timestamps from the Gold Drafting panel.');
+  return unavailableReason(error, 'Couldn’t create timestamps. ' +
+    'Check the remote server in settings, then regenerate.');
 }
 
 type TimingTaskState = {
@@ -325,7 +325,7 @@ export class L0TimingService {
       state.error = error instanceof Error ? error : new Error(String(error));
       if (isBrowserLocalMode(settings) || job.audioVariantKey) {
         state.failureCount = MAX_AUTOMATIC_RETRIES + 1;
-        publishL0TimingAvailability({ taskId, status: 'unavailable', error: unavailableReason(state.error, 'Word timestamp generation failed.') });
+        publishL0TimingAvailability({ taskId, status: 'unavailable', error: unavailableReason(state.error, 'Couldn’t create timestamps.') });
       } else {
         console.error(`[Babel Gold] word timing attempt ${state.failureCount + 1} failed for task ${taskId}.`, error);
         this.scheduleRetry(taskId, state);
@@ -403,10 +403,10 @@ export class L0TimingService {
     const pathname = this.dependencies.currentPathname();
     signal?.throwIfAborted();
     if (this.dependencies.isAudioSelectionReady?.() === false) {
-      throw new Error('Audio enhancement is preparing or switching. Wait for the selected audio to finish loading, then generate again.');
+      throw new Error('Audio is still loading. Wait, then try again.');
     }
     const saved = await this.dependencies.getSettings();
-    if (this.engine(saved) !== this.engine(settings)) throw new Error('The execution location or remote endpoint changed while waiting for E2E timing.');
+    if (this.engine(saved) !== this.engine(settings)) throw new Error('Settings changed. Try again.');
     // CacheStorage here belongs to the task website, not the extension. The
     // extension-origin inference worker validates the current tested bundle
     // in ensureCurrentBundle() before any learned computation.
@@ -416,7 +416,7 @@ export class L0TimingService {
       this.isTaskCurrent(taskId) && this.dependencies.isAudioSelectionReady?.() !== false &&
       this.isOwnerCurrent(taskId, state);
     const changedError = () => signal?.aborted ? signal.reason as Error :
-      new Error('The task or execution location changed while waiting for E2E timing.');
+      new Error('The task or settings changed. Try again.');
     if (!isCurrent()) throw changedError();
     if (publishPlayback && state.completed && this.draftTiming?.taskId === taskId) {
       state.publishPlayback = true;
@@ -434,7 +434,7 @@ export class L0TimingService {
         if (!isCurrent()) throw changedError();
         if (alreadyExplicit) {
           if (state.error) throw state.error;
-          if (!state.completed) throw new Error(`L0 timing for task ${taskId} is unavailable.`);
+          if (!state.completed) throw new Error('Timestamps aren’t available for this task.');
           return;
         }
         if (completed()) return;
@@ -444,7 +444,7 @@ export class L0TimingService {
       await this.waitWithOwnership(attempt, isCurrent, changedError, signal);
       if (!isCurrent()) throw changedError();
       if (state.error) throw state.error;
-      if (!state.completed) throw new Error(`L0 timing for task ${taskId} is unavailable.`);
+      if (!state.completed) throw new Error('Timestamps aren’t available for this task.');
       return;
     }
   }
@@ -475,7 +475,7 @@ export class L0TimingService {
 
   async recoverLocalTiming(settings: ExtensionSettings, job: TranscriptJob): Promise<void> {
     const taskId = buildCanonicalTaskIdentity(job);
-    if (!isBrowserLocalMode(settings) || !this.isTaskCurrent(taskId)) throw new Error('The local task changed while recovering its acoustic cache.');
+    if (!isBrowserLocalMode(settings) || !this.isTaskCurrent(taskId)) throw new Error('The task changed. Try again.');
     const state = this.getTaskState(taskId, settings);
     state.completed = false;
     state.failureCount = 0;
@@ -483,12 +483,12 @@ export class L0TimingService {
     state.retryNotBefore = 0;
     publishL0TimingAvailability({ taskId, status: 'preparing' });
     await this.waitForTiming(job, settings);
-    if (!this.isTaskCurrent(taskId)) throw new Error('The task changed while recovering local timing.');
+    if (!this.isTaskCurrent(taskId)) throw new Error('The task changed. Try again.');
   }
 
   async generateLocalDraft(settings: ExtensionSettings, job: TranscriptJob) {
     const taskId = buildCanonicalTaskIdentity(job);
-    if (!this.isTaskCurrent(taskId)) throw new Error('The task changed while drafting.');
+    if (!this.isTaskCurrent(taskId)) throw new Error('The task changed. Try again.');
     try {
       return await this.dependencies.requestLocalDraft(settings, job);
     } catch (error) {
@@ -521,7 +521,7 @@ export class L0TimingService {
       if (this.isTaskCurrent(taskId)) {
         publishL0TimingAvailability({
           taskId, status: 'unavailable',
-          error: unavailableReason(error, 'The timestamp request failed. Regenerate timestamps from the Gold Drafting panel.')
+          error: unavailableReason(error, 'Couldn’t create timestamps. Try again.')
         });
         console.error('[Babel Gold] explicit timing request failed.', error);
       }
@@ -577,8 +577,8 @@ export class L0TimingService {
       if (isL0TimingStatusProgress(progress)) status.progress = progress;
     }
     if (availability.status === 'unavailable') {
-      status.error = unavailableReason(availability.error, 'Word timestamps are unavailable for this task. ' +
-        'Regenerate timestamps from the Gold Drafting panel; if this keeps happening, check for a Gold Drafting update.');
+      status.error = unavailableReason(availability.error, 'Timestamps aren’t available. ' +
+        'Regenerate them; if this keeps happening, update Gold Drafting.');
     }
     if (!isL0TimingStatus(status)) return;
     this.statusBaseTaskId = base.taskId;
@@ -614,22 +614,22 @@ export function enableL0TimingAudioCapture(): void {
 let activeTimingService: L0TimingService | null = null;
 
 export function getCurrentL0TimingGeneration(): number {
-  if (!activeTimingService) throw new Error('L0 timing service is not initialized.');
+  if (!activeTimingService) throw new Error('Timestamps aren’t ready. Reload the page.');
   return activeTimingService.generationId;
 }
 
 export function waitForCurrentL0Timing(job: TranscriptJob, settings: ExtensionSettings, signal?: AbortSignal): Promise<void> {
-  if (!activeTimingService) throw new Error('L0 timing service is not initialized.');
+  if (!activeTimingService) throw new Error('Timestamps aren’t ready. Reload the page.');
   return activeTimingService.waitForTiming(job, settings, { signal });
 }
 
 export function recoverCurrentLocalL0Timing(settings: ExtensionSettings, job: TranscriptJob): Promise<void> {
-  if (!activeTimingService) throw new Error('L0 timing service is not initialized.');
+  if (!activeTimingService) throw new Error('Timestamps aren’t ready. Reload the page.');
   return activeTimingService.recoverLocalTiming(settings, job);
 }
 
 export function generateCurrentLocalL0Draft(settings: ExtensionSettings, job: TranscriptJob) {
-  if (!activeTimingService) throw new Error('L0 timing service is not initialized.');
+  if (!activeTimingService) throw new Error('Timestamps aren’t ready. Reload the page.');
   return activeTimingService.generateLocalDraft(settings, job);
 }
 

@@ -136,7 +136,7 @@ export async function generateL0SegmentDraft(
   });
   const responsePayload = await parseResponsePayload(response);
   if (!response.ok) {
-    throw new Error(`L0 segment drafting failed: ${parseErrorMessage(response.status, responsePayload)}`);
+    throw new Error(`Couldn’t draft this segment. Try again. (${parseErrorMessage(response.status, responsePayload)})`);
   }
   const parsed = parseL0DraftResponse(responsePayload);
   assertRemoteModelResult(parsed.models, capability);
@@ -172,11 +172,11 @@ export async function generateL0Draft(
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Could not reach L0 drafting endpoint ${endpoint}: ${message}`);
+    throw new Error(`Couldn’t reach the drafting server. Check your connection and the server address in Gold settings. (${message})`);
   }
   const responsePayload = await parseResponsePayload(response);
   if (!response.ok) {
-    throw new Error(`L0 drafting failed: ${parseErrorMessage(response.status, responsePayload)}`);
+    throw new Error(`Drafting failed. Try again. (${parseErrorMessage(response.status, responsePayload)})`);
   }
   const parsed = parseL0DraftResponse(responsePayload);
   assertRemoteModelResult(parsed.models, capability);

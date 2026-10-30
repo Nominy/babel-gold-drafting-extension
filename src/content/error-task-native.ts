@@ -81,7 +81,7 @@ function currentTask(documentRef: Document): NativeErrorTask | null {
       typeof annotation.id !== 'string' || typeof annotation.processedRecordingId !== 'string' ||
       typeof annotation.startTimeInSeconds !== 'number' || typeof annotation.endTimeInSeconds !== 'number' ||
       diff.segmentId !== annotation.id) {
-    throw new NativeErrorTaskError('invalid-task', 'Babel did not supply a matching error ID and target segment.');
+    throw new NativeErrorTaskError('invalid-task', 'Couldn’t match this error to a segment. Reload the page.');
   }
   const snapshot: ErrorTaskSnapshot = {
     identity: { reviewActionId: props.reviewActionId, diffId: diff.id, annotationId: annotation.id, trackId: annotation.processedRecordingId },
@@ -104,7 +104,7 @@ function questionnaire(task: NativeErrorTask) {
       for (let hook = fiber.memoizedState; hook; hook = hook.next) {
         const state = hook.memoizedState;
         if (choicesState(state) && typeof hook.queue?.dispatch === 'function') {
-          if (found) throw new NativeErrorTaskError('unsupported-form', 'More than one native questionnaire owns this task.');
+          if (found) throw new NativeErrorTaskError('unsupported-form', 'More than one questionnaire is open. Reload the page.');
           // Verified lP useState queue; React supplies the functional state dispatcher.
           const dispatch = hook.queue.dispatch as ChoiceDispatch;
           found = { state, dispatch };
@@ -113,7 +113,7 @@ function questionnaire(task: NativeErrorTask) {
     }
     for (let child = fiber.child; child; child = child.sibling) pending.push(child);
   }
-  if (!found || task.snapshot.readOnly) throw new NativeErrorTaskError('read-only', 'The current native questionnaire is not editable.');
+  if (!found || task.snapshot.readOnly) throw new NativeErrorTaskError('read-only', 'This questionnaire can’t be edited.');
   return found;
 }
 
@@ -123,10 +123,10 @@ export function encodeErrorTaskWav(buffer: AudioBuffer, range: { startSeconds: n
   if (!Number.isInteger(rate) || rate < 8000 || rate > 96000 || buffer.numberOfChannels < 1 || buffer.numberOfChannels > 8 ||
       !Number.isFinite(range.startSeconds) || !Number.isFinite(range.endSeconds) || range.startSeconds < 0 ||
       range.endSeconds <= range.startSeconds || range.endSeconds - range.startSeconds > 10.001 || range.endSeconds > buffer.duration + 0.001) {
-    throw new NativeErrorTaskError('invalid-audio', 'The selected native audio window is invalid or exceeds ten seconds.');
+    throw new NativeErrorTaskError('invalid-audio', 'The audio clip is invalid or longer than 10 seconds.');
   }
   const first = Math.floor(range.startSeconds * rate), last = Math.min(buffer.length, Math.floor(range.endSeconds * rate), first + rate * 10);
-  if (last <= first) throw new NativeErrorTaskError('invalid-audio', 'The selected native audio window is empty.');
+  if (last <= first) throw new NativeErrorTaskError('invalid-audio', 'The audio clip is empty.');
   const bytes = new Uint8Array(44 + (last - first) * 2), view = new DataView(bytes.buffer);
   for (const [offset, text] of [[0, 'RIFF'], [8, 'WAVE'], [12, 'fmt '], [36, 'data']] as const) {
     for (let index = 0; index < text.length; index++) bytes[offset + index] = text.charCodeAt(index);
@@ -157,7 +157,7 @@ export function registerErrorTaskNativeBridge(documentRef: Document = document):
     if (!lease || !current || !sameErrorTaskIdentity(current.snapshot.identity, lease.task.snapshot.identity) ||
         current.snapshot.projectId !== lease.task.snapshot.projectId ||
         current.diff !== lease.task.diff || !lease.binding.isCurrent() || lease.wave.getDecodedData() !== lease.buffer) {
-      throw new NativeErrorTaskError('stale-source', 'The task, diff, or audio changed. Align this diff again before filling choices.');
+      throw new NativeErrorTaskError('stale-source', 'The task, diff, or audio changed. Try again.');
     }
     return { lease, current };
   };
@@ -165,7 +165,7 @@ export function registerErrorTaskNativeBridge(documentRef: Document = document):
     const task = currentTask(documentRef);
     if (request.operation === 'snapshot') return task?.snapshot ?? null;
     if (!task || request.identity && !sameErrorTaskIdentity(request.identity, task.snapshot.identity)) {
-      throw new NativeErrorTaskError('stale-task', 'The error-categorization task changed.');
+      throw new NativeErrorTaskError('stale-task', 'The task changed.');
     }
     const key = JSON.stringify(task.snapshot.identity);
     if (scope !== key) { leases.clear(); aligned = null; scope = key; }
@@ -179,15 +179,15 @@ export function registerErrorTaskNativeBridge(documentRef: Document = document):
       let range = request.audioRange ?? estimateErrorDiffClip(task.snapshot.diff, task.snapshot.segment);
       if (request.audioRange && (range.startSeconds < task.snapshot.segment.startSeconds - 1 / buffer.sampleRate ||
           range.endSeconds > task.snapshot.segment.endSeconds + 1 / buffer.sampleRate)) {
-        throw new NativeErrorTaskError('invalid-audio', 'The requested alignment window is outside the native target segment.');
+        throw new NativeErrorTaskError('invalid-audio', 'The clip is outside this segment.');
       }
       let baseline: NativeChoices | undefined;
       if (request.purpose === 'draft') {
-        if (!aligned) throw new NativeErrorTaskError('alignment-required', 'Align the diff audio before requesting Initial fill.');
+        if (!aligned) throw new NativeErrorTaskError('alignment-required', 'Wait for the audio to be found, then try again.');
         owned(aligned.captureId);
         range = { startSeconds: aligned.alignment.contextStartSeconds, endSeconds: aligned.alignment.contextEndSeconds };
         baseline = questionnaire(task).state;
-      } else if (request.purpose !== 'align') throw new NativeErrorTaskError('invalid-request', 'Unknown error-task capture purpose.');
+      } else if (request.purpose !== 'align') throw new NativeErrorTaskError('invalid-request', 'Invalid request.');
       const audio = encodeErrorTaskWav(buffer, range), captureId = crypto.randomUUID();
       if (leases.size >= 8) leases.delete(leases.keys().next().value!);
       leases.set(captureId, { task, binding, wave: wave!, buffer, audio, baseline });
@@ -197,7 +197,7 @@ export function registerErrorTaskNativeBridge(documentRef: Document = document):
       const { lease } = owned(request.captureId);
       const value = request.alignment;
       if (!validErrorDiffAlignment(value) || value.contextStartSeconds < lease.audio.startSeconds - 0.001 ||
-          value.contextEndSeconds > lease.audio.endSeconds + 0.001) throw new NativeErrorTaskError('invalid-alignment', 'Alignment is outside the captured source audio.');
+          value.contextEndSeconds > lease.audio.endSeconds + 0.001) throw new NativeErrorTaskError('invalid-alignment', 'The words fall outside the captured audio.');
       cropAlignedErrorDiffContext(lease.task.snapshot.diff, value);
       aligned = { captureId: request.captureId, alignment: value };
       return { aligned: true };
@@ -205,10 +205,10 @@ export function registerErrorTaskNativeBridge(documentRef: Document = document):
     if (request.operation === 'apply') {
       const { lease, current } = owned(request.captureId), draft = parseErrorLabelDraft(request.draft);
       const form = questionnaire(current), baseline = lease.baseline;
-      if (!baseline || form.state !== baseline) throw new NativeErrorTaskError('answers-changed', 'You changed the questionnaire while Initial fill was running. Nothing was overwritten.');
+      if (!baseline || form.state !== baseline) throw new NativeErrorTaskError('answers-changed', 'You edited the choices during Initial fill. Nothing was overwritten.');
       const whole = baseline.capturesWholeError ?? draft.capturesWholeError;
       const categories = baseline.categoryKeys.length ? baseline.categoryKeys : whole ? draft.categoryKeys : baseline.categoryKeys;
-      if (whole && !validErrorTaskCategories(categories)) throw new NativeErrorTaskError('incompatible-draft', 'The model’s categories do not fit your existing first answer. Your choices were left unchanged.');
+      if (whole && !validErrorTaskCategories(categories)) throw new NativeErrorTaskError('incompatible-draft', 'The suggestion conflicts with your first answer. Your choices weren’t changed.');
       const next: NativeChoices = { ...baseline, capturesWholeError: whole,
         meaningChanged: whole ? baseline.meaningChanged ?? draft.meaningChanged : baseline.meaningChanged,
         humanTranscriptWrong: whole ? baseline.humanTranscriptWrong ?? draft.humanTranscriptWrong : baseline.humanTranscriptWrong,
@@ -225,18 +225,18 @@ export function registerErrorTaskNativeBridge(documentRef: Document = document):
       };
       stop = subscribeBabelEditorCommits(() => {
         try {
-          if (disposed) throw new Error('The native bridge was released.');
+          if (disposed) throw new Error('The page changed. Try again.');
           const latest = questionnaire(owned(request.captureId).current).state;
           if (latest === next) finish();
-          else if (latest !== baseline) finish(new NativeErrorTaskError('answers-changed', 'The questionnaire changed before Initial fill could commit.'));
-        } catch (error) { finish(error instanceof Error ? error : new Error('Native questionnaire verification failed.')); }
+          else if (latest !== baseline) finish(new NativeErrorTaskError('answers-changed', 'The choices changed during Initial fill. Nothing was overwritten.'));
+        } catch (error) { finish(error instanceof Error ? error : new Error('Couldn’t confirm the fill. Check the choices.')); }
       }, documentRef);
-      timer = window.setTimeout(() => finish(new NativeErrorTaskError('commit-timeout', 'The native questionnaire did not confirm Initial fill. Check its visible choices.')), 2000);
+      timer = window.setTimeout(() => finish(new NativeErrorTaskError('commit-timeout', 'Couldn’t confirm the fill. Check the choices.')), 2000);
       try { form.dispatch(previous => previous === baseline ? next : previous); }
-      catch (error) { finish(error instanceof Error ? error : new Error('Native questionnaire update failed.')); }
+      catch (error) { finish(error instanceof Error ? error : new Error('Couldn’t update the choices.')); }
       return promise;
     }
-    throw new NativeErrorTaskError('invalid-request', 'Unknown error-task bridge operation.');
+    throw new NativeErrorTaskError('invalid-request', 'Invalid request.');
   };
   const receive = (event: Event) => {
     if (disposed || event.target !== documentRef || !(event instanceof CustomEvent) || typeof event.detail !== 'string') return;
@@ -247,7 +247,7 @@ export function registerErrorTaskNativeBridge(documentRef: Document = document):
       detail: JSON.stringify({ version: 1, requestId: request.requestId, ok: true, result })
     })), error => documentRef.dispatchEvent(new CustomEvent(ERROR_TASK_NATIVE_RESPONSE, {
       detail: JSON.stringify({ version: 1, requestId: request.requestId, ok: false,
-        error: { code: error instanceof NativeErrorTaskError ? error.code : 'native-failed', message: error instanceof Error ? error.message : 'Native error-task operation failed.' } })
+        error: { code: error instanceof NativeErrorTaskError ? error.code : 'native-failed', message: error instanceof Error ? error.message : 'Initial fill failed.' } })
     })));
   };
   documentRef.addEventListener(ERROR_TASK_NATIVE_REQUEST, receive);

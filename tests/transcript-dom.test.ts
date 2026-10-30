@@ -162,7 +162,7 @@ for (const boundary of ['task', 'text', 'speaker', 'start', 'end', 'deleted', 'a
 for (const rows of [[...rewritten, rewritten[0]], [...rewritten, { ...rewritten[0], rowId: 'missing' }]]) {
   test('duplicate or unknown draft rows cannot cause a partial apply', async (t) => {
     const fixture = installNative(t);
-    await assert.rejects(applyDraftRows(rows, captureTranscriptJob()), /duplicate or unknown/);
+    await assert.rejects(applyDraftRows(rows, captureTranscriptJob()), /doesn’t match this transcript/);
     assert.deepEqual(fixture.writes, []);
   });
 }
@@ -212,7 +212,7 @@ test('committed audio variants partition task cache identity and stale-source dr
   publish();
   const enhanced = buildCanonicalTaskIdentity(captureTranscriptJob());
   assert.notEqual(enhanced, originalIdentity);
-  await assert.rejects(applyDraftRows(rewritten, original), /audio source changed/);
+  await assert.rejects(applyDraftRows(rewritten, original), /audio changed/);
   state.revision += 1;
   state.status = 'switching';
   state.desiredStrength = 35;
@@ -357,7 +357,7 @@ test('navigation during the pending-edit commit wait prevents every draft mutati
   fixture.pendingTextById.a = 'Uncommitted edit.';
   const pending = applyDraftRows(rewritten, captureTranscriptJob());
   fixture.bindings.reviewActionId = 'different-native-task';
-  await assert.rejects(pending, /task or audio source changed/);
+  await assert.rejects(pending, /task or audio changed/);
   assert.deepEqual(fixture.writes, []);
 });
 
@@ -380,7 +380,7 @@ test('rollback never undoes an unrelated same-depth command after native history
     originalChange('a', 'New independent user edit.');
     throw new Error('Second native write failed after an independent command.');
   };
-  await assert.rejects(applyDraftRows(rewritten, captureTranscriptJob()), /native history changed before rollback/);
+  await assert.rejects(applyDraftRows(rewritten, captureTranscriptJob()), /nothing was undone/);
   assert.equal(fixture.annotations[0].content, 'New independent user edit.');
   assert.equal(fixture.annotations[1].content, 'da');
   assert.equal(fixture.history.undoStack.length, 1);
@@ -410,7 +410,7 @@ test('same-depth history ABA during the native commit wait cannot roll back a ne
   fixture.history.undo();
   fixture.bindings.panel.onChangeAnnotationContent('b', 'Independent edit during commit acknowledgement.');
   assert.equal(fixture.history.undoStack.length, 2);
-  await assert.rejects(pending, /native history changed before rollback/);
+  await assert.rejects(pending, /nothing was undone/);
   assert.equal(fixture.annotations[0].content, rewritten[0].rewrittenText);
   assert.equal(fixture.annotations[1].content, 'Independent edit during commit acknowledgement.');
   assert.equal(fixture.history.undoStack.length, 2);

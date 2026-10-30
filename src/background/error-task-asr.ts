@@ -22,7 +22,7 @@ export function snapshotErrorTaskAsrSettings(settings: ExtensionSettings): Exten
       snapshot.l0CustomBaseUrl = getRemoteInferenceBaseUrl({ ...snapshot,
         l0CustomBaseUrl: snapshot.l0CustomBaseUrl.trim() || PUBLIC_L0_BASE_URL });
     } catch {
-      throw new ErrorTaskError('remote-unavailable', 'The configured Remote ASR address is invalid. No audio was uploaded.');
+      throw new ErrorTaskError('remote-unavailable', 'The remote server address is invalid. Fix it in settings. No audio was uploaded.');
     }
   }
   return Object.freeze(snapshot);

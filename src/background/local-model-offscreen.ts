@@ -196,8 +196,8 @@ export function createVolunteerLifecycle(dependencies: VolunteerLifecycleDepende
         enabled = !IS_DEV_LOCAL_MODEL && settings.volunteerInferenceEnabled;
         if (!enabled) {
           state = { state: 'disabled', detail: IS_DEV_LOCAL_MODEL
-            ? 'Own-task e2e-tag WebGPU trial; the shared coordinator is not enabled.'
-            : 'Swarm participation is off; local models remain available for your own tasks.' };
+            ? 'Not available in this test build.'
+            : 'Turned off in settings.' };
           if (await dependencies.hasDocument()) {
             await dependencies.sendMessage({ type: 'babel-l0-volunteer', target: 'offscreen', action: 'stop' });
           }
@@ -217,7 +217,7 @@ export function createVolunteerLifecycle(dependencies: VolunteerLifecycleDepende
   async function status(): Promise<VolunteerStatus> {
     if (!enabled || state.state === 'disabled' || state.state === 'error') return state;
     try {
-      if (!(await dependencies.hasDocument())) return { state: 'error', detail: 'Local model worker document is unavailable.' };
+      if (!(await dependencies.hasDocument())) return { state: 'error', detail: 'Couldn’t start. Reload the extension.' };
       return await dependencies.sendMessage({ type: 'babel-l0-volunteer', target: 'offscreen', action: 'status' });
     } catch (error) {
       return { state: 'error', detail: error instanceof Error ? error.message : String(error) };

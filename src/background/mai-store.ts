@@ -12,7 +12,7 @@ export function createMaiResultStore(): MaiStore {
       const request = indexedDB.open('babel-gold-drafting-mai', 1);
       request.onupgradeneeded = () => { request.result.createObjectStore('results'); };
       request.onsuccess = () => { resolve(request.result); };
-      request.onerror = () => { reject(new Error('MAI result storage is unavailable.')); };
+      request.onerror = () => { reject(new Error('Couldn’t open saved results. Reload the extension.')); };
       database = promise;
       database.catch(() => { database = undefined; });
     }
@@ -25,7 +25,7 @@ export function createMaiResultStore(): MaiStore {
       const transaction = db.transaction('results', 'readonly');
       const request = transaction.objectStore('results').get(key);
       request.onsuccess = () => { resolve(request.result as T | undefined); };
-      request.onerror = () => { reject(new Error('Could not read the MAI native result cache.')); };
+      request.onerror = () => { reject(new Error('Couldn’t read saved results.')); };
       return promise;
     },
     async set<T>(key: string, value: T): Promise<void> {
@@ -34,7 +34,7 @@ export function createMaiResultStore(): MaiStore {
       const transaction = db.transaction('results', 'readwrite');
       transaction.objectStore('results').put(value, key);
       transaction.oncomplete = () => { resolve(); };
-      transaction.onerror = transaction.onabort = () => { reject(new Error('Could not retain the MAI native result cache.')); };
+      transaction.onerror = transaction.onabort = () => { reject(new Error('Couldn’t save results.')); };
       return promise;
     }
   };

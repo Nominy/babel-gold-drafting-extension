@@ -58,7 +58,7 @@ export function assertLocalModelTestEvidence(
           !Number.isSafeInteger(graph.verifiedRuns) || graph.verifiedRuns < 1 ||
           !Number.isSafeInteger(graph.executedRuns) || graph.executedRuns !== graph.verifiedRuns;
       })) {
-    throw new Error('The test did not prove complete local e2e-tag model WebGPU execution with the current bundle. No local activation or cloud fallback occurred.');
+    throw new Error('The test didn’t fully run on your GPU. Download the models again, then retest.');
   }
 }
 
@@ -76,7 +76,7 @@ async function requestHostPermission(baseUrl: string, purpose: string): Promise<
   const originPattern = `${new URL(baseUrl).origin}/*`;
   const granted = await chrome.permissions.request({ origins: [originPattern] });
   if (!granted) {
-    throw new Error(`Host access is required to ${purpose}: ${originPattern}`);
+    throw new Error(`Chrome needs access to ${originPattern} to ${purpose}. Allow it and try again.`);
   }
 }
 function formatByteCount(bytes: number): string {
@@ -122,8 +122,8 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
   const volunteerInferenceEnabledInput = requireElement<HTMLInputElement>('#volunteerInferenceEnabled');
   const volunteerLabel = document.querySelector<HTMLElement>('[data-role="volunteer-label"]');
   const volunteerDescription = document.querySelector<HTMLElement>('[data-role="volunteer-description"]');
-  if (volunteerLabel) volunteerLabel.textContent = "Volunteer GPU for other users' enhancement and L0 replacement";
-  if (volunteerDescription) volunteerDescription.textContent = 'Off for new installs. This permits downloading other users’ Original audio and using your GPU/network. L0 replacement requires the current installed bundle and a passed WebGPU test; enhancement is admitted independently. It does not upload your own tasks. Save Settings to apply.';
+  if (volunteerLabel) volunteerLabel.textContent = "Lend my GPU to other users";
+  if (volunteerDescription) volunteerDescription.textContent = 'Processes other users’ audio on this PC. Uses your GPU and network. Off by default.';
   const localModelDownloadButton = requireElement<HTMLButtonElement>('[data-role="local-model-download"]');
   const localModelStopButton = requireElement<HTMLButtonElement>('[data-role="local-model-stop"]');
   const localModelRemoveButton = requireElement<HTMLButtonElement>('[data-role="local-model-remove"]');
@@ -169,36 +169,24 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     if (localModelNotice) {
       localModelStatusElement.textContent = localModelNotice;
     } else if (localModelStatus.state === 'ready') {
-      const e2e = localModelStatus.source?.e2e;
       localModelStatusElement.textContent =
-        `Local e2e-tag model ${INFERENCE_RELEASE.id} — ${formatByteCount(localModelStatus.totalBytes)} verified and cached. ` +
-        (localModelStatus.tested ? 'WebGPU audio test passed for this bundle.' : 'Run the WebGPU audio test before use.') +
-        ` Checkpoint ${e2e?.checkpointSha256 ?? 'unknown'}; graph ${e2e?.graphSha256 ?? 'unknown'}.`;
+        `Models ready (${formatByteCount(localModelStatus.totalBytes)}). ` +
+        (localModelStatus.tested ? 'Test passed.' : 'Run a test before use.');
     } else if (localModelStatus.state === 'downloading') {
-      const currentPath = localModelStatus.currentPath ? ` (${localModelStatus.currentPath})` : '';
       localModelStatusElement.textContent =
         `${localModelPhase === 'verifying' ? 'Verifying' : localModelPhase === 'saving' ? 'Saving' : 'Downloading'} ${formatByteCount(localModelStatus.completedBytes)} of ` +
-        `${formatByteCount(localModelStatus.totalBytes)}${currentPath}`;
+        `${formatByteCount(localModelStatus.totalBytes)}…`;
     } else if (localModelStatus.state === 'stopped') {
       localModelStatusElement.textContent =
-        'Download stopped. Verified chunks are retained; click Download models to resume. No partial bundle was activated.';
+        'Download stopped. Click Download to resume.';
     } else if (localModelStatus.state === 'error') {
       localModelStatusElement.textContent =
-        localModelStatus.error || 'Local model setup failed. Click Download models to retry.';
+        localModelStatus.error || 'Setup failed. Click Download to try again.';
     } else {
-      localModelStatusElement.textContent = 'Not installed. Download the shared GigaAM E2E model bundle, then pass its WebGPU audio test. No LLM or API key is required for ASR. Hardware WebGPU is required.';
+      localModelStatusElement.textContent = 'Not installed. Download the models, then run a test.';
     }
-    const verification = localModelStatus.verification;
-    if (verification) {
-      const warning = verification.validationOnly ? `${PRIVATE_LOCAL_VALIDATION_NOTICE} ` : '';
-      const lm = verification.lmBackendTestedClips === undefined ? '' :
-        ` Shipped-LM cross-backend exact: ${verification.lmBackendPassedClips}/${verification.lmBackendTestedClips} (diagnostic, not quality approval).`;
-      const approval = verification.approvalMethod === 'explicit-owner-test-drive-approval' ||
-        verification.approvalMethod === 'explicit-owner-reviewed-metrics-approval'
-        ? ' Owner-approved release; benchmark figures are historical, not fresh automated native acceptance.' : '';
-      localModelStatusElement.textContent = `${warning}${localModelStatusElement.textContent} ` +
-        `Profile ${verification.profile}; strictNumericPass:${verification.strictNumericPass}; productionApproved:${verification.productionApproved}; ` +
-        `strict comparisons ${verification.strictComparisonPassedClips}/${verification.evaluatedClips}.${lm}${approval}`;
+    if (localModelStatus.verification?.validationOnly) {
+      localModelStatusElement.textContent = `${PRIVATE_LOCAL_VALIDATION_NOTICE} ${localModelStatusElement.textContent}`;
     }
   };
   const refreshLocalModelStatus = async (): Promise<void> => {
@@ -237,7 +225,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
   const refreshVolunteerStatus = async (): Promise<void> => {
     if (!showsLocalModels()) return;
     if (IS_DEV_LOCAL_MODEL) {
-      volunteerStatusElement.textContent = 'Own-task WebGPU trial; shared coordinator not enabled. Your stored volunteer preference is preserved, but no shared jobs run in this dev build.';
+      volunteerStatusElement.textContent = 'Volunteering isn’t available in this test build.';
       volunteerStatusElement.setAttribute('role', 'status');
       return;
     }
@@ -248,10 +236,10 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
       const selected = selectedLocal && volunteerInferenceEnabledInput.checked;
       const saved = savedLocal && persistedSettings.volunteerInferenceEnabled;
       volunteerStatusElement.textContent = selected && !saved
-        ? 'Volunteer: Save Settings to start volunteering.'
+        ? 'Save to start volunteering.'
         : !selected && saved
-          ? 'Volunteer: Save Settings to stop new volunteer work.'
-          : 'Volunteer: Save Settings to apply your participation preference.';
+          ? 'Save to stop volunteering.'
+          : 'Save to apply.';
       volunteerStatusElement.setAttribute('role', 'status');
       return;
     }
@@ -259,27 +247,27 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     if (!savedLocal) {
       worker = { state: 'disabled' };
     } else if (!persistedSettings.volunteerInferenceEnabled) {
-      worker = { state: 'disabled', detail: 'Swarm participation is off; local models remain available for your own tasks.' };
+      worker = { state: 'disabled' };
     } else {
       try {
         worker = dependencies.volunteerStatus
           ? await dependencies.volunteerStatus()
           : await chrome.runtime.sendMessage({ type: 'babel-l0-volunteer', target: 'background', action: 'status' });
         if (!worker || !['disabled', 'connecting', 'connected', 'busy', 'error'].includes(worker.state)) {
-          throw new Error('Worker returned an invalid status.');
+          throw new Error('Unexpected status.');
         }
       } catch (error) {
         worker = { state: 'error', detail: error instanceof Error ? error.message : String(error) };
       }
     }
     const label: Record<VolunteerStatus['state'], string> = {
-      disabled: 'Not volunteering.',
-      connecting: 'Connecting to the L0 coordinator…',
-      connected: 'Connected and available for volunteer jobs.',
-      busy: 'Busy processing a volunteer job.',
-      error: 'Disconnected from the L0 coordinator.'
+      disabled: 'Off.',
+      connecting: 'Connecting…',
+      connected: 'On. Waiting for work.',
+      busy: 'Working on a task.',
+      error: 'Disconnected. It will reconnect when it can.'
     };
-    volunteerStatusElement.textContent = `Volunteer: ${label[worker.state]}${worker.detail ? ` ${worker.detail}` : ''}`;
+    volunteerStatusElement.textContent = `Volunteering: ${label[worker.state]}${worker.detail ? ` ${worker.detail}` : ''}`;
     volunteerStatusElement.setAttribute('role', worker.state === 'error' ? 'alert' : 'status');
   };
   let localModelsInitialized = false;
@@ -339,7 +327,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     const checkStopped = (): void => {
       if (controller.signal.aborted) throw new DOMException('Download stopped', 'AbortError');
     };
-    void requestHostPermission(LOCAL_MODEL_BASE_URL, 'download the model bundle')
+    void requestHostPermission(LOCAL_MODEL_BASE_URL, 'download the models')
       .then(() => {
         checkStopped();
         void refreshVolunteerStatus();
@@ -351,26 +339,25 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
       })
       .then((readyStatus) => {
         if (readyStatus.state !== 'ready') {
-          throw new Error(readyStatus.error || 'Download ended without a verified ready bundle.');
+          throw new Error(readyStatus.error || 'Download didn’t finish. Try again.');
         }
         localModelStatus = readyStatus;
         localModelTestSucceeded = readyStatus.tested === true;
         localModelNotice = localModelTestSucceeded
-          ? 'Installation verified. The e2e-tag model WebGPU audio test has already passed for this bundle. Subsequent drafting is fully local; no LLM or API key is required.'
-          : 'Installation complete and verified; audio test not yet run. Run a short audio test of every released graph on hardware WebGPU before use. Subsequent drafting is fully local; no LLM or API key is required.';
+          ? 'Models ready. Drafting runs on this PC.'
+          : 'Download complete. Run a test before use.';
         localModelNoticeIsError = false;
       })
       .catch((error) => {
         if (error instanceof Error && error.name === 'AbortError') {
           localModelStatus = { ...localModelStatus, state: 'stopped' };
-          localModelNotice = 'Download stopped. Verified chunks are retained; click Download models to resume. No partial bundle was activated.';
+          localModelNotice = 'Download stopped. Click Download to resume.';
           localModelNoticeIsError = false;
           return;
         }
         const message = error instanceof Error ? error.message : String(error);
-        const context = `${localModelPhase ?? 'downloading'}${localModelStatus.currentPath ? ` ${localModelStatus.currentPath}` : ''}`;
         localModelStatus = { ...localModelStatus, state: 'error', error: message };
-        localModelNotice = `Model download failed (${context}): ${message}`;
+        localModelNotice = `Download failed. Check your connection and try again. (${message})`;
         localModelNoticeIsError = true;
       })
       .finally(() => {
@@ -382,19 +369,19 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
   localModelStopButton.addEventListener('click', () => {
     if (!localModelDownloadController || localModelDownloadController.signal.aborted) return;
     localModelDownloadController.abort();
-    localModelNotice = 'Stopping download… Waiting for the current network, checksum or cache operation to drain. Verified chunks will be retained for resume; no partial bundle will be activated.';
+    localModelNotice = 'Stopping…';
     localModelNoticeIsError = false;
     renderLocalModelControls();
   });
   localModelDownloadButton.addEventListener('click', installModels);
   localModelRemoveButton.addEventListener('click', async () => {
     if (!showsLocalModels() || localModelOperationRunning) return;
-    if (!(await confirmDialog({ accent: 'purple', title: 'Remove local models?', message: 'Remove the downloaded local model bundle? This PC transcription will require download and testing again; no remote fallback will be enabled.', confirmLabel: 'Remove models' }))) {
+    if (!(await confirmDialog({ accent: 'purple', title: 'Remove models?', message: 'You’ll need to download and test them again to draft on this PC.', confirmLabel: 'Remove' }))) {
       return;
     }
     if (localModelOperationRunning) return;
     localModelOperationRunning = true;
-    localModelNotice = 'Removing downloaded local models…';
+    localModelNotice = 'Removing models…';
     localModelNoticeIsError = false;
     renderLocalModelControls();
     void removeLocalModels()
@@ -402,12 +389,12 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
         localModelStatus = { state: 'not-installed', completedBytes: 0, totalBytes: 0 };
         localModelTestSucceeded = false;
         localModelTestAudioInput.value = '';
-        localModelNotice = 'Downloaded models removed. This PC transcription remains selected and requires a verified, tested bundle before use.';
+        localModelNotice = 'Models removed. Download them again to draft on this PC.';
         localModelNoticeIsError = false;
       })
       .catch((error) => {
         const message = error instanceof Error ? error.message : String(error);
-        localModelNotice = `Could not remove local models: ${message} Try again or reload the options page.`;
+        localModelNotice = `Couldn’t remove models. Reload this page and try again. (${message})`;
         localModelNoticeIsError = true;
       })
       .finally(() => {
@@ -417,16 +404,16 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
   });
   const runLocalModelTest = async (file: File): Promise<void> => {
     if (file.size === 0 || (!file.type.startsWith('audio/') && !file.name.toLowerCase().endsWith('.wav'))) {
-      throw new Error('Choose a non-empty WAV or another supported audio file.');
+      throw new Error('Choose an audio file.');
     }
-    localModelNotice = 'Decoding this sample and testing the local e2e-tag model on WebGPU…';
+    localModelNotice = 'Testing…';
     renderLocalModelControls();
     const descriptor = await getCachedBundleDescriptor(LOCAL_MODEL_BASE_URL);
-    if (!descriptor) throw new Error('Download and verify the local e2e-tag model bundle before testing.');
+    if (!descriptor) throw new Error('Download the models first.');
     const result = await dependencies.transcribeAudio(file, { maxDurationSeconds: MAX_TEST_AUDIO_SECONDS });
     assertLocalModelTestEvidence(result.execution, descriptor);
-    const transcript = result.text.trim() || '[No speech recognized]';
-    localModelNotice = `Test succeeded (${result.durationSeconds.toFixed(1)}s): ${transcript}`;
+    const transcript = result.text.trim() || '[no speech heard]';
+    localModelNotice = `Test passed (${result.durationSeconds.toFixed(1)}s): ${transcript}`;
     await markLocalModelWebGpuTested(LOCAL_MODEL_BASE_URL, descriptor.identity);
     localModelStatus = await getLocalModelStatus(LOCAL_MODEL_BASE_URL);
     localModelTestSucceeded = true;
@@ -441,7 +428,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
       .then(runLocalModelTest)
       .catch((error) => {
         const message = error instanceof Error ? error.message : String(error);
-        localModelNotice = `Local model test failed: ${message}`;
+        localModelNotice = `Test failed. ${message}`;
         localModelNoticeIsError = true;
       })
       .finally(() => {
@@ -453,7 +440,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     if (!showsLocalModels() || localModelOperationRunning) return;
     const file = localModelTestAudioInput.files?.[0];
     if (!file) {
-      localModelNotice = 'Choose a WAV or another supported audio file before testing.';
+      localModelNotice = 'Choose an audio file first.';
       localModelNoticeIsError = true;
       renderLocalModelControls();
       return;
@@ -462,29 +449,29 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
   });
   localModelSuppliedTestButton.addEventListener('click', () => {
     if (!showsLocalModels() || localModelOperationRunning) return;
-    localModelNotice = 'Fetching the supplied public-domain sample…';
+    localModelNotice = 'Getting the sample…';
     startLocalModelTest(async () => {
       let response: Response;
       try {
         response = await dependencies.fetchResource(LOCAL_MODEL_SAMPLE_URL);
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
-        throw new Error(`Could not fetch the supplied sample from the Babel model supplier: ${detail}`);
+        throw new Error(`Couldn’t get the sample. Check your connection and try again. (${detail})`);
       }
       if (!response.ok) {
         throw new Error(
-          `The Babel model supplier returned HTTP ${response.status} while fetching the supplied sample. Try again later.`
+          `Couldn’t get the sample (HTTP ${response.status}). Try again later.`
         );
       }
       const blob = await response.blob();
       if (blob.size === 0) {
-        throw new Error('The Babel model supplier returned an empty supplied sample. Try again later.');
+        throw new Error('The sample was empty. Try again later.');
       }
       return new File([blob], 'sample-russian-15s.wav', { type: blob.type || 'audio/wav' });
     });
   });
   saveButton.addEventListener('click', () => {
-    status.textContent = 'Saving...';
+    status.textContent = 'Saving…';
     status.setAttribute('role', 'status');
     status.setAttribute('aria-live', 'polite');
     const settingsToSave = {
@@ -508,11 +495,11 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     };
     const requestRemoteAccess = async (): Promise<void> => {
       if (settingsToSave.executionLocation === 'remote') {
-        if (!settingsToSave.l0CustomBaseUrl) throw new Error('Enter a compatible Remote GPU base URL before selecting Remote GPU.');
-        await requestHostPermission(settingsToSave.l0CustomBaseUrl, 'use the shared GigaAM E2E remote endpoint');
+        if (!settingsToSave.l0CustomBaseUrl) throw new Error('Enter a server address for Remote GPU.');
+        await requestHostPermission(settingsToSave.l0CustomBaseUrl, 'draft on the remote GPU');
       }
       if (settingsToSave.audioEnhancementBackend === 'swarm') {
-        await requestHostPermission(settingsToSave.audioEnhancementBaseUrl, 'use remote ZipEnhancer inference');
+        await requestHostPermission(settingsToSave.audioEnhancementBaseUrl, 'denoise remotely');
       }
     };
     void requestRemoteAccess()
@@ -522,7 +509,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
         writeSettingsToControls(saved);
         renderLocalModelControls();
         void renderSettings();
-        status.textContent = 'Saved. ZipEnhancer processing applies to the next enhancement; reload the current task to restart. Reload Babel tabs to pick up other settings.';
+        status.textContent = 'Saved. Reload Babel tabs to apply.';
         status.setAttribute('role', 'status');
         status.setAttribute('aria-live', 'polite');
       })

@@ -140,7 +140,7 @@ export function replaceTranscriptWithL0Rows(rows: L0DraftRow[], expected: Transc
     throw new Error('L0 replacement requires at least one returned row.');
   }
   if (!expected.taskScoped || !expected.jobId || expected.readOnly) {
-    throw new Error('L0 replacement requires a current editable native task snapshot.');
+    throw new Error('Open an editable task in Babel first.');
   }
   const requestId = createRequestId();
 
@@ -155,11 +155,11 @@ export function replaceTranscriptWithL0Rows(rows: L0DraftRow[], expected: Transc
       }
       cleanup();
       if (!event.data.ok) {
-        reject(new Error(`L0 transcript replacement failed (${event.data.reason}): ${event.data.message}`));
+        reject(new Error(`Couldn’t insert the draft. ${event.data.message} (${event.data.reason})`));
         return;
       }
       if (event.data.created.length !== rows.length) {
-        reject(new Error(`L0 transcript replacement created ${event.data.created.length} of ${rows.length} rows.`));
+        reject(new Error(`Only ${event.data.created.length} of ${rows.length} segments were inserted. Reload the task and try again.`));
         return;
       }
       const expectedRows = new Map(rows.map((row) => [row.id, row]));
@@ -182,7 +182,7 @@ export function replaceTranscriptWithL0Rows(rows: L0DraftRow[], expected: Transc
     };
     const timeoutId = window.setTimeout(() => {
       cleanup();
-      reject(new Error('Timed out waiting for Babel Helper to replace transcript segments.'));
+      reject(new Error('Timed out waiting for Babel Helper. Make sure it’s on, reload Babel, and try again.'));
     }, L0_REPLACE_TIMEOUT_MS);
 
     window.addEventListener('message', onMessage);

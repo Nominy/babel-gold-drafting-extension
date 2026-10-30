@@ -205,7 +205,7 @@ async function admitBrokerRequest(
     const tabId = Number(sender?.tab?.id);
     return Number.isSafeInteger(tabId) && tabId >= 0
       ? { tabId, fallbackAllowed: false }
-      : { response: unavailable('missing-tab', 'Audio enhancement must originate from the current Babel tab.', false) };
+      : { response: unavailable('missing-tab', 'Open the task in Babel to denoise it.', false) };
   }
   const settings = await loadSettings();
   const fallbackAllowed = request.operation === 'redistributeText' &&
@@ -235,7 +235,7 @@ async function admitBrokerRequest(
   if (isBrowserLocalMode(settings) && (request.operation === 'transcribeSegment' || request.operation === 'transcribeSegmentL0')) {
     const status = await getLocalModelStatus(LOCAL_MODEL_BASE_URL);
     if (status.state !== 'ready' || status.tested !== true) {
-      return { response: unavailable('local-models-unavailable', 'The local WebGPU e2e-tag model is not ready. Download and test it in extension Options.', false) };
+      return { response: unavailable('local-models-unavailable', 'Models aren’t ready. Download and test them in Gold Drafting settings.', false) };
     }
   }
 

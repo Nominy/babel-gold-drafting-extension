@@ -365,7 +365,7 @@ test('short-audio limits reject the complete source instead of silently transcri
   view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
   view.setUint32(40, frames * 2, true); view.setInt16(44 + (frames - 1) * 2, 127, true);
   const blob = new Blob([bytes], { type: 'audio/wav' });
-  await assert.rejects(runtime.prepareDraftAudio(blob, 1), /Choose a sample no longer than 1 seconds/);
+  await assert.rejects(runtime.prepareDraftAudio(blob, 1), /Choose one up to 1 seconds/);
   const full = await runtime.prepareDraftAudio(blob);
   assert.equal(full.durationSeconds, frames / rate);
   assert.equal(full.raw.length, Math.round(frames * 2));

@@ -50,7 +50,7 @@ async function withBrokerBackendProgress<T>(
   operation: AiBrokerInternalRequest['operation'],
   emit: ((message: AiBrokerPortMessage) => void) | undefined,
   request: () => Promise<T>,
-  waitingTarget = 'Gold Drafting backend'
+  waitingTarget = 'the server'
 ): Promise<T> {
   const startedAt = Date.now();
   const intervalId = emit
@@ -61,7 +61,7 @@ async function withBrokerBackendProgress<T>(
           event: 'backend-waiting',
           operation,
           elapsedMs,
-          message: `Still waiting for ${waitingTarget} after ${formatElapsedSeconds(elapsedMs)}.`
+          message: `Still waiting for ${waitingTarget}… ${formatElapsedSeconds(elapsedMs)}`
         });
       }, BROKER_BACKEND_PROGRESS_INTERVAL_MS)
     : null;
@@ -164,7 +164,7 @@ export async function generateConfiguredL0SegmentText(
   } catch (error) {
     if (!(error instanceof LocalModelBridgeError) || error.code !== 'timing-unavailable') throw error;
     const job = captureTranscriptJob();
-    if (buildCanonicalTaskIdentity(job) !== taskId) throw new Error('The task changed before its local acoustic cache could be recovered.');
+    if (buildCanonicalTaskIdentity(job) !== taskId) throw new Error('The task changed. Try again.');
     await recoverCurrentLocalL0Timing(settings, job);
     return generators.local(settings, taskId, targetRow, []);
   }
@@ -178,7 +178,7 @@ async function handleBrokerRequest(
   if (message.operation === 'enhanceAudio') {
     if (!emit || typeof message.taskId !== 'string' || !message.taskId.trim() ||
       Object.keys(message).some((key) => !['type', 'version', 'operation', 'requestId', 'taskId'].includes(key))) {
-      return brokerError('invalid-request', 'Audio enhancement requires a streamed request with only the native taskId.', false);
+      return brokerError('invalid-request', 'Invalid Denoise request.', false);
     }
     const isCurrent = () => {
       if (!isConnected()) return false;
@@ -187,18 +187,18 @@ async function handleBrokerRequest(
         return identity.taskScoped === true && identity.jobId === message.taskId;
       } catch { return false; }
     };
-    if (!isCurrent()) return brokerError('stale-task', 'The requested native audio task is no longer current.', false);
+    if (!isCurrent()) return brokerError('stale-task', 'The task changed. Try again.', false);
     try {
-      emit({ type: 'event', event: 'capturing-audio', operation: 'enhanceAudio', message: 'Capturing both original native audio tracks.' });
+      emit({ type: 'event', event: 'capturing-audio', operation: 'enhanceAudio', message: 'Capturing audio…' });
       const tracks = await captureOriginalAudioTracksForEnhancement();
-      if (!isCurrent()) return brokerError('stale-task', 'The native audio task changed during capture.', false);
-      emit({ type: 'event', event: 'calling-backend', operation: 'enhanceAudio', message: 'Checking the pair cache and saved ZipEnhancer preference. Remote inference sends Original recordings off-device only on a cache miss, using official GPU inference first, then the GPU swarm.' });
+      if (!isCurrent()) return brokerError('stale-task', 'The task changed. Try again.', false);
+      emit({ type: 'event', event: 'calling-backend', operation: 'enhanceAudio', message: 'Denoising… In remote mode, uncached audio is uploaded to our GPUs or volunteer GPUs.' });
       const result = await enhanceLocalAudio(message.taskId, tracks, {
         isCurrent,
         onAudioChunk: (chunk) => emit(chunk),
         onProgress: (progress) => emit({ type: 'event', event: 'enhancement-progress', operation: 'enhanceAudio', progress })
       });
-      if (!isCurrent()) return brokerError('stale-task', 'The native audio task changed before enhancement completed.', false);
+      if (!isCurrent()) return brokerError('stale-task', 'The task changed. Try again.', false);
       return result;
     } catch (error) {
       if (error instanceof LocalModelBridgeError && error.code === 'stale-task') return brokerError('stale-task', error.message, false);
@@ -219,10 +219,10 @@ async function handleBrokerRequest(
       if (!isValidL0TargetRow(row) ||
           (message.operation === 'transcribeSegmentL0' && message.taskId !== taskId) ||
           (known && known.speakerKey.trim().toLowerCase() !== row.speakerKey.trim().toLowerCase())) {
-        return brokerError('stale-task', 'The requested source or transcript task is no longer current.', false);
+        return brokerError('stale-task', 'The task changed. Try again.', false);
       }
       emit?.({ type: 'event', event: 'calling-backend', operation: message.operation,
-        message: `Using the shared GigaAM E2E model on ${isBrowserLocalMode(settings) ? 'This PC (WebGPU)' : 'Remote GPU'} with Original audio; no cloud ASR fallback.` });
+        message: `Transcribing on ${isBrowserLocalMode(settings) ? 'this PC' : 'the remote GPU'}…` });
       await waitForCurrentL0Timing(job, settings);
       const generation = getCurrentL0TimingGeneration();
       const isCurrent = async () => {
@@ -233,9 +233,9 @@ async function handleBrokerRequest(
           (isBrowserLocalMode(settings) || saved.remoteInferenceApiKey === settings.remoteInferenceApiKey) &&
           getCurrentL0TimingGeneration() === generation;
       };
-      if (!(await isCurrent())) return brokerError('stale-task', 'The task or execution location changed while preparing E2E timing.', false);
+      if (!(await isCurrent())) return brokerError('stale-task', 'The task or settings changed. Try again.', false);
       const text = await generateConfiguredL0SegmentText(settings, taskId, row);
-      if (!(await isCurrent())) return brokerError('stale-task', 'The task or execution location changed before E2E transcription completed.', false);
+      if (!(await isCurrent())) return brokerError('stale-task', 'The task or settings changed. Try again.', false);
       return message.operation === 'transcribeSegmentL0'
         ? { ok: true, provider: isBrowserLocalMode(settings) ? 'local-l0' : 'remote-e2e', result: { text } }
         : { ok: true, provider: isBrowserLocalMode(settings) ? 'browser-local' : 'remote-e2e', text,
@@ -248,17 +248,17 @@ async function handleBrokerRequest(
   const fallbackAllowed = providerAllowsLocalFallback(settings.aiBrokerProvider);
 
   if (!shouldUseRemoteBroker(settings.aiBrokerProvider)) {
-    return brokerError('provider-local-gemini-nano', 'Gold Drafting is configured to use local Gemini Nano for Helper AI.', true);
+    return brokerError('provider-local-gemini-nano', 'Gold Drafting is set to Gemini Nano for Helper AI.', true);
   }
 
   if (!settings.openRouterApiKey) {
-    return brokerError('remote-not-configured', 'Gold Drafting OpenRouter API key is not configured.', fallbackAllowed);
+    return brokerError('remote-not-configured', 'Add an OpenRouter API key in Gold Drafting settings.', fallbackAllowed);
   }
 
 
   if (message.operation === 'redistributeText') {
     if (emit) {
-      emit({ type: 'event', event: 'calling-backend', operation: message.operation, message: 'Calling Gold Drafting backend.' });
+      emit({ type: 'event', event: 'calling-backend', operation: message.operation, message: 'Working…' });
     }
     const response = await withBrokerBackendProgress(
       message.operation,

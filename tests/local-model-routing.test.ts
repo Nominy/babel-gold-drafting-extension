@@ -271,7 +271,7 @@ test('legacy settings never enable remote execution or LLM refinement; opt-in LL
   assert.equal(providerCalls, 1, 'only explicit LLM opt-in reaches Gold transport');
   assert.equal(harness.state.draftResponse, modelDraft);
   assert.equal(harness.refinementPending, true);
-  assert.ok(statuses.some(message => message.includes('Model draft retained')));
+  assert.ok(statuses.some(message => message.includes('Draft kept')));
   await harness.retryRefinement();
   assert.equal(localDraftCalls, 2, 'refinement retry never repeats completed model inference');
   assert.equal(providerCalls, 2);

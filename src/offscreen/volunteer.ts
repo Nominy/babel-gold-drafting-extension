@@ -196,7 +196,7 @@ async function executeE2ELease(lease: E2ESwarmLease, readiness: VolunteerReadine
     if (progress.phase === lastPhase && progress.completed !== progress.total && now - lastProgressAt < 500) return;
     lastProgressAt = now; lastPhase = progress.phase;
     updateStatus({ state: 'busy', jobId: lease.jobId, totalTracks: lease.payload.tracks.length,
-      detail: `L0 replacement: ${progress.phase} ${progress.completed}/${progress.total || '?'}`,
+      detail: `Drafting ${progress.completed}/${progress.total || '?'}`,
       lastActivityAt: new Date().toISOString() });
     const snapshot = { phase: progress.phase, completed: progress.completed, total: progress.total,
       ...(progress.lane ? { lane: progress.lane } : {}), ...(progress.model ? { model: progress.model } : {}) };
@@ -269,16 +269,16 @@ export function createVolunteer(dependencies: VolunteerDependencies = defaultVol
       try {
         const settings = await dependencies.settings();
         if (IS_DEV_LOCAL_MODEL) {
-          status = { state: 'disabled', detail: 'Own-task local e2e-tag WebGPU trial; the shared coordinator is not enabled.' };
+          status = { state: 'disabled', detail: 'Not available in this test build.' };
           return;
         }
         if (!settings.volunteerInferenceEnabled) {
-          status = { state: 'disabled', detail: 'Swarm participation is off; local models remain available for your own tasks.' };
+          status = { state: 'disabled', detail: 'Turned off in settings.' };
           return;
         }
         const readiness = await dependencies.ready();
         if (!readiness.enhancementModel && !readiness.e2eModel) {
-          status = { state: 'disabled', detail: 'No tested local L0 replacement or ZipEnhancer GPU capability is available.' };
+          status = { state: 'disabled', detail: 'Download and test the models first.' };
           return;
         }
         if (readiness.enhancementModel) parseEnhancementModel(readiness.enhancementModel);
@@ -307,7 +307,7 @@ export function createVolunteer(dependencies: VolunteerDependencies = defaultVol
         }, signal);
         if (response.status === 401 || response.status === 403 || response.status === 404) {
           credentials = null;
-          status = { state: 'connecting', detail: 'Re-registering with the coordinator.' };
+          status = { state: 'connecting', detail: 'Reconnecting…' };
           await dependencies.wait(2_000, signal);
           continue;
         }

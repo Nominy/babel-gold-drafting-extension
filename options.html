@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Babel Gold Drafting Options</title>
+    <title>Gold Drafting settings</title>
 
   </head>
   <body data-bui-accent="purple" class="bui-page bui-root">
@@ -11,61 +11,59 @@
 <section class="bui-surface">
 <header class="bui-header">
 <div>
-<h1 class="bui-title">Babel Gold Drafting settings</h1>
-<p class="bui-hint">One GigaAM E2E pipeline, on this PC or a compatible remote GPU. Optional LLM refinement is off by default.</p>
+<h1 class="bui-title">Gold Drafting settings</h1>
+<p class="bui-hint">Drafts transcripts on this PC or on a remote GPU.</p>
 </div>
 </header>
 <div class="bui-body">
 <div class="bui-stack">
 <div class="bui-card">
-<label for="executionLocation" class="bui-label">Execution location</label>
+<label for="executionLocation" class="bui-label">Where to draft</label>
 <select id="executionLocation" name="executionLocation" class="bui-select">
-  <option value="local">This PC (default)</option>
+  <option value="local">This PC</option>
   <option value="remote">Remote GPU</option>
 </select>
 </div>
 <div data-role="enhancement-network-settings" class="bui-card">
-<label for="audioEnhancementBackend" class="bui-label">ZipEnhancer processing</label>
+<label for="audioEnhancementBackend" class="bui-label">Denoise (ZipEnhancer)</label>
 <select id="audioEnhancementBackend" name="audioEnhancementBackend" class="bui-select" aria-describedby="audio-enhancement-description">
-  <option value="auto">This PC (automatic GPU selection)</option>
-  <option value="swarm">Remote GPU (uploads Original audio)</option>
+  <option value="auto">This PC</option>
+  <option value="swarm">Remote GPU (uploads audio)</option>
 </select>
-<p id="audio-enhancement-description" class="bui-hint">This PC uses your local GPU and fails visibly if unsupported; it never switches to remote processing automatically. Remote GPU explicitly uploads both Original tracks to the configured trusted coordinator on a cache miss. Cached enhancement is reused without uploading again.</p>
-<p class="bui-hint">Independent of transcription location and LLM refinement. Playback can mix Original and Enhanced, but transcription always consumes Original. Volunteering is a separate opt-in. Save Settings to apply the next enhancement.</p>
+<p id="audio-enhancement-description" class="bui-hint">Remote GPU uploads the task audio to the server below.</p>
 <div data-role="enhancement-remote-settings" hidden>
-<label for="audioEnhancementBaseUrl" class="bui-label">Enhancement and volunteer swarm coordinator</label>
+<label for="audioEnhancementBaseUrl" class="bui-label">Denoise server</label>
 <input id="audioEnhancementBaseUrl" name="audioEnhancementBaseUrl" inputmode="url" class="bui-input">
-<p class="bui-hint">Separate from your Remote GPU transcription address. Remote enhancement uploads Original audio here; opted-in donors also register their ready enhancement and L0 replacement capabilities here. The ASR access key is never sent with donor requests.</p>
 </div>
 </div>
 <section data-role="local-settings" class="bui-card" aria-labelledby="local-heading">
-<h2 id="local-heading" class="bui-title">GigaAM E2E on this PC</h2>
-<p class="bui-hint">The shared GigaAM E2E model transcribes Original audio with punctuation, case, numerals, event and angle tags. Download and verify the matching bundle, then pass its WebGPU audio test. Hardware WebGPU with shader-f16 is required; there is no automatic CPU or remote fallback.</p>
-<p class="bui-hint">ASR stays on this device. LLM refinement is a separate opt-in below; without it, no OpenRouter key is needed. Babel Helper is required for native editor integration.</p>
+<h2 id="local-heading" class="bui-title">Drafting on this PC</h2>
+<p class="bui-hint">Audio stays on this device. Needs a GPU and the models below.</p>
+<p class="bui-hint">Install Babel Helper to edit drafts in Babel.</p>
 </section>
 <section data-role="remote-settings" class="bui-card" hidden>
-<h2 class="bui-title">Same GigaAM E2E pipeline on a remote GPU</h2>
-<label for="l0CustomBaseUrl" class="bui-label">Remote GPU base URL</label>
+<h2 class="bui-title">Drafting on a remote GPU</h2>
+<label for="l0CustomBaseUrl" class="bui-label">Server address</label>
 <input id="l0CustomBaseUrl" name="l0CustomBaseUrl" inputmode="url" placeholder="https://reviewgen.ovh/a3f73d6cf25fa138be653daaf2d7cd0702c0b2d69c40fb9eaee4e07d4b067dd5" class="bui-input">
-<p class="bui-hint">The public reviewgen.ovh L0 replacement endpoint is included by default and needs no user access key. Its HTTP address is upgraded to HTTPS before use. Choosing This PC still keeps your transcription local.</p>
-<label for="remoteInferenceApiKey" class="bui-label">Remote GPU access key (optional)</label>
+<p class="bui-hint">Leave as is to use the free public server.</p>
+<label for="remoteInferenceApiKey" class="bui-label">Access key (optional)</label>
 <input id="remoteInferenceApiKey" name="remoteInferenceApiKey" type="password" autocomplete="off" class="bui-input">
-<p class="bui-hint">Sent only to this remote endpoint in the X-Babel-Remote-Key header, never in its URL. Leave empty if the server does not require a key.</p>
-<p class="bui-hint">Original audio is sent off-device. The endpoint must prove the matching deployed checkpoint, decoder and heads. A saved legacy L0/ensemble address is not proof of compatibility; there is no legacy fallback.</p>
+<p class="bui-hint">Only if your server needs one.</p>
+<p class="bui-hint">Task audio is uploaded to this server.</p>
 </section>
 <label class="checkbox-row bui-label bui-card bui-setting-toggle" for="llmRefinementEnabled">
 <input id="llmRefinementEnabled" name="llmRefinementEnabled" type="checkbox" class="bui-checkbox">
-<span>Optional LLM refinement (off by default)</span>
+<span>Polish drafts with AI</span>
 </label>
-<p class="bui-hint">When enabled, the draft and optionally audio are sent off-device for paid refinement. A saved API key never enables this automatically.</p>
+<p class="bui-hint">Sends drafts to OpenRouter. Paid with your API key.</p>
 <fieldset data-role="llm-settings" class="bui-stack bui-card" hidden disabled>
-<legend class="bui-label">OpenRouter refinement</legend>
+<legend class="bui-label">AI polish</legend>
 <div class="bui-card">
-<label for="openRouterApiKey" class="bui-label">OpenRouter API Key</label>
+<label for="openRouterApiKey" class="bui-label">OpenRouter API key</label>
 <input id="openRouterApiKey" name="openRouterApiKey" type="password" autocomplete="off" placeholder="sk-or-..." class="bui-input">
 </div>
 <div class="bui-card">
-<label for="backendBaseUrl" class="bui-label">Refinement backend base URL</label>
+<label for="backendBaseUrl" class="bui-label">Server address</label>
 <input id="backendBaseUrl" name="backendBaseUrl" class="bui-input">
 </div>
 <div class="bui-card">
@@ -73,18 +71,16 @@
 <input id="model" name="model" placeholder="google/gemini-3-flash-preview" class="bui-input">
 </div>
 <div class="bui-card">
-<label for="serviceTier" class="bui-label">OpenRouter Service Tier</label>
+<label for="serviceTier" class="bui-label">Speed tier</label>
 <select id="serviceTier" name="serviceTier" class="bui-select">
           <option value="flex">Flex</option>
           <option value="default">Default</option>
           <option value="priority">Priority</option>
         </select>
-<p class="field-help bui-hint">
-          Flex is cheaper and can be slower. Default leaves service tier selection to OpenRouter/provider. Priority is faster and can cost more.
-        </p>
+<p class="field-help bui-hint">Flex is cheaper but slower. Priority is faster but costs more.</p>
 </div>
 <div class="bui-card">
-<label for="reasoningEffort" class="bui-label">Reasoning Effort</label>
+<label for="reasoningEffort" class="bui-label">Reasoning effort</label>
 <select id="reasoningEffort" name="reasoningEffort" class="bui-select">
           <option value="low">Low</option>
           <option value="default">Provider default</option>
@@ -92,71 +88,64 @@
           <option value="minimal">Minimal</option>
           <option value="medium">Medium</option>
           <option value="high">High</option>
-          <option value="xhigh">XHigh</option>
+          <option value="xhigh">Extra high</option>
         </select>
-<p class="field-help bui-hint">
-          Low preserves the current drafting default. Provider default omits the reasoning parameter and lets OpenRouter choose.
-        </p>
 </div>
 <label class="checkbox-row bui-label bui-card bui-setting-toggle" for="audioInputEnabled">
           <input id="audioInputEnabled" name="audioInputEnabled" type="checkbox" class="bui-checkbox">
           <span>
-            Include audio in LLM refinement
-            <span class="field-help bui-hint">
-              Sends available task audio with the optional refinement request.
-            </span>
+            Include audio
+            <span class="field-help bui-hint">Uploads task audio too.</span>
           </span>
         </label>
 </fieldset>
 <div class="bui-card">
-<label for="aiBrokerProvider" class="bui-label">Helper AI Broker</label>
+<label for="aiBrokerProvider" class="bui-label">AI for Babel Helper</label>
 <select id="aiBrokerProvider" name="aiBrokerProvider" class="bui-select">
-<option value="auto">Auto: remote if configured, else Gemini Nano</option>
-<option value="remote-openrouter">Remote OpenRouter model only</option>
-<option value="local-gemini-nano">Local Gemini Nano only</option>
+<option value="auto">Automatic</option>
+<option value="remote-openrouter">OpenRouter only</option>
+<option value="local-gemini-nano">Gemini Nano (on this PC) only</option>
 </select>
-<p class="bui-hint">Independent provider preference for explicitly requested Helper AI shortcuts.</p>
+<p class="bui-hint">Used when you ask Babel Helper for AI help. Automatic uses OpenRouter if set up, else Gemini Nano.</p>
 </div>
 <section class="local-model-panel bui-card" data-role="local-model-setup" aria-labelledby="local-model-heading">
-          <h2 id="local-model-heading" class="bui-title">Shared GigaAM E2E model</h2>
+          <h2 id="local-model-heading" class="bui-title">Models</h2>
+          <p class="field-help bui-hint">Download once. No API key needed.</p>
           <p class="field-help bui-hint">
-            Download the matching release once. It runs on hardware WebGPU from Original audio and outputs punctuation, case, numerals, event and angle tags directly. No LLM or API key is required for ASR. Other users' audio is processed here only if you explicitly opt in below.
-          </p>
-          <p class="field-help bui-hint">
-<strong>1. Download models</strong>: allow access to the model supplier when Chrome asks. Files are size- and SHA-256-verified before atomic activation. Stop download drains the active operation before unlocking controls; click Download models again to resume verified progress.</p>
+<strong>1. Download.</strong> Allow access when Chrome asks. You can stop and resume.</p>
           <button type="button" data-role="local-model-download" disabled="" class="bui-button">Download models</button>
           <button type="button" data-role="local-model-stop" hidden disabled class="bui-button">Stop download</button>
           <p class="field-help bui-hint">
-<strong>2. Test</strong> the released e2e-tag graph with your own audio no longer than 15 seconds (no network required). The optional supplied-sample button requires a separately available sample service.</p>
-          <button type="button" data-role="local-model-supplied-test" disabled="" class="bui-button">Test supplied public-domain sample</button>
+<strong>2. Test.</strong> Use the sample or your own clip, up to 15 seconds.</p>
+          <button type="button" data-role="local-model-supplied-test" disabled="" class="bui-button">Test with sample</button>
           <p class="field-help bui-hint">
-            Supplied sample: LibriVox, “Aesop's Fables in Russian”, section 01, Public Domain.
+            Sample: LibriVox, “Aesop's Fables in Russian”, public domain.
             <a href="https://archive.org/details/aesops_fables_russian_0905_librivox" target="_blank" rel="noopener noreferrer" class="bui-link">Source</a>.
           </p>
-          <label for="localModelTestAudio" class="bui-label">Or choose your own short audio</label>
+          <label for="localModelTestAudio" class="bui-label">Or choose a clip</label>
           <input id="localModelTestAudio" name="localModelTestAudio" type="file" accept="audio/*,.wav" class="bui-input">
-          <button type="button" data-role="local-model-test" disabled="" class="bui-button">Test selected audio</button>
+          <button type="button" data-role="local-model-test" disabled="" class="bui-button">Test clip</button>
           <label class="checkbox-row bui-label bui-card bui-setting-toggle" for="volunteerInferenceEnabled">
             <input id="volunteerInferenceEnabled" name="volunteerInferenceEnabled" type="checkbox" class="bui-checkbox">
             <span>
-              <span data-role="volunteer-label">Volunteer GPU for other users' enhancement and L0 replacement</span>
-              <span class="field-help bui-hint" data-role="volunteer-description">Off for new installs. This permits downloading other users' Original audio and using your GPU/network. L0 replacement requires the current installed bundle and a passed WebGPU test; enhancement is admitted independently. It does not upload your own tasks. Save Settings to apply.</span>
+              <span data-role="volunteer-label">Lend my GPU to other users</span>
+              <span class="field-help bui-hint" data-role="volunteer-description">Processes other users' audio on this PC. Uses your GPU and network. Off by default.</span>
             </span>
           </label>
-          <button type="button" data-role="local-model-remove" disabled="" class="bui-button">Remove installed models</button>
-          <progress data-role="local-model-progress" max="1" value="0" aria-label="Local model installation progress" hidden="">
+          <button type="button" data-role="local-model-remove" disabled="" class="bui-button">Remove models</button>
+          <progress data-role="local-model-progress" max="1" value="0" aria-label="Model download progress" hidden="">
 </progress>
-          <div data-role="local-model-status" role="status" aria-live="polite" class="bui-status">Checking local model status…</div>
-          <div data-role="volunteer-status" role="status" aria-live="polite" class="bui-status">Volunteer: checking connection…</div>
+          <div data-role="local-model-status" role="status" aria-live="polite" class="bui-status">Checking models…</div>
+          <div data-role="volunteer-status" role="status" aria-live="polite" class="bui-status">Volunteering: checking…</div>
         </section>
 <div class="bui-row">
-<button data-variant="primary" type="button" data-role="save" class="bui-button">Save Settings</button>
+<button data-variant="primary" type="button" data-role="save" class="bui-button">Save</button>
 </div>
 <div data-role="status" role="status" aria-live="polite" class="bui-status">
 </div>
 <p class="support-footer bui-hint bui-card">
-          These Babel tools are maintained by Naftsan;
-          <a href="https://ko-fi.com/naftsan" target="_blank" rel="noopener noreferrer" class="bui-link">if this extension saves you time, consider supporting development on Ko-Fi</a>.
+          Made by Naftsan.
+          <a href="https://ko-fi.com/naftsan" target="_blank" rel="noopener noreferrer" class="bui-link">Support on Ko-fi</a>
         </p>
 </div>
 </div>

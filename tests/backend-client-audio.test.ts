@@ -67,7 +67,7 @@ test('redistributeTextWithBroker aborts and reports its endpoint when the broker
     const capturedSignal = seenSignal as unknown as AbortSignal | null;
     assert.equal(capturedSignal?.aborted, true);
     assert.match(result.message, /\/api\/broker\/redistribute-text/);
-    assert.match(result.message, /timed out after 5ms/);
+    assert.match(result.message, /took too long/);
   } finally {
     globalThis.fetch = originalFetch;
   }

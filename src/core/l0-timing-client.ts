@@ -30,7 +30,7 @@ async function ensureTimingAccessToken(taskId: string): Promise<string> {
   if (!isL0TimingTokenResponse(response, request)) {
     throw new Error('The background returned an invalid timing credential response.');
   }
-  if (!response.ok) throw new Error(`Could not allocate L0 timing access: ${response.error}`);
+  if (!response.ok) throw new Error(`Couldn’t start timestamps. Reload the page and try again. (${response.error})`);
   return response.token;
 }
 
@@ -54,7 +54,7 @@ export async function lookupL0Timing(settings: ExtensionSettings, taskId: string
   });
   if (response.status === 404) return null;
   const payload = await parseResponsePayload(response);
-  if (!response.ok) throw new Error(`L0 timing lookup failed: ${responseError(response.status, payload)}`);
+  if (!response.ok) throw new Error(`Couldn’t get timestamps. Try again. (${responseError(response.status, payload)})`);
   const parsed = parseL0TimingResponse(payload, taskId);
   assertRemoteModelResult(parsed.models, capability);
   return parsed;
@@ -125,7 +125,7 @@ export function prepareL0TimingTracks(
     }
   }
   if (options.allowMissingPeer && selected.length === 1) return selected;
-  throw new Error(`L0 transcription requires exactly two distinct captured speaker tracks; found ${selected.length}.`);
+  throw new Error(`Drafting needs audio for both speakers; found ${selected.length}. Play the task audio and try again.`);
 }
 
 
@@ -402,7 +402,7 @@ export async function generateL0Timing(
   }
   const responsePayload = await parseResponsePayload(response);
   if (!response.ok) {
-    throw new Error(`L0 transcription failed: ${responseError(response.status, responsePayload)}`);
+    throw new Error(`Drafting failed. Try again. (${responseError(response.status, responsePayload)})`);
   }
   if (!responsePayload || typeof responsePayload !== 'object' || !('accessToken' in responsePayload) ||
       responsePayload.accessToken !== accessToken) {

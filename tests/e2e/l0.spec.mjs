@@ -48,7 +48,7 @@ test.describe('Gold without a replacement consumer', () => {
     await expect(page.locator(WAND)).toBeEnabled();
     expect(transcriptionRequests).toBe(0);
     expect(annotationData(await nativeAnnotations(page))).toEqual(original);
-    await expect(page.getByRole('button', { name: 'Apply Draft', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Apply draft', exact: true })).toBeDisabled();
   });
   test('unanswered L0 replacement reports Helper timeout and preserves every native row @local-engine', async ({ page, babel }) => {
     if (babel.ai !== 'placeholder') test.setTimeout(180_000);
@@ -56,7 +56,7 @@ test.describe('Gold without a replacement consumer', () => {
     const original = await texts(page);
     const originalAnnotations = annotationData(await nativeAnnotations(page));
     await page.locator(WAND).click();
-    await expect(page.locator(STATUS)).toContainText('Replacing current transcript', {
+    await expect(page.locator(STATUS)).toContainText('Writing', {
       timeout: babel.ai === 'placeholder' ? 30_000 : 150_000,
     });
     await expect(page.locator(WAND)).toBeDisabled();
@@ -72,7 +72,7 @@ test.describe('Gold without a replacement consumer', () => {
       await clock.detach();
     }
     await expect(page.locator(WAND)).toBeEnabled();
-    await expect(page.getByRole('button', { name: 'Apply Draft', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Apply draft', exact: true })).toBeDisabled();
     expect(await texts(page)).toEqual(original);
     expect(annotationData(await nativeAnnotations(page))).toEqual(originalAnnotations);
     const state = await babel.state();
@@ -89,7 +89,7 @@ test.describe('Gold and Helper L0 integration', () => {
     await configure(page, babel, {}, { ...speechAudio(babel), action: { annotations: [] } });
     await expect(page.locator(ROW)).toHaveCount(0);
     await page.locator(WAND).click();
-    await expect(page.locator(STATUS)).toContainText('L0 replacement complete', {
+    await expect(page.locator(STATUS)).toContainText('Draft ready:', {
       timeout: babel.ai === 'placeholder' ? 60_000 : 150_000,
     });
     const state = await babel.state();
@@ -123,7 +123,7 @@ test.describe('Gold and Helper L0 integration', () => {
     const original = await texts(page);
     const originalIds = (await nativeAnnotations(page)).map((row) => row.id);
     await page.locator(WAND).click();
-    await expect(page.locator(STATUS)).toContainText('L0 replacement complete', { timeout: babel.ai === 'placeholder' ? 60_000 : 150_000 });
+    await expect(page.locator(STATUS)).toContainText('Draft ready:', { timeout: babel.ai === 'placeholder' ? 60_000 : 150_000 });
     await expect(page.locator(STATUS)).toContainText('LLM drafting was skipped');
     const state = await babel.state();
     const replacement = state.calls.find((call) => call.path === '/v1/draft');
@@ -178,7 +178,7 @@ test.describe('Gold and Helper L0 integration', () => {
       .toEqual(annotations.map((row) => ({
         text: row.content, startSeconds: row.startTimeInSeconds, endSeconds: row.endTimeInSeconds,
       })).sort(byTime));
-    await page.getByRole('button', { name: 'Apply Draft', exact: true }).click();
+    await page.getByRole('button', { name: 'Apply draft', exact: true }).click();
     const draft = state.draftSessions[request.body.draftSessionId].result;
     const draftById = new Map(draft.draftRows.map((row) => [row.rowId, row.rewrittenText]));
     const expectedTexts = request.body.rows.map((row) => draftById.get(row.rowId) ?? row.text);
@@ -301,11 +301,11 @@ test.describe('Gold and Helper L0 integration', () => {
     await expect(page.locator(PANEL)).toHaveAttribute('data-status', 'unavailable', { timeout: 50_000 });
     await babel.control({ routes: {} });
     await page.locator(WAND).hover();
-    await page.getByRole('button', { name: 'Regenerate timestamp data', exact: true }).click();
+    await page.getByRole('button', { name: 'Regenerate timestamps', exact: true }).click();
     await expect(page.locator(PANEL)).toHaveAttribute('data-status', 'available', { timeout: babel.ai === 'placeholder' ? 30_000 : 150_000 });
     await expect(page.locator(ROW).first()).toHaveText('Редактор работает при ошибке таймингов.');
     await page.locator(WAND).hover();
-    await expect(page.getByRole('button', { name: 'Regenerate timestamp data', exact: true })).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Regenerate timestamps', exact: true })).toBeHidden();
   });
 
   test('navigation while timing is preparing releases the wand for the next task @local-engine', async ({ page, babel, request }) => {
@@ -322,7 +322,7 @@ test.describe('Gold and Helper L0 integration', () => {
     await page.locator(WAND).click();
     await expect(page.locator('#babel-gold-drafting-overlay .bgd-activity')).toBeVisible();
     await expect(page.locator(STATUS)).toHaveAttribute('data-error', 'false');
-    await expect(page.getByRole('button', { name: 'Apply Draft', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Apply draft', exact: true })).toBeDisabled();
     await expect(page.locator(WAND)).toBeDisabled();
     expect((await babel.state()).calls.filter((call) => call.path === '/v1/transcribe' || call.path === '/v1/draft')).toEqual([]);
 
@@ -331,7 +331,7 @@ test.describe('Gold and Helper L0 integration', () => {
     await expect(page).toHaveURL(/\/projects$/);
     expect(await page.evaluate(() => window.__goldNavigationDocumentToken)).toBe(documentToken);
     await expect(page.locator('#babel-gold-drafting-overlay')).toBeHidden();
-    await expect(page.getByRole('button', { name: 'Apply Draft', exact: true, includeHidden: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Apply draft', exact: true, includeHidden: true })).toBeDisabled();
     const cancelled = await babel.state();
     expect(cancelled.calls.filter((call) => call.path === '/v1/transcribe' || call.path === '/v1/draft')).toEqual([]);
     expect(annotationData(cancelled.action.annotations)).toEqual(annotationData(initial.action.annotations));
@@ -353,7 +353,7 @@ test.describe('Gold and Helper L0 integration', () => {
     await expect.poll(async () => (await texts(page)).sort()).toEqual(nextRows.map((row) => row.content).sort());
     expect(annotationData(await nativeAnnotations(page))).toEqual(annotationData(nextRows));
     await page.locator(WAND).click();
-    await expect(page.locator(STATUS)).toContainText('L0 replacement complete', {
+    await expect(page.locator(STATUS)).toContainText('Draft ready:', {
       timeout: babel.ai === 'placeholder' ? 60_000 : 150_000
     });
     await expect(page.locator(WAND)).toBeEnabled();
@@ -412,7 +412,7 @@ test.describe('Gold and Helper L0 integration', () => {
     expect(await staleResponse.json()).toEqual(heldResponse);
     await expect(page.locator('#babel-gold-drafting-overlay')).toBeHidden();
     await expect(page.locator(WAND)).toBeEnabled();
-    await expect(page.getByRole('button', { name: 'Apply Draft', exact: true, includeHidden: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Apply draft', exact: true, includeHidden: true })).toBeDisabled();
     await expect.poll(async () => annotationData(await nativeAnnotations(page))).toEqual(annotationData(nextRows));
     await expect.poll(async () => (await texts(page)).sort()).toEqual(nextRows.map((row) => row.content).sort());
     await expect(page.locator(WAND)).toHaveCount(1);
