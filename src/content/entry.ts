@@ -1,6 +1,6 @@
 import { DraftingOverlayController } from './overlay';
 import { publishGoldDraftingExtensionId, registerAiBrokerContentHandler } from './ai-broker-content';
-import { registerDomLifecycle } from '@nominy/babel-babel-runtime';
+import { GOLD_DRAFTING_VERSION_ATTRIBUTE, registerDomLifecycle } from '@nominy/babel-babel-runtime';
 import { enableL0TimingAudioCapture, registerL0TimingService } from './l0-timing-service';
 import { refreshPageTaskIdentity } from './page-task-identity';
 import { ensureLocalModelSuggestionMounted, maybeShowLocalModelSuggestion } from './local-model-suggestion';
@@ -19,6 +19,7 @@ function boot(): void {
   }
 
   window.__babelGoldDraftingInstalled = true;
+  document.documentElement.setAttribute(GOLD_DRAFTING_VERSION_ATTRIBUTE, chrome.runtime.getManifest().version);
   publishGoldDraftingExtensionId();
   registerAiBrokerContentHandler();
   registerErrorTaskContent();

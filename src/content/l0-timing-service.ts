@@ -1,4 +1,8 @@
-import { AUDIO_ENHANCEMENT_STATE_ATTRIBUTE, AUDIO_ENHANCEMENT_STATE_EVENT, readAudioEnhancementState } from '@nominy/babel-babel-runtime';
+import {
+  AUDIO_ENHANCEMENT_STATE_ATTRIBUTE, AUDIO_ENHANCEMENT_STATE_EVENT, isL0TimingStatus, isL0TimingStatusProgress,
+  L0_TIMING_REPLAY_REQUEST, L0_TIMING_STATUS_ATTRIBUTE, L0_TIMING_STATUS_VERSION, readAudioEnhancementState,
+  type L0TimingStatus, type L0TimingStatusProgress
+} from '@nominy/babel-babel-runtime';
 import { captureAudioTracksForDrafting, captureOriginalAudioTracksForEnhancement, isAudioSelectionReady, subscribeAudioArrival } from '../core/audio-cues';
 import { AUDIO_ENABLE_CAPTURE_MESSAGE_TYPE } from '../core/audio-intercept-protocol';
 import { generateL0Timing, lookupL0Timing, prepareL0TimingTracks, type L0TimingQueueStatus, type L0TimingRequestCallbacks } from '../core/l0-timing-client';
@@ -8,16 +12,32 @@ import { isBrowserLocalMode, loadSettings, normalizeSettings, SETTINGS_STORAGE_K
 import { buildCanonicalTaskIdentity, captureTranscriptJob, readTranscriptTaskIdentity } from '../core/transcript';
 import type { CapturedAudioTrack, ExtensionSettings, TranscriptJob } from '../core/types';
 import {
+  getL0TimingAvailability,
   publishL0TimingAvailability,
   setL0TimingRetryHandler,
   subscribeL0TimingAvailability,
   type L0TimingAvailability
 } from './l0-timing-availability';
 
-export const L0_TIMING_UPDATE_MESSAGE_TYPE = 'babel-gold-drafting:l0-timing-update';
+export const L0_TIMING_UPDATE_MESSAGE_TYPE = 'babel-gold-drafting:l0-timing-update' as const;
 const INITIAL_RETRY_DELAY_MS = 5_000;
 const MAX_RETRY_DELAY_MS = 120_000;
 const MAX_AUTOMATIC_RETRIES = 3;
+const MAX_STATUS_ERROR_LENGTH = 2000;
+export const UNUSABLE_TRANSCRIPT_TIMING_ERROR = 'Gold Drafting could not read speaker-labelled transcript rows for this task, ' +
+  'so word timestamps cannot be generated. Reload the task page; if this keeps happening, check for a Gold Drafting update.';
+
+/** Terminal reasons must tell the user what to do; native error text is kept verbatim. */
+function unavailableReason(error: unknown, fallback: string): string {
+  const message = error instanceof Error ? error.message.trim() : typeof error === 'string' ? error.trim() : '';
+  const reason = message || fallback;
+  return reason.length > MAX_STATUS_ERROR_LENGTH ? `${reason.slice(0, MAX_STATUS_ERROR_LENGTH - 1)}…` : reason;
+}
+
+function exhaustedRetriesReason(error: Error | null): string {
+  return unavailableReason(error, `Word timestamp generation failed after ${MAX_AUTOMATIC_RETRIES + 1} attempts. ` +
+    'Check your remote endpoint in Gold Drafting settings, then regenerate timestamps from the Gold Drafting panel.');
+}
 
 type TimingTaskState = {
   completed: boolean;
@@ -80,6 +100,8 @@ export interface L0TimingServiceDependencies {
     taskId: string;
     tracks: L0TimingReceipt['tracks'];
   }) => void;
+  /** Mirrors the current task's Original/playback timing status on <html>; null removes it. */
+  writeStatus?: (status: L0TimingStatus | null) => void;
   now: () => number;
   schedule: (callback: () => void, delayMs: number) => void;
 }
@@ -98,6 +120,10 @@ export class L0TimingService {
   private currentSettings: ExtensionSettings | null = null;
   private draftTiming: L0TimingReceipt | null = null;
   private readonly manualRequests = new Set<string>();
+  /** Last playback-publishing result, kept so a missed update can be reposted without inference. */
+  private playbackTiming: { taskId: string; message: Parameters<L0TimingServiceDependencies['publish']>[0] } | null = null;
+  private statusRevision = 0;
+  private statusBaseTaskId: string | null = null;
 
   constructor(private readonly dependencies: L0TimingServiceDependencies) {}
 
@@ -123,10 +149,15 @@ export class L0TimingService {
     this.activeEngine = engine;
     this.generation += 1;
     this.draftTiming = null;
+    this.playbackTiming = null;
     for (const check of this.taskChecks) check();
   }
 
   onLifecycleOpportunity(): void {
+    this.clearStaleStatus();
+    // Availability publication is deduplicated; restore the mirror when a task becomes current again.
+    const availability = getL0TimingAvailability();
+    if (this.statusBaseTaskId === null && availability) this.onAvailability(availability);
     for (const check of this.taskChecks) check();
     void this.lifecycleOpportunity().catch(() => undefined);
   }
@@ -147,7 +178,7 @@ export class L0TimingService {
     // remains the same; its valid request/cache must survive that DOM transition.
     if (state.inFlight) return;
     if (!isUsableL0TimingJob(job) && !state.completed) {
-      publishL0TimingAvailability({ taskId, status: 'unavailable' });
+      publishL0TimingAvailability({ taskId, status: 'unavailable', error: UNUSABLE_TRANSCRIPT_TIMING_ERROR });
       return;
     }
     if (state.completed) {
@@ -155,7 +186,7 @@ export class L0TimingService {
       return;
     }
     if (state.failureCount > MAX_AUTOMATIC_RETRIES) {
-      publishL0TimingAvailability({ taskId, status: 'unavailable', ...(state.error ? { error: state.error.message } : {}) });
+      publishL0TimingAvailability({ taskId, status: 'unavailable', error: exhaustedRetriesReason(state.error) });
       return;
     }
     if (state.retryScheduled || this.dependencies.now() < state.retryNotBefore) {
@@ -211,7 +242,7 @@ export class L0TimingService {
     state.failureCount += 1;
     if (state.failureCount > MAX_AUTOMATIC_RETRIES) {
       state.retryNotBefore = Number.POSITIVE_INFINITY;
-      publishL0TimingAvailability({ taskId, status: 'unavailable', ...(state.error ? { error: state.error.message } : {}) });
+      publishL0TimingAvailability({ taskId, status: 'unavailable', error: exhaustedRetriesReason(state.error) });
       return;
     }
     const delayMs = Math.min(INITIAL_RETRY_DELAY_MS * 2 ** (state.failureCount - 1), MAX_RETRY_DELAY_MS);
@@ -294,7 +325,7 @@ export class L0TimingService {
       state.error = error instanceof Error ? error : new Error(String(error));
       if (isBrowserLocalMode(settings) || job.audioVariantKey) {
         state.failureCount = MAX_AUTOMATIC_RETRIES + 1;
-        publishL0TimingAvailability({ taskId, status: 'unavailable', error: state.error.message });
+        publishL0TimingAvailability({ taskId, status: 'unavailable', error: unavailableReason(state.error, 'Word timestamp generation failed.') });
       } else {
         console.error(`[Babel Gold] word timing attempt ${state.failureCount + 1} failed for task ${taskId}.`, error);
         this.scheduleRetry(taskId, state);
@@ -347,10 +378,14 @@ export class L0TimingService {
       state.publishPlayback = !original || original.generation !== this.generation ||
         !(original.completed || original.inFlight || original.retryScheduled);
     }
-    if (state.publishPlayback) this.dependencies.publish({
-      type: L0_TIMING_UPDATE_MESSAGE_TYPE, version: 1, taskId,
-      tracks: response.tracks.map(({ lane, tokens }) => ({ lane, tokens }))
-    });
+    if (state.publishPlayback) {
+      const message = {
+        type: L0_TIMING_UPDATE_MESSAGE_TYPE, version: 1 as const, taskId,
+        tracks: response.tracks.map(({ lane, tokens }) => ({ lane, tokens }))
+      };
+      this.playbackTiming = { taskId, message };
+      this.dependencies.publish(message);
+    }
     // Retain only the latest unpublished source, not every slider mix, so an
     // explicit timestamp action can publish its genuine pins without re-inference.
     if (!state.publishPlayback) this.draftTiming = response;
@@ -484,11 +519,87 @@ export class L0TimingService {
       await this.waitForTiming(job, saved, { publishPlayback: true });
     }).catch((error) => {
       if (this.isTaskCurrent(taskId)) {
-        publishL0TimingAvailability({ taskId, status: 'unavailable' });
+        publishL0TimingAvailability({
+          taskId, status: 'unavailable',
+          error: unavailableReason(error, 'The timestamp request failed. Regenerate timestamps from the Gold Drafting panel.')
+        });
         console.error('[Babel Gold] explicit timing request failed.', error);
       }
     }).finally(() => this.manualRequests.delete(taskId));
     return true;
+  }
+
+  /**
+   * Reposts the completed playback update for the current Babel review action.
+   * Memory only: a replay never looks up, captures, or starts inference.
+   */
+  replayTiming(reviewActionId: string): boolean {
+    const playback = this.playbackTiming;
+    if (!playback) return false;
+    const base = this.baseIdentity(playback.taskId);
+    if (!base || base.reviewActionId !== reviewActionId || !this.isBaseTaskCurrent(base.taskId)) return false;
+    const state = this.taskStates.get(`${this.activeEngine}:${playback.taskId}`);
+    if (!state?.completed || !state.publishPlayback || state.generation !== this.generation) return false;
+    this.dependencies.publish(playback.message);
+    return true;
+  }
+
+  /**
+   * Mirrors availability for the current task's playback-owning identity: the
+   * Original identity used by startup timing, or a variant only while it is an
+   * explicit playback request (or published playback). Other explicit variant
+   * requests (Draft on an enhanced mix) never overwrite the startup status.
+   */
+  onAvailability(availability: L0TimingAvailability): void {
+    const write = this.dependencies.writeStatus;
+    const settings = this.currentSettings;
+    if (!write || !settings) return;
+    const base = this.baseIdentity(availability.taskId);
+    if (!base || !this.isBaseTaskCurrent(base.taskId)) return;
+    if (base.taskId !== availability.taskId && !this.manualRequests.has(availability.taskId)) {
+      const state = this.taskStates.get(`${this.engine(settings)}:${availability.taskId}`);
+      if (!state?.publishPlayback || state.generation !== this.generation) return;
+    }
+    const status: L0TimingStatus = {
+      version: L0_TIMING_STATUS_VERSION, revision: ++this.statusRevision,
+      reviewActionId: base.reviewActionId, taskId: availability.taskId, status: availability.status,
+      mode: isBrowserLocalMode(settings) ? 'local' : 'advanced', updatedAt: this.dependencies.now()
+    };
+    if (availability.status === 'queued') status.position = availability.position;
+    if (availability.status === 'running' && availability.progress) {
+      const { phase, completed, total, lane, model, unit } = availability.progress;
+      const progress: L0TimingStatusProgress = { phase };
+      if (completed !== undefined) progress.completed = completed;
+      if (total !== undefined) progress.total = total;
+      if (lane !== undefined) progress.lane = lane;
+      if (model !== undefined) progress.model = model;
+      if (unit !== undefined) progress.unit = unit;
+      if (isL0TimingStatusProgress(progress)) status.progress = progress;
+    }
+    if (availability.status === 'unavailable') {
+      status.error = unavailableReason(availability.error, 'Word timestamps are unavailable for this task. ' +
+        'Regenerate timestamps from the Gold Drafting panel; if this keeps happening, check for a Gold Drafting update.');
+    }
+    if (!isL0TimingStatus(status)) return;
+    this.statusBaseTaskId = base.taskId;
+    write(status);
+  }
+
+  /** Removes the mirrored status once its task is no longer the current page task. */
+  private clearStaleStatus(): void {
+    if (this.statusBaseTaskId === null || this.isBaseTaskCurrent(this.statusBaseTaskId)) return;
+    this.statusBaseTaskId = null;
+    this.dependencies.writeStatus?.(null);
+  }
+
+  private baseIdentity(taskId: string): { taskId: string; reviewActionId: string } | null {
+    try {
+      const { audioVariantKey: _variant, ...identity } = JSON.parse(taskId);
+      const reviewActionId = typeof identity.baseTaskId === 'string' ? identity.baseTaskId.trim() : '';
+      return reviewActionId ? { taskId: JSON.stringify(identity), reviewActionId } : null;
+    } catch {
+      return null;
+    }
   }
 }
 
@@ -537,6 +648,10 @@ export function registerL0TimingService(): L0TimingService {
     requestLocalDraft: generateLocalL0Draft,
     requestTiming: requestConfiguredL0Timing,
     publish: (message) => window.postMessage(message, '*'),
+    writeStatus: (status) => {
+      if (status) document.documentElement.setAttribute(L0_TIMING_STATUS_ATTRIBUTE, JSON.stringify(status));
+      else document.documentElement.removeAttribute(L0_TIMING_STATUS_ATTRIBUTE);
+    },
     now: () => Date.now(),
     schedule: (callback, delayMs) => {
       window.setTimeout(callback, delayMs);
@@ -548,6 +663,14 @@ export function registerL0TimingService(): L0TimingService {
     }
   });
   setL0TimingRetryHandler(() => service.retryCurrentTask());
+  const unsubscribeAvailability = subscribeL0TimingAvailability((availability) => service.onAvailability(availability));
+  const onReplayRequest = (event: MessageEvent) => {
+    const data = event.data as { type?: unknown; version?: unknown; reviewActionId?: unknown } | null;
+    if (event.source !== window || !data || data.type !== L0_TIMING_REPLAY_REQUEST || data.version !== 1 ||
+        typeof data.reviewActionId !== 'string') return;
+    service.replayTiming(data.reviewActionId);
+  };
+  window.addEventListener('message', onReplayRequest);
   let lastAudioSelection = '';
   const onAudioSelection = () => {
     const state = readAudioEnhancementState();
@@ -564,6 +687,8 @@ export function registerL0TimingService(): L0TimingService {
     audioObserver.disconnect();
     window.removeEventListener(AUDIO_ENHANCEMENT_STATE_EVENT, onAudioSelection);
     unsubscribeAudioArrival();
+    unsubscribeAvailability();
+    window.removeEventListener('message', onReplayRequest);
   }, { once: true });
   activeTimingService = service;
   return service;

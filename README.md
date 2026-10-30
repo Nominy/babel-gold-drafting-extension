@@ -234,6 +234,17 @@ host assembly. Page capture flushes acknowledge actual replay/body-read completi
 audio-arrival events wake missing-audio waits, with bounded fallback timers when
 an event or interceptor is unavailable.
 
+## Startup readiness for Babel Helper
+
+Gold publishes its installed version on `<html data-babel-gold-drafting-version>` and
+the current task's startup word-timestamp status on `data-babel-gold-l0-timing`
+(shared `L0TimingStatus`: preparing, queued with position, running with real
+inference progress, retrying, available, or unavailable with an actionable reason).
+Only the Original startup identity, or an enhanced identity that actually owns
+playback, is mirrored. A same-window `babel-gold-drafting:l0-timing-replay-request`
+reposts an already completed playback timing update from memory; it never looks up
+caches, captures audio or starts inference. Helper's startup check reads these.
+
 ## Packaged ZipEnhancer runtime
 
 With matching Babel Helper installed, default-enabled **ZipEnhancer audio** enhances both speaker lanes. Review Grader is not required. Its processing choice is independent of where transcription runs: **Automatic** uses the on-device GPU; **Remote** explicitly permits sending the Original audio to a trusted enhancement coordinator. Unsupported local hardware does not silently authorize upload. Save settings and reload the task after changing the choice. Volunteering is separate. The package contains one optimized FP32 plan and 8.39 MB of weights; enhancement does not need the downloaded transcription model.
