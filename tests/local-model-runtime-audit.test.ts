@@ -142,3 +142,24 @@ test('resident graph sessions share creation, survive task boundaries and releas
   } finally { await runtime.releaseResidentEnsembleSessions(); }
   assert.equal(released, 3);
 });
+
+test('a failed sibling session or validation releases every GPU session already created', async () => {
+  let released = 0;
+  const session = () => Promise.resolve({ release: async () => { released++; } } as unknown as ort.InferenceSession);
+  const failedAllocation = Promise.reject(new Error('GPU allocation failed'));
+  failedAllocation.catch(() => undefined);
+  const pair = [session(), failedAllocation];
+  await assert.rejects(runtime.releaseSessionsOnFailure(pair, async () => Promise.all(pair)), /GPU allocation failed/);
+  assert.equal(released, 1);
+
+  const created = [session(), session()];
+  await assert.rejects(runtime.releaseSessionsOnFailure(created, async () => {
+    await Promise.all(created);
+    throw new Error('C-denoise tokenizer/base classifier label order differs.');
+  }), /label order differs/);
+  assert.equal(released, 3);
+
+  const kept = [session()];
+  assert.equal(await runtime.releaseSessionsOnFailure(kept, async () => 'ready'), 'ready');
+  assert.equal(released, 3);
+});
