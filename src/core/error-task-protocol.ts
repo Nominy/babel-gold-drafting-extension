@@ -1,5 +1,4 @@
 export const ERROR_TASK_PORT_NAME = 'babel-gold-error-task-v1';
-export const ERROR_TASK_VERSION = 1;
 export const ERROR_TASK_MAX_AUDIO_BYTES = 4 * 1024 * 1024;
 export const ERROR_TASK_PROVIDER_TIMEOUT_MS = 240_000;
 export const ERROR_TASK_MAX_GUIDE_CHARACTERS = 64_000;

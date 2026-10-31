@@ -118,7 +118,7 @@ function questionnaire(task: NativeErrorTask) {
 }
 
 /** Encode only the requested window of this already isolated native recording. */
-export function encodeErrorTaskWav(buffer: AudioBuffer, range: { startSeconds: number; endSeconds: number }): ErrorTaskAudio {
+function encodeErrorTaskWav(buffer: AudioBuffer, range: { startSeconds: number; endSeconds: number }): ErrorTaskAudio {
   const rate = buffer.sampleRate;
   if (!Number.isInteger(rate) || rate < 8000 || rate > 96000 || buffer.numberOfChannels < 1 || buffer.numberOfChannels > 8 ||
       !Number.isFinite(range.startSeconds) || !Number.isFinite(range.endSeconds) || range.startSeconds < 0 ||

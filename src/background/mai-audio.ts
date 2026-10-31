@@ -1,7 +1,7 @@
 import { MaiError } from '../core/mai-protocol';
 
 export const MAI_PROVIDER_AUDIO_BYTES = 24 * 1024 * 1024;
-export const MAI_CHUNK_SECONDS = 180;
+const MAI_CHUNK_SECONDS = 180;
 export interface MaiPcmAudio {
   bytes: Uint8Array<ArrayBuffer>;
   pcm: Uint8Array<ArrayBuffer>;

@@ -6,7 +6,7 @@ import type { L0DraftRow, TranscriptRow } from './types';
  * largest round-to-nearest error is 0.005s; the epsilon absorbs binary
  * floating-point representation at that boundary.
  */
-export const L0_VISIBLE_TIMESTAMP_TOLERANCE_SECONDS = 0.005 + 1e-9;
+const L0_VISIBLE_TIMESTAMP_TOLERANCE_SECONDS = 0.005 + 1e-9;
 
 export interface MatchedL0CreatedRow {
   engineRow: L0DraftRow;

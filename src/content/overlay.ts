@@ -78,7 +78,7 @@ export interface DialogTask {
  * noise on live; only a different pathname or a different, non-empty published
  * review action ID means the user is now on another task.
  */
-export function hasDialogTaskChanged(
+function hasDialogTaskChanged(
   task: DialogTask,
   location: Pick<Location, 'pathname'>,
   publishedReviewActionId: string

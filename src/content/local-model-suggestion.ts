@@ -3,7 +3,7 @@ import { isBrowserLocalMode, loadSettings } from '../core/settings';
 import type { ExtensionSettings } from '../core/types';
 import { OPEN_LOCAL_MODEL_OPTIONS_MESSAGE_TYPE } from '../core/local-model-suggestion-protocol';
 
-export const LOCAL_MODEL_SUGGESTION_STORAGE_KEY = 'babel_gold_local_model_suggestion_shown_v1';
+const LOCAL_MODEL_SUGGESTION_STORAGE_KEY = 'babel_gold_local_model_suggestion_shown_v1';
 const SUGGESTION_ID = 'babel-gold-local-model-suggestion';
 const STYLE_ID = `${SUGGESTION_ID}-style`;
 const NATIVE_SUGGESTION_HOST = '[data-transcript-scroll]';

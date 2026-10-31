@@ -21,7 +21,7 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-export function requestNativeErrorTask(payload: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+function requestNativeErrorTask(payload: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
   const { promise, resolve, reject } = Promise.withResolvers<unknown>();
   const requestId = crypto.randomUUID();
   let settled = false;

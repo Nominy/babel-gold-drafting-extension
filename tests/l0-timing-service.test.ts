@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { L0_TIMING_UPDATE_MESSAGE } from '@nominy/babel-babel-runtime';
 import {
   isUsableL0TimingJob,
-  L0_TIMING_UPDATE_MESSAGE_TYPE,
   L0TimingService,
   type L0TimingServiceDependencies
 } from '../src/content/l0-timing-service';
@@ -453,7 +453,7 @@ test('cached remote timing publishes tokens without capturing any audio', async 
   service.onLifecycleOpportunity();
   await flushAsyncWork();
   assert.deepEqual(published, [{
-    type: L0_TIMING_UPDATE_MESSAGE_TYPE,
+    type: L0_TIMING_UPDATE_MESSAGE,
     version: 1,
     taskId,
     tracks: response.tracks.map(({ lane, tokens }) => ({ lane, tokens }))
@@ -521,7 +521,7 @@ test('timing lifecycle deduplicates in-flight and successful tasks and publishes
   pending.resolve(response);
   await flushAsyncWork();
   assert.deepEqual(published, [{
-    type: L0_TIMING_UPDATE_MESSAGE_TYPE,
+    type: L0_TIMING_UPDATE_MESSAGE,
     version: 1,
     taskId,
     tracks: response.tracks.map(({ lane, tokens }) => ({ lane, tokens }))
@@ -769,7 +769,7 @@ test('Simple page lifecycle only looks up cached timing and never captures, uplo
   assert.equal(captures, 0);
   assert.equal(paidRequests, 0);
   assert.deepEqual(published, [{
-    type: L0_TIMING_UPDATE_MESSAGE_TYPE, version: 1, taskId,
+    type: L0_TIMING_UPDATE_MESSAGE, version: 1, taskId,
     tracks: response.tracks.map(({ lane, tokens }) => ({ lane, tokens }))
   }]);
 });

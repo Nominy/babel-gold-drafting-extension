@@ -1,4 +1,4 @@
-import { AUDIO_ENHANCEMENT_STATE_ATTRIBUTE, AUDIO_ENHANCEMENT_STATE_EVENT, readAudioEnhancementState } from '@nominy/babel-babel-runtime';
+import { AUDIO_ENHANCEMENT_STATE_ATTRIBUTE, AUDIO_ENHANCEMENT_STATE_EVENT, L0_TIMING_UPDATE_MESSAGE, readAudioEnhancementState } from '@nominy/babel-babel-runtime';
 import { captureAudioTracksForDrafting, captureOriginalAudioTracksForEnhancement, isAudioSelectionReady, subscribeAudioArrival } from '../core/audio-cues';
 import { AUDIO_ENABLE_CAPTURE_MESSAGE_TYPE } from '../core/audio-intercept-protocol';
 import { generateL0Timing, lookupL0Timing, prepareL0TimingTracks, type L0TimingQueueStatus, type L0TimingRequestCallbacks } from '../core/l0-timing-client';
@@ -15,7 +15,6 @@ import {
   type L0TimingAvailability
 } from './l0-timing-availability';
 
-export const L0_TIMING_UPDATE_MESSAGE_TYPE = 'babel-gold-drafting:l0-timing-update';
 const INITIAL_RETRY_DELAY_MS = 5_000;
 const MAX_RETRY_DELAY_MS = 120_000;
 const MAX_AUTOMATIC_RETRIES = 3;
@@ -78,7 +77,7 @@ export interface L0TimingServiceDependencies {
     callbacks: L0TimingRequestCallbacks
   ) => Promise<L0TimingReceipt>;
   publish: (message: {
-    type: typeof L0_TIMING_UPDATE_MESSAGE_TYPE;
+    type: typeof L0_TIMING_UPDATE_MESSAGE;
     version: 1;
     taskId: string;
     tracks: L0TimingReceipt['tracks'];
@@ -382,7 +381,7 @@ export class L0TimingService {
         !(original.completed || original.inFlight || original.retryScheduled);
     }
     if (state.publishPlayback) this.dependencies.publish({
-      type: L0_TIMING_UPDATE_MESSAGE_TYPE, version: 1, taskId,
+      type: L0_TIMING_UPDATE_MESSAGE, version: 1, taskId,
       tracks: response.tracks.map(({ lane, tokens }) => ({ lane, tokens }))
     });
     // Retain only the latest unpublished source, not every slider mix, so an

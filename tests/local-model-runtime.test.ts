@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import { __localModelRuntimeTesting as runtime, hydratePunctuatedTiming, type EnsembleRenderingResources } from '../src/core/local-model-runtime';
 import { INFERENCE_RELEASE } from '../src/core/inference-release';
 import { encodeEnsembleAnswers } from '../src/core/local-ensemble-snapshot';
-import { __cDenoiseRuntimeTesting as denoise } from '../src/core/c-denoise-runtime';
-import { __cDenoiseAcousticTesting as acoustic } from '../src/core/c-denoise-acoustic';
+import * as denoise from '../src/core/c-denoise-runtime';
+import * as acoustic from '../src/core/c-denoise-acoustic';
+import { extractLogMelFeatures } from '../src/core/local-asr-frontend';
 
 test('compact runtime admits only configured, registered real resource closure without legacy aliases', () => {
   const hash = 'a'.repeat(64);
@@ -128,7 +129,7 @@ test('GigaAM frontend matches restored checkpoint buffers on the Python numeric 
       ((index % 17) - 8) * 0.001;
   }
 
-  const features = runtime.extractLogMelFeatures(samples);
+  const features = extractLogMelFeatures(samples);
   assert.equal(features.frames, 3);
   assert.equal(features.melBins, 64);
   assert.equal(features.data.length, 64 * 3);
