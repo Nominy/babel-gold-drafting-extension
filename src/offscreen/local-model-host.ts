@@ -8,6 +8,7 @@ import {
   generateLocalL0SegmentDraft,
   generateLocalL0Timing,
   isLocalTimingCurrent,
+  transcribeLocalAudio,
   LocalTimingUnavailableError
 } from '../core/local-model-runtime';
 import { createVolunteer, defaultVolunteerDependencies, loadVolunteerSettings } from './volunteer';
@@ -28,6 +29,7 @@ import {
   type LocalModelEnhanceAudioSuccessResponse,
   type LocalModelEnhancementProgressMessage,
   type LocalModelTimingProgressMessage,
+  type LocalModelLookupSuccessResponse,
   type LocalModelReleaseRequest,
   type LocalModelReleaseSuccessResponse,
   type LocalModelOffscreenRequest,
@@ -72,6 +74,7 @@ export interface LocalModelHostOptions {
   maxBufferedBytes?: number;
   staleTransferMs?: number;
   enhanceAudio?: typeof enhanceAudioTracks;
+  transcribeSample?: typeof transcribeLocalAudio;
   loadSettings?: typeof loadVolunteerSettings;
   onProgress?: (message: LocalModelEnhancementProgressMessage | LocalModelTimingProgressMessage) => void | Promise<void>;
 }
@@ -86,8 +89,7 @@ type PendingAudioTransfer = {
   chunkCount: number;
   totalBytes: number;
   mimeType: string;
-  nextChunkIndex: number;
-  chunks: Uint8Array<ArrayBuffer>[];
+  chunks: Map<number, Uint8Array<ArrayBuffer>>;
   receivedBytes: number;
   updatedAt: number;
 };
@@ -180,18 +182,14 @@ export function createLocalModelHost(
     const timestamp = now();
     cleanStaleTransfers(timestamp);
     const existing = transfers.get(request.transferId);
-    if (!existing && request.chunkIndex !== 0) {
-      throw new InvalidAudioTransferError(
-        `Audio transfer ${request.transferId} is missing chunk 0; received out-of-order chunk ${request.chunkIndex}.`
-      );
-    }
+    // Upload workers may deliver any index first. Retain indexed chunks and
+    // assemble only once every distinct index has arrived.
     if (existing?.state === 'complete') {
       throw new InvalidAudioTransferError(`Audio transfer ${request.transferId} is already complete.`);
     }
-    if (existing && request.chunkIndex !== existing.nextChunkIndex) {
-      const kind = request.chunkIndex < existing.nextChunkIndex ? 'duplicate' : 'out-of-order';
+    if (existing?.chunks.has(request.chunkIndex)) {
       throw new InvalidAudioTransferError(
-        `Audio transfer ${request.transferId} received ${kind} chunk ${request.chunkIndex}; expected ${existing.nextChunkIndex}.`
+        `Audio transfer ${request.transferId} received duplicate chunk ${request.chunkIndex}.`
       );
     }
 
@@ -200,8 +198,7 @@ export function createLocalModelHost(
       chunkCount: request.chunkCount,
       totalBytes: request.totalBytes,
       mimeType: request.mimeType,
-      nextChunkIndex: 0,
-      chunks: [],
+      chunks: new Map(),
       receivedBytes: 0,
       updatedAt: timestamp
     };
@@ -217,16 +214,11 @@ export function createLocalModelHost(
 
     const chunk = decodeAudioChunk(request.dataBase64);
     const receivedBytes = transfer.receivedBytes + chunk.byteLength;
-    const isFinalChunk = request.chunkIndex === request.chunkCount - 1;
-    if (receivedBytes > request.totalBytes || (!isFinalChunk && receivedBytes >= request.totalBytes)) {
-      throw new InvalidAudioTransferError(
-        `Audio transfer ${request.transferId} chunk bytes exceed the declared total of ${request.totalBytes}.`
-      );
-    }
-    if (isFinalChunk && receivedBytes !== request.totalBytes) {
-      throw new InvalidAudioTransferError(
-        `Audio transfer ${request.transferId} ended with ${receivedBytes} bytes; expected ${request.totalBytes}.`
-      );
+    const expectedBytes = Math.min(LOCAL_MODEL_AUDIO_CHUNK_BYTES,
+      request.totalBytes - request.chunkIndex * LOCAL_MODEL_AUDIO_CHUNK_BYTES);
+    if (request.chunkCount !== Math.max(1, Math.ceil(request.totalBytes / LOCAL_MODEL_AUDIO_CHUNK_BYTES)) ||
+        request.chunkIndex < 0 || request.chunkIndex >= request.chunkCount || chunk.byteLength !== expectedBytes) {
+      throw new InvalidAudioTransferError(`Audio transfer ${request.transferId} has an invalid chunk size or index.`);
     }
     if (bufferedBytes + chunk.byteLength > maxBufferedBytes) {
       throw new InvalidAudioTransferError(
@@ -234,15 +226,15 @@ export function createLocalModelHost(
       );
     }
 
-    transfer.chunks.push(chunk);
+    transfer.chunks.set(request.chunkIndex, chunk);
     transfer.receivedBytes = receivedBytes;
-    transfer.nextChunkIndex += 1;
     transfer.updatedAt = timestamp;
     bufferedBytes += chunk.byteLength;
-    if (isFinalChunk) {
+    const complete = transfer.chunks.size === transfer.chunkCount;
+    if (complete) {
       transfers.set(request.transferId, {
         state: 'complete',
-        blob: new Blob(transfer.chunks, { type: transfer.mimeType }),
+        blob: new Blob(Array.from({ length: transfer.chunkCount }, (_, index) => transfer.chunks.get(index)!), { type: transfer.mimeType }),
         bufferedBytes: transfer.receivedBytes,
         updatedAt: timestamp
       });
@@ -258,8 +250,8 @@ export function createLocalModelHost(
       ok: true,
       result: {
         transferId: request.transferId,
-        nextChunkIndex: request.chunkIndex + 1,
-        complete: isFinalChunk
+        receivedChunks: transfer.chunks.size,
+        complete
       }
     };
   }
@@ -345,6 +337,30 @@ export function createLocalModelHost(
         };
         return response;
       }
+      if (request.operation === 'lookup') {
+        let timing = timings.get(request.taskId);
+        if (timing && !(await (await loadRuntime()).isLocalTimingCurrent(timing))) {
+          timings.delete(request.taskId);
+          timing = undefined;
+        }
+        const response: LocalModelLookupSuccessResponse = {
+          type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
+          requestId: request.requestId, operation: 'lookup', ok: true,
+          result: timing ? { taskId: timing.taskId, tracks: timing.tracks.map(({ lane, tokens }) => ({ lane, tokens })) } : null
+        };
+        return response;
+      }
+      if (request.operation === 'sampleTest') {
+        const audio = resolveCapturedAudioTrack(request.audioTrack);
+        const result = await (options.transcribeSample ?? transcribeLocalAudio)(audio.blob, {
+          maxDurationSeconds: request.maxDurationSeconds, allowUntestedBundle: !request.requireTestedBundle,
+          ...(request.requireTestedBundle ? { asrOnly: true } : {})
+        });
+        return {
+          type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
+          requestId: request.requestId, operation: 'sampleTest', ok: true, result
+        };
+      }
       if (request.operation === 'timing') {
         let result = timings.get(buildCanonicalTaskIdentity(request.job));
         if (result && !(await (await loadRuntime()).isLocalTimingCurrent(result))) {
@@ -354,8 +370,22 @@ export function createLocalModelHost(
         if (!result) {
           const tracks = resolveCapturedAudioTracks(request.audioTracks);
           const runtime = await loadRuntime();
+          let previousProgress: LocalModelTimingProgressMessage['progress'] | undefined;
+          let lastProgressSentAt = -Infinity;
           result = await runtime.generateLocalL0Timing(request.settings, request.job, tracks, {
             onInferenceProgress: progress => {
+              const previous = previousProgress, at = now();
+              previousProgress = progress;
+              const sameUnit = previous && previous.phase === progress.phase && previous.lane === progress.lane &&
+                previous.model === progress.model && previous.unit === progress.unit && previous.window === progress.window &&
+                previous.batch === progress.batch && previous.clip === progress.clip && previous.total === progress.total &&
+                previous.phaseStartedAtMs === progress.phaseStartedAtMs;
+              const boundary = !previous || progress.phaseCompleted === true || progress.completed === 0 ||
+                progress.total > 0 && progress.completed >= progress.total || progress.completed < previous.completed;
+              // DSP can report thousands of observations per second. Coalesce only
+              // intermediate updates before IPC; never hide a new unit, reset or completion.
+              if (sameUnit && !boundary && at >= lastProgressSentAt && at - lastProgressSentAt < 250) return;
+              lastProgressSentAt = at;
               void Promise.resolve(options.onProgress?.({
                 type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
                 target: 'background', event: 'timing-progress', operation: 'timing',
@@ -372,7 +402,7 @@ export function createLocalModelHost(
           requestId: request.requestId,
           operation: 'timing',
           ok: true,
-          result
+          result: { taskId: result.taskId, tracks: result.tracks.map(({ lane, tokens }) => ({ lane, tokens })) }
         };
         return response;
       }
@@ -422,6 +452,7 @@ export function createLocalModelHost(
       }
       if (request.operation === 'segment') consumeTransfers(request.tracks.flatMap(({ audio }) =>
         audio.originalAudioTransferId ? [audio.audioTransferId, audio.originalAudioTransferId] : [audio.audioTransferId]));
+      if (request.operation === 'sampleTest') consumeTransfers([request.audioTrack.audioTransferId]);
     }
   }
 
@@ -453,7 +484,8 @@ export function createLocalModelHost(
       try {
         const settings = await (options.loadSettings ?? loadVolunteerSettings)();
         const enhancementOptions: AudioEnhancementRunOptions = {
-          backend: settings.audioEnhancementBackend, swarmBaseUrl: settings.l0CustomBaseUrl, runLocal: runExclusive
+          backend: settings.audioEnhancementBackend, allowRemote: settings.mode !== 'local',
+          swarmBaseUrl: settings.l0CustomBaseUrl, runLocal: runExclusive
         };
         await options.onProgress?.({
           type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,

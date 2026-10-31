@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
-import { captureAudioTracksForDrafting, captureOriginalAudioTracksForEnhancement, installAudioRequestCapture, isAudioSelectionReady, waitForAudioSelection } from '../src/core/audio-cues';
+import { captureAudioTracksForDrafting, captureOriginalAudioTracksForEnhancement, installAudioRequestCapture, isAudioSelectionReady, subscribeAudioArrival, waitForAudioSelection } from '../src/core/audio-cues';
 import {
   AUDIO_ENHANCEMENT_ACTIVE_REQUEST,
   AUDIO_ENHANCEMENT_ACTIVE_RESPONSE,
@@ -11,7 +11,7 @@ import {
   type ActiveAudioResponse,
   type AudioEnhancementState
 } from '@nominy/babel-babel-runtime';
-import { AUDIO_RESPONSE_MESSAGE_TYPE, AUDIO_SOURCE_MESSAGE_TYPE, PAGE_TASK_ID_ATTRIBUTE } from '../src/core/audio-intercept-protocol';
+import { AUDIO_FLUSH_COMPLETE_MESSAGE_TYPE, AUDIO_FLUSH_REQUEST_MESSAGE_TYPE, AUDIO_RESPONSE_MESSAGE_TYPE, AUDIO_SOURCE_MESSAGE_TYPE, PAGE_TASK_ID_ATTRIBUTE } from '../src/core/audio-intercept-protocol';
 import { captureTranscriptJob } from '../src/core/transcript';
 
 function installDom(html: string) {
@@ -156,6 +156,29 @@ test('captureAudioTracksForDrafting includes audio bytes intercepted from page r
   assert.equal(tracks[0]?.trackLabel, 'Speaker 1');
   assert.equal(tracks[0]?.mimeType, 'audio/wav');
   assert.equal(tracks[0]?.blob.size, 4);
+});
+
+test('network capture finishes on the interceptor flush completion, not a fixed delay, and reports arrivals', async () => {
+  const dom = installDom('<main></main>');
+  installAudioRequestCapture();
+  // The bounded fallback never elapses here: only the explicit completion can end the flush.
+  dom.window.setTimeout = (() => 0) as unknown as typeof dom.window.setTimeout;
+  let arrivals = 0;
+  const unsubscribe = subscribeAudioArrival(() => { arrivals += 1; });
+  window.addEventListener('message', (event) => {
+    if (event.data?.type !== AUDIO_FLUSH_REQUEST_MESSAGE_TYPE || typeof event.data.requestId !== 'string') return;
+    window.postMessage({
+      type: AUDIO_RESPONSE_MESSAGE_TYPE, url: 'https://dashboard.babel.audio/api/recordings/r9/audio',
+      mimeType: 'audio/wav', trackId: 'track-z', speakerKey: 'speaker-9', trackLabel: 'Speaker 9',
+      source: 'fetch', capturedAt: 9, bytes: new Uint8Array([9, 9]).buffer
+    }, '*');
+    window.postMessage({ type: AUDIO_FLUSH_COMPLETE_MESSAGE_TYPE, requestId: event.data.requestId }, '*');
+  });
+
+  const tracks = await captureAudioTracksForDrafting();
+  unsubscribe();
+  assert.deepEqual(tracks.map((track) => [track.trackId, track.blob.size]), [['track-z', 2]]);
+  assert.equal(arrivals, 1);
 });
 
 test('captureAudioTracksForDrafting fetches lane-mapped audio sources discovered in page world', async () => {

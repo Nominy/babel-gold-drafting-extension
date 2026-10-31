@@ -1,11 +1,11 @@
 {
   "name": "babel-gold-drafting-extension",
-  "version": "0.2.54",
+  "version": "0.2.56",
   "private": true,
   "license": "Apache-2.0 AND LGPL-2.1-or-later",
   "type": "module",
   "scripts": {
-    "build": "npm run build:core && npm run sync:unpacked",
+    "build": "npm run build:core -- --dev && npm run sync:unpacked",
     "build:core": "node esbuild.config.mjs",
     "build:watch": "node esbuild.config.mjs --watch",
     "build:zip": "node scripts/pack.mjs",
@@ -20,6 +20,7 @@
     "prepare:inference-release": "node scripts/prepare-inference-release.mjs"
   },
   "devDependencies": {
+    "@huggingface/transformers": "4.2.0",
     "@nominy/babel-extension-build": "file:../../shared/babel-extension-platform/packages/babel-extension-build",
     "@nominy/babel-extension-e2e": "file:../../shared/babel-extension-platform/packages/babel-extension-e2e",
     "@types/chrome": "^0.1.24",
@@ -34,7 +35,7 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
-    "@huggingface/transformers": "4.2.0",
+    "@noble/hashes": "2.4.0",
     "@nominy/babel-babel-runtime": "file:../../shared/babel-extension-platform/packages/babel-babel-runtime",
     "@nominy/babel-extension-frontend": "file:../../shared/babel-extension-platform/packages/babel-extension-frontend",
     "onnxruntime-web": "1.29.0"

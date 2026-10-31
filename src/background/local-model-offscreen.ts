@@ -39,6 +39,11 @@ export interface LocalModelOffscreenDependencies {
 export function createLocalModelOffscreenBridge(dependencies: LocalModelOffscreenDependencies) {
   let creationPromise: Promise<void> | null = null;
   let recoveryPromise: Promise<void> | null = null;
+  // Incremented when recovery replaces the document, so concurrent failures
+  // from the replaced document share one recovery instead of closing its successor.
+  let documentGeneration = 0;
+  // One confirmed document per in-progress upload: its chunks skip hasDocument().
+  const uploadSessions = new Map<string, Promise<void>>();
   const progressOwners = new Map<string, {
     request: LocalModelEnhanceAudioRequest | LocalModelTimingRequest;
     tabId: number;
@@ -67,6 +72,8 @@ export function createLocalModelOffscreenBridge(dependencies: LocalModelOffscree
 
   async function recoverDocument(): Promise<void> {
     if (!recoveryPromise) {
+      documentGeneration += 1;
+      uploadSessions.clear();
       recoveryPromise = (async () => {
         try {
           if (await dependencies.hasDocument()) await dependencies.closeDocument();
@@ -82,22 +89,41 @@ export function createLocalModelOffscreenBridge(dependencies: LocalModelOffscree
     await recoveryPromise;
   }
 
+  function documentReadyFor(request: LocalModelOffscreenRequest): Promise<void> {
+    if (request.operation === 'release') {
+      for (const transferId of request.transferIds) uploadSessions.delete(transferId);
+    }
+    if (request.operation !== 'upload') return ensureDocument();
+    let ready = uploadSessions.get(request.transferId);
+    if (!ready) {
+      ready = ensureDocument();
+      uploadSessions.set(request.transferId, ready);
+      ready.catch(() => uploadSessions.delete(request.transferId));
+    }
+    return ready;
+  }
+
   async function forwardOnce(request: LocalModelOffscreenRequest): Promise<LocalModelOffscreenResponse> {
-    await ensureDocument();
+    await documentReadyFor(request);
     const forwarded = toOffscreenRequest(request);
     const response = await dependencies.sendMessage(forwarded);
     if (!isLocalModelOffscreenResponse(response, request)) {
       throw new Error('The offscreen document returned an invalid or mismatched response.');
     }
+    if (request.operation === 'upload' && (!response.ok || response.operation === 'upload' && response.result.complete)) {
+      uploadSessions.delete(request.transferId);
+    }
     return response;
   }
 
   async function forwardRequest(request: LocalModelOffscreenRequest): Promise<LocalModelOffscreenResponse> {
+    const generation = documentGeneration;
     try {
       return await forwardOnce(request);
     } catch (firstError) {
       try {
-        await recoverDocument();
+        if (generation === documentGeneration) await recoverDocument();
+        else await recoveryPromise;
         return await forwardOnce(request);
       } catch (recoveryError) {
         const firstDetail = firstError instanceof Error ? firstError.message : String(firstError);
@@ -222,8 +248,13 @@ function getDefaultDependencies(): LocalModelOffscreenDependencies | null {
 }
 
 const defaultDependencies = getDefaultDependencies();
-if (defaultDependencies) {
-  const bridge = createLocalModelOffscreenBridge(defaultDependencies);
+const defaultBridge = defaultDependencies ? createLocalModelOffscreenBridge(defaultDependencies) : null;
+export function sendLocalModelFromBackground(message: LocalModelOffscreenRequest): Promise<LocalModelOffscreenResponse> {
+  if (!defaultBridge) return Promise.reject(new Error('Local model offscreen bridge is unavailable.'));
+  return defaultBridge.handleRequest(message);
+}
+if (defaultDependencies && defaultBridge) {
+  const bridge = defaultBridge;
   chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
     if (isLocalModelEnhancementProgress(message, 'background') || isLocalModelTimingProgress(message, 'background')) {
       void bridge.handleProgress(message, sender).then(sendResponse).catch((error: unknown) => {

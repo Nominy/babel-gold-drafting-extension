@@ -13,12 +13,14 @@ import {
   LOCAL_MODEL_AUDIO_CHUNK_BYTES,
   LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
   LOCAL_MODEL_OFFSCREEN_VERSION,
+  LOCAL_MODEL_UPLOAD_MAX_IN_FLIGHT_CHUNKS,
   createLocalModelFailure,
   decodeAudioChunk,
   encodeAudioChunk,
   isLocalModelOffscreenRequest,
   type LocalModelEnhanceAudioRequest,
   type LocalModelEnhancementProgressMessage,
+  type LocalModelTimingProgressMessage,
   type LocalModelOffscreenRequest,
   type LocalModelOffscreenResponse,
   type LocalModelUploadRequest,
@@ -81,6 +83,25 @@ const draftResult: L0DraftResponse = {
   models: {}
 };
 
+test('categorization sample uses tested bundle and ASR-only inference through the offscreen bridge', async () => {
+  const optionsSeen: unknown[] = [];
+  const tokens = [{ text: 'да', startSeconds: 0.1, endSeconds: 0.5 }];
+  const host = createLocalModelHost(async () => { throw new Error('Unrelated timing runtime must not load'); }, {
+    transcribeSample: async (_audio, options) => {
+      optionsSeen.push(options);
+      return { text: 'да', durationSeconds: 1, tokens };
+    }
+  });
+  const client = createLocalModelClient(request => host.handleRequest({ ...request, target: 'offscreen' }));
+  const audio = new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/wav' });
+  assert.deepEqual((await client.testLocalModelSample(audio, { maxDurationSeconds: 10, requireTestedBundle: true })).tokens, tokens);
+  await client.testLocalModelSample(audio, { maxDurationSeconds: 15 });
+  assert.deepEqual(optionsSeen, [
+    { maxDurationSeconds: 10, allowUntestedBundle: false, asrOnly: true },
+    { maxDurationSeconds: 15, allowUntestedBundle: true }
+  ]);
+});
+
 function successResponse(request: LocalModelOffscreenRequest): LocalModelOffscreenResponse {
   const envelope = {
     type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
@@ -94,13 +115,14 @@ function successResponse(request: LocalModelOffscreenRequest): LocalModelOffscre
       ok: true,
       result: {
         transferId: request.transferId,
-        nextChunkIndex: request.chunkIndex + 1,
+        receivedChunks: request.chunkIndex + 1,
         complete: request.chunkIndex === request.chunkCount - 1
       }
     };
   }
   if (request.operation === 'timing') {
-    return { ...envelope, operation: 'timing', ok: true, result: timingResult };
+    return { ...envelope, operation: 'timing', ok: true,
+      result: { taskId: timingResult.taskId, tracks: timingResult.tracks.map(({ lane, tokens }) => ({ lane, tokens })) } };
   }
   if (request.operation === 'draft') {
     return { ...envelope, operation: 'draft', ok: true, result: draftResult };
@@ -292,6 +314,54 @@ test('offscreen host serializes heavyweight inference and turns runtime failures
   }
 });
 
+test('offscreen timing progress coalesces DSP floods without losing resets, ownership or completion', async () => {
+  let clock = 0;
+  const delivered: LocalModelTimingProgressMessage[] = [];
+  const host = createLocalModelHost(async () => ({
+    isLocalTimingCurrent: async () => true,
+    generateLocalL0Timing: async (_settings, _job, _tracks, callbacks) => {
+      const report = callbacks!.onInferenceProgress!;
+      const base = { phase: 'resampling', model: 'event', lane: 'left', completed: 0, total: 100_000, unit: 'samples' };
+      report(base);
+      for (let completed = 1; completed < 20_000; completed++) report({ ...base, completed });
+      clock = 10_000;
+      report({ ...base, completed: 20_000 });
+      report({ ...base, completed: 20_001 });
+      report({ ...base, completed: 5 });
+      report({ ...base, completed: 6, window: 2 });
+      report({ ...base, completed: 7, window: 2, lane: 'right' });
+      report({ ...base, completed: 100_000, window: 2, lane: 'right', phaseCompleted: true });
+      report({ ...base, phase: 'waiting-provider', completed: 0, total: 0 });
+      report({ ...base, phase: 'waiting-provider', completed: 1, total: 0 });
+      clock = 20_000;
+      report({ ...base, phase: 'waiting-provider', completed: 2, total: 0 });
+      report({ ...base, phase: 'waiting-provider', completed: 2, total: 0, phaseCompleted: true });
+      return timingResult;
+    },
+    generateLocalL0DraftFromTiming: async () => draftResult,
+    generateLocalL0SegmentDraft: async () => 'segment'
+  }), {
+    now: () => clock,
+    onProgress: message => { if (message.event === 'timing-progress') delivered.push(message); }
+  });
+  const uploaded = await uploadBlob(host, 'coalesced-progress-audio', audioTracks[0].blob);
+  const response = await host.handleRequest({ ...timingRequest('coalesced-progress', uploaded.audioTransferId), target: 'offscreen' });
+  assert.equal(response.ok, true);
+  assert.equal(delivered.length, 9);
+  assert.deepEqual(delivered.map(message => [message.progress.phase, message.progress.lane, message.progress.completed, message.progress.phaseCompleted ?? false]), [
+    ['resampling', 'left', 0, false],
+    ['resampling', 'left', 20_000, false],
+    ['resampling', 'left', 5, false],
+    ['resampling', 'left', 6, false],
+    ['resampling', 'right', 7, false],
+    ['resampling', 'right', 100_000, true],
+    ['waiting-provider', 'left', 0, false],
+    ['waiting-provider', 'left', 2, false],
+    ['waiting-provider', 'left', 2, true]
+  ]);
+  assert.ok(delivered.every(message => message.requestId === 'coalesced-progress' && message.taskId === job.jobId));
+});
+
 test('all operations JSON-roundtrip bounded chunks and restore exact Blob bytes, MIME, and track metadata', async () => {
   const received: LocalModelOffscreenRequest[] = [];
   const runtimeTimingTracks: CapturedAudioTrack[][] = [];
@@ -332,11 +402,11 @@ test('all operations JSON-roundtrip bounded chunks and restore exact Blob bytes,
   });
   const statuses: string[] = [];
 
-  assert.equal(
+  assert.deepEqual(
     await client.generateLocalL0Timing(DEFAULT_SETTINGS, job, audioTracks, {
       onQueueStatus: (status) => statuses.push(status.status)
     }),
-    timingResult
+    { taskId: timingResult.taskId, tracks: timingResult.tracks.map(({ lane, tokens }) => ({ lane, tokens })) }
   );
   assert.equal(await client.generateLocalL0Draft(DEFAULT_SETTINGS, job), draftResult);
   assert.equal(
@@ -404,7 +474,114 @@ test('all operations JSON-roundtrip bounded chunks and restore exact Blob bytes,
   assert.equal(runtimeTimingTracks.length, 1, 'a second timing request reuses the offscreen ASR result');
 });
 
-test('uploads do not initialize runtime and reject duplicates, gaps, buffer overflow, and missing transfers', async () => {
+test('pipelined uploads bound in-flight chunks, share readiness, and assemble reversed arrivals exactly', async () => {
+  const bytes = new Uint8Array(LOCAL_MODEL_AUDIO_CHUNK_BYTES * 6 + 17);
+  for (let index = 0; index < bytes.length; index++) bytes[index] = index % 251;
+  let restored: Blob | undefined;
+  let documentChecks = 0;
+  const host = createLocalModelHost(async () => ({
+    isLocalTimingCurrent: async () => true,
+    generateLocalL0Timing: async (_settings, _job, tracks) => {
+      restored = tracks[0].blob;
+      return timingResult;
+    },
+    generateLocalL0DraftFromTiming: async () => draftResult,
+    generateLocalL0SegmentDraft: async () => 'segment'
+  }));
+  const firstWave = Promise.withResolvers<void>();
+  const pending: Array<{
+    request: LocalModelUploadRequest;
+    response: PromiseWithResolvers<LocalModelOffscreenResponse>;
+  }> = [];
+  let holdFirstWave = true;
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const bridge = createLocalModelOffscreenBridge({
+    hasDocument: async () => { documentChecks++; return true; },
+    createDocument: async () => undefined,
+    closeDocument: async () => undefined,
+    workersReason: 'WORKERS' as chrome.offscreen.Reason,
+    sendMessage: async request => {
+      if (request.operation !== 'upload') return host.handleRequest(request);
+      inFlight++;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      try {
+        if (!holdFirstWave) return await host.handleRequest(request);
+        const response = Promise.withResolvers<LocalModelOffscreenResponse>();
+        pending.push({ request, response });
+        if (pending.length === LOCAL_MODEL_UPLOAD_MAX_IN_FLIGHT_CHUNKS) firstWave.resolve();
+        return await response.promise;
+      } finally {
+        inFlight--;
+      }
+    }
+  });
+  const client = createLocalModelClient(request => bridge.forwardRequest(request));
+  const result = client.generateLocalL0Timing(DEFAULT_SETTINGS, job, [{
+    ...audioTracks[0], blob: new Blob([bytes], { type: 'audio/wav' })
+  }]);
+  await firstWave.promise;
+  assert.equal(documentChecks, 1, 'all chunks share one upload-scoped document readiness');
+  assert.equal(pending.length, LOCAL_MODEL_UPLOAD_MAX_IN_FLIGHT_CHUNKS);
+  assert.equal(inFlight, LOCAL_MODEL_UPLOAD_MAX_IN_FLIGHT_CHUNKS);
+  holdFirstWave = false;
+  // No response is released until the host has accepted the entire reversed
+  // wave, so chunk zero cannot accidentally initialize the transfer first.
+  const responses = await Promise.all([...pending].reverse().map(async entry => ({
+    entry, response: await host.handleRequest(entry.request)
+  })));
+  for (const { entry, response } of responses) entry.response.resolve(response);
+  assert.deepEqual(await result, {
+    taskId: timingResult.taskId, tracks: timingResult.tracks.map(({ lane, tokens }) => ({ lane, tokens }))
+  });
+  assert.equal(peakInFlight, LOCAL_MODEL_UPLOAD_MAX_IN_FLIGHT_CHUNKS);
+  assert.equal(documentChecks, 2, 'only the completed timing request checks readiness again');
+  assert.ok(restored);
+  assert.deepEqual(new Uint8Array(await restored.arrayBuffer()), bytes);
+});
+
+test('Local cache lookup validates the model and returns only a compact timing receipt without audio', async () => {
+  let current = true;
+  let inferenceCount = 0;
+  const host = createLocalModelHost(async () => ({
+    isLocalTimingCurrent: async () => current,
+    generateLocalL0Timing: async () => { inferenceCount++; return timingResult; },
+    generateLocalL0DraftFromTiming: async timing => {
+      assert.equal(timing, timingResult, 'host retains the full timing snapshot for drafting');
+      return draftResult;
+    },
+    generateLocalL0SegmentDraft: async () => 'segment'
+  }));
+  const sent: string[] = [];
+  const client = createLocalModelClient(request => {
+    sent.push(request.operation);
+    return host.handleRequest({ ...request, target: 'offscreen' });
+  });
+  assert.equal(await client.lookupLocalL0Timing(timingResult.taskId), null);
+  await client.generateLocalL0Timing(DEFAULT_SETTINGS, job, audioTracks);
+  sent.length = 0;
+  assert.deepEqual(await client.lookupLocalL0Timing(timingResult.taskId), {
+    taskId: timingResult.taskId, tracks: timingResult.tracks.map(({ lane, tokens }) => ({ lane, tokens }))
+  });
+  assert.deepEqual(sent, ['lookup']);
+  assert.equal(inferenceCount, 1);
+  await client.generateLocalL0Draft(DEFAULT_SETTINGS, job);
+  current = false;
+  assert.equal(await client.lookupLocalL0Timing(timingResult.taskId), null);
+  await assert.rejects(client.generateLocalL0Draft(DEFAULT_SETTINGS, job),
+    (error: unknown) => error instanceof LocalModelBridgeError && error.code === 'timing-unavailable');
+});
+
+test('content refuses a full ensemble snapshot in place of the compact Local receipt', async () => {
+  const client = createLocalModelClient(async request => request.operation === 'lookup'
+    ? { type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
+      requestId: request.requestId, operation: 'lookup', ok: true, result: timingResult }
+    : successResponse(request));
+  await assert.rejects(client.lookupLocalL0Timing(timingResult.taskId),
+    (error: unknown) => error instanceof LocalModelBridgeError && error.code === 'invalid-response');
+});
+
+test('uploads do not initialize runtime and reject duplicates, malformed chunks, buffer overflow, and missing transfers', async () => {
   let timestamp = 0;
   let runtimeLoads = 0;
   const host = createLocalModelHost(
@@ -417,17 +594,17 @@ test('uploads do not initialize runtime and reject duplicates, gaps, buffer over
         generateLocalL0SegmentDraft: async () => 'segment'
       };
     },
-    { now: () => timestamp, maxBufferedBytes: 3, staleTransferMs: 100 }
+    { now: () => timestamp, maxBufferedBytes: LOCAL_MODEL_AUDIO_CHUNK_BYTES + 1, staleTransferMs: 100 }
   );
 
-  const first = uploadRequest('partial', 0, 2, 4, new Uint8Array([1, 2]));
+  const first = uploadRequest('partial', 0, 2, LOCAL_MODEL_AUDIO_CHUNK_BYTES + 2, new Uint8Array(LOCAL_MODEL_AUDIO_CHUNK_BYTES));
   assert.equal((await host.handleRequest(first)).ok, true);
   const duplicate = await host.handleRequest({ ...first, requestId: 'duplicate' });
   assert.equal(duplicate.ok, false);
   if (!duplicate.ok) assert.match(duplicate.error.message, /duplicate/);
-  const gap = await host.handleRequest(uploadRequest('gap', 1, 2, 4, new Uint8Array([3, 4])));
-  assert.equal(gap.ok, false);
-  if (!gap.ok) assert.match(gap.error.message, /out-of-order/);
+  const malformed = await host.handleRequest(uploadRequest('malformed', 1, 2, LOCAL_MODEL_AUDIO_CHUNK_BYTES + 2, new Uint8Array([3])));
+  assert.equal(malformed.ok, false);
+  if (!malformed.ok) assert.match(malformed.error.message, /invalid chunk size/);
   const capped = await host.handleRequest(
     uploadRequest('capped', 0, 1, 2, new Uint8Array([5, 6]))
   );
@@ -547,7 +724,7 @@ for (const loss of ['eviction', 'restart'] as const) {
       currentPathname: () => '/tasks/current',
       captureAudio: async () => { captures += 1; return captured; },
       getSettings: async () => settings,
-      lookupTiming: async () => { throw new Error('Local timing must not use the remote cache'); },
+      lookupTiming: (_settings, taskId) => client.lookupLocalL0Timing(taskId),
       requestTiming: client.generateLocalL0Timing,
       requestLocalDraft: client.generateLocalL0Draft,
       publish: () => undefined,
@@ -773,7 +950,7 @@ for (const terminal of ['success', 'failure'] as const) {
 test(`background routes only owned offscreen progress and forgets requests after ${terminal}`, async () => {
   const inference = Promise.withResolvers<LocalModelOffscreenResponse>();
   const started = Promise.withResolvers<void>();
-  const deliveries: Array<{ tabId: number; frameId: number; message: LocalModelEnhancementProgressMessage }> = [];
+  const deliveries: Array<{ tabId: number; frameId: number; message: LocalModelEnhancementProgressMessage | LocalModelTimingProgressMessage }> = [];
   const extensionId = 'gold-extension', offscreenDocumentUrl = `chrome-extension://${extensionId}/offscreen.html`;
   const bridge = createLocalModelOffscreenBridge({
     hasDocument: async () => true, createDocument: async () => undefined, closeDocument: async () => undefined,
@@ -868,11 +1045,14 @@ test('host snapshots saved remote routing through background RPC without blockin
   }), /Remote request finished/);
   await started.promise;
   let admitted = false;
+  // Bounded guard; cancelled once settled so no timer outlives the test.
+  const guard = new AbortController();
   try {
     admitted = await Promise.race([
-      host.runExclusive(async () => true), delay(2000, false)
+      host.runExclusive(async () => true), delay(2000, false, { signal: guard.signal })
     ]);
   } finally {
+    guard.abort();
     finish.resolve();
     await rejected;
   }

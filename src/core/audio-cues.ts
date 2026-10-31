@@ -4,6 +4,7 @@ import {
 } from '@nominy/babel-babel-runtime';
 import type { CapturedAudioTrack, TranscriptJob } from './types';
 import {
+  AUDIO_FLUSH_COMPLETE_MESSAGE_TYPE,
   AUDIO_FLUSH_REQUEST_MESSAGE_TYPE,
   AUDIO_RESPONSE_MESSAGE_TYPE,
   AUDIO_SOURCE_MESSAGE_TYPE,
@@ -12,7 +13,8 @@ import {
   type AudioResponseMessage
 } from './audio-intercept-protocol';
 import { isBlobUrl } from './audio-url';
-import { buildCanonicalTaskIdentity, captureTranscriptJob } from './transcript';
+import { buildCanonicalTaskIdentity, readTranscriptTaskIdentity } from './transcript';
+import type { TranscriptTaskIdentity } from './transcript-protocol';
 
 interface InterceptedAudioTrack {
   url: string;
@@ -36,6 +38,8 @@ interface DiscoveredAudioSource {
 const MAX_CAPTURE_BYTES = 220 * 1024 * 1024;
 const MAX_CAPTURED_RESPONSES = 8;
 const MAX_DISCOVERED_SOURCES = 64;
+/** Bounded wait for a flush when no MAIN interceptor answers (capture not enabled). */
+const AUDIO_FLUSH_FALLBACK_MS = 180;
 
 interface AudioCaptureSession {
   taskId: string;
@@ -49,6 +53,19 @@ interface AudioCaptureSession {
 
 let installedWindow: Window | null = null;
 let audioCaptureSession: AudioCaptureSession | null = null;
+const audioArrivalListeners = new Set<() => void>();
+
+/** Notifies when intercepted page audio or a lane source reaches this content script. */
+export function subscribeAudioArrival(listener: () => void): () => void {
+  audioArrivalListeners.add(listener);
+  return () => audioArrivalListeners.delete(listener);
+}
+
+function notifyAudioArrival(): void {
+  for (const listener of audioArrivalListeners) {
+    try { listener(); } catch { /* Observers must not break capture. */ }
+  }
+}
 
 // Task query keys can change before the published review action catches up.
 // Ignore panel/hash navigation, but retain explicit task identifiers separately.
@@ -62,14 +79,14 @@ function isCurrentAudioCaptureSession(session: AudioCaptureSession): boolean {
   return (
     session.pathname === window.location.pathname &&
     session.queryTaskId === readQueryTaskId() &&
-    session.taskId === buildCanonicalTaskIdentity({ ...captureTranscriptJob(), audioDependent: false })
+    session.taskId === buildCanonicalTaskIdentity({ ...readTranscriptTaskIdentity(), audioDependent: false })
   );
 }
 
 function getAudioCaptureSession(): AudioCaptureSession {
   if (!audioCaptureSession || !isCurrentAudioCaptureSession(audioCaptureSession)) {
     audioCaptureSession = {
-      taskId: buildCanonicalTaskIdentity({ ...captureTranscriptJob(), audioDependent: false }),
+      taskId: buildCanonicalTaskIdentity({ ...readTranscriptTaskIdentity(), audioDependent: false }),
       pathname: window.location.pathname,
       queryTaskId: readQueryTaskId(),
       interceptedAudioByUrl: new Map(),
@@ -191,6 +208,7 @@ function handleAudioResponseMessage(event: MessageEvent): void {
         mimeType: readNonEmptyString(event.data.mimeType),
         discoveredAt: event.data.discoveredAt
       });
+      notifyAudioArrival();
     }
     while (discoveredAudioSourceByUrl.size > MAX_DISCOVERED_SOURCES) {
       discoveredAudioSourceByUrl.delete(discoveredAudioSourceByUrl.keys().next().value!);
@@ -229,6 +247,7 @@ function handleAudioResponseMessage(event: MessageEvent): void {
     session.interceptedBytes -= oldest.bytes.byteLength;
     interceptedAudioByUrl.delete(oldest.url);
   }
+  notifyAudioArrival();
 }
 
 export function installAudioRequestCapture(): void {
@@ -246,10 +265,28 @@ function ensureAudioRequestCaptureInstalled(): void {
   window.addEventListener('message', handleAudioResponseMessage);
 }
 
-async function requestAudioFlush(): Promise<void> {
+/**
+ * Asks the MAIN interceptor to replay captured audio. Resolves on its explicit
+ * completion message, which follows the replay and any in-flight body reads,
+ * or after a bounded fallback when no interceptor answers.
+ */
+function requestAudioFlush(): Promise<void> {
   ensureAudioRequestCaptureInstalled();
-  window.postMessage({ type: AUDIO_FLUSH_REQUEST_MESSAGE_TYPE }, '*');
-  await new Promise((resolve) => window.setTimeout(resolve, 180));
+  const requestId = crypto.randomUUID();
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const finish = (): void => {
+    window.clearTimeout(timeout);
+    window.removeEventListener('message', receive);
+    resolve();
+  };
+  const receive = (event: MessageEvent): void => {
+    if ((!event.source || event.source === window) && isObject(event.data) &&
+      event.data.type === AUDIO_FLUSH_COMPLETE_MESSAGE_TYPE && event.data.requestId === requestId) finish();
+  };
+  const timeout = window.setTimeout(finish, AUDIO_FLUSH_FALLBACK_MS);
+  window.addEventListener('message', receive);
+  window.postMessage({ type: AUDIO_FLUSH_REQUEST_MESSAGE_TYPE, requestId }, '*');
+  return promise;
 }
 
 function appendInterceptedTracks(
@@ -352,7 +389,7 @@ function isPendingAudioSelection(state: AudioEnhancementState): boolean {
   return state.status === 'switching' || (state.desiredStrength !== state.strength && state.status !== 'error');
 }
 
-export function isAudioSelectionReady(root: ParentNode = document, taskId = captureTranscriptJob(root).jobId): boolean {
+export function isAudioSelectionReady(root: ParentNode = document, taskId = readTranscriptTaskIdentity(root).jobId): boolean {
   const documentRef = 'documentElement' in root ? root as Document : (root as Node).ownerDocument;
   const state = readAudioEnhancementState(documentRef);
   // The Generate surface is not a pending selection. Until Helper publishes an
@@ -374,7 +411,7 @@ export function waitForAudioSelection(
   const identity = buildCanonicalTaskIdentity({ ...job, audioDependent: false });
   const { promise, resolve, reject } = Promise.withResolvers<TranscriptJob>();
   let settled = false;
-  const finish = (error?: unknown, current?: TranscriptJob): void => {
+  const finish = (error?: unknown, current?: TranscriptTaskIdentity): void => {
     if (settled) return;
     settled = true;
     observer.disconnect();
@@ -388,7 +425,7 @@ export function waitForAudioSelection(
     if (settled) return;
     try {
       options.signal?.throwIfAborted();
-      const current = captureTranscriptJob(root);
+      const current = readTranscriptTaskIdentity(root);
       if (window.location.pathname !== pathname || readQueryTaskId() !== queryTaskId ||
         options.isCurrent?.() === false ||
         buildCanonicalTaskIdentity({ ...current, audioDependent: false }) !== identity) {
@@ -416,7 +453,7 @@ export function waitForAudioSelection(
 function captureHelperSelectedAudio(root: ParentNode, selection: 'active' | 'original'): Promise<CapturedAudioTrack[]> | null {
   const documentRef = 'documentElement' in root ? root as Document : (root as Node).ownerDocument;
   const state = readAudioEnhancementState(documentRef);
-  const job = captureTranscriptJob(root);
+  const job = readTranscriptTaskIdentity(root);
   if (!state || state.taskId !== job.jobId) return null;
   // Before Generate, Helper deliberately has no copied/encoded source buffers.
   // Read the native Original URLs instead of waking its enhancement capture.
@@ -437,7 +474,7 @@ function captureHelperSelectedAudio(root: ParentNode, selection: 'active' | 'ori
     if (event.source !== window || !isObject(data) || data.type !== AUDIO_ENHANCEMENT_ACTIVE_RESPONSE || data.requestId !== requestId) return;
     const current = readAudioEnhancementState(documentRef);
     if (data.version !== AUDIO_ENHANCEMENT_PROTOCOL_VERSION || data.taskId !== job.jobId ||
-        !current || current.taskId !== job.jobId || captureTranscriptJob(root).jobId !== job.jobId) {
+        !current || current.taskId !== job.jobId || readTranscriptTaskIdentity(root).jobId !== job.jobId) {
       finish(new Error('The audio task changed during selected-source capture.'));
       return;
     }
@@ -489,12 +526,12 @@ function captureHelperSelectedAudio(root: ParentNode, selection: 'active' | 'ori
 
 export async function captureAudioTracksForDrafting(root: ParentNode = document): Promise<CapturedAudioTrack[]> {
   ensureAudioRequestCaptureInstalled();
-  const job = captureTranscriptJob(root);
+  const job = readTranscriptTaskIdentity(root);
   const selected = captureHelperSelectedAudio(root, 'active');
   if (selected) return selected;
   const tracks = await captureNetworkAudio(root);
   if (!isAudioSelectionReady(root, job.jobId) ||
-      buildCanonicalTaskIdentity(captureTranscriptJob(root)) !== buildCanonicalTaskIdentity(job)) {
+      buildCanonicalTaskIdentity(readTranscriptTaskIdentity(root)) !== buildCanonicalTaskIdentity(job)) {
     throw new Error('The selected audio changed during capture.');
   }
   return tracks;

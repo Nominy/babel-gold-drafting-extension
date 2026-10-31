@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildActivityRows, segmentSamplesByActivity } from '../src/core/local-audio-segmentation';
+import { interpolatedPercentile, segmentSamplesByActivity } from '../src/core/local-audio-segmentation';
 import { buildSegmentWindows } from '../src/core/c-denoise-runtime';
 import { shouldRunGoldLlmAfterL0 } from '../src/content/overlay';
 import { DEFAULT_SETTINGS } from '../src/core/settings';
@@ -13,33 +13,43 @@ function waveform(seconds: number, active: Array<[number, number]>): Float32Arra
   return samples;
 }
 
-test('audio rows retain a long thought across word-count, duration and short-pause cuts', () => {
+test('audio rows retain a long thought across word-count, duration and short-pause cuts', async () => {
   const words = Array.from({ length: 80 }, (_, index) => ({ text: `w${index}`, startSeconds: index * 0.3, endSeconds: index * 0.3 + 0.15 }));
   const audio = waveform(25, [[0, 10], [10.9, 24]]);
-  assert.equal(segmentSamplesByActivity(audio).length, 1);
-  const rows = buildActivityRows(words, audio);
-  assert.equal(rows.length, 1);
-  assert.deepEqual([rows[0].wordStart, rows[0].wordEnd], [0, 80]);
+  const segments = segmentSamplesByActivity(audio);
+  assert.equal(segments.length, 1);
+  const result = await runtime.recognizeActivitySegments(audio, segments, async chunk => ({
+    durationSeconds: chunk.length / rate, tokens: words,
+  }));
+  assert.deepEqual(result.ranges.map(row => [row.wordStart, row.wordEnd]), [[0, 80]]);
 });
 
-test('a real audio pause separates rows with the original activity boundaries', () => {
-  const words = [
-    { text: 'один', startSeconds: 0.5, endSeconds: 1 },
-    { text: 'тихо', startSeconds: 1.1, endSeconds: 1.2 },
-    { text: 'два', startSeconds: 4, endSeconds: 4.5 }
-  ];
-  const rows = buildActivityRows(words, waveform(6, [[0.4, 1.4], [3.8, 5]]));
-  assert.deepEqual(rows.map(row => [row.wordStart, row.wordEnd]), [[0, 2], [2, 3]]);
-  assert.ok(rows[0].endSample <= rows[1].startSample);
-  assert.deepEqual(rows.map(row => [row.startSample / rate, row.endSample / rate]), [[0.4, 1.4], [3.8, 5]]);
-  assert.throws(() => buildActivityRows(words, new Float32Array(6 * rate)), /outside audio activity/);
+test('a real audio pause separates recognition-owned rows with original activity boundaries', async () => {
+  const audio = waveform(6, [[0.4, 1.4], [3.8, 5]]);
+  const result = await runtime.recognizeActivitySegments(audio, segmentSamplesByActivity(audio), async (chunk, start) => ({
+    durationSeconds: chunk.length / rate,
+    tokens: start < rate ? [
+      { text: 'один', startSeconds: 0.1, endSeconds: 0.6 },
+      { text: 'тихо', startSeconds: 0.7, endSeconds: 0.8 },
+    ] : [{ text: 'два', startSeconds: 0.2, endSeconds: 0.7 }],
+  }));
+  assert.deepEqual(result.ranges.map(row => [row.wordStart, row.wordEnd]), [[0, 2], [2, 3]]);
+  assert.deepEqual(result.ranges.map(row => [row.startSample / rate, row.endSample / rate]), [[0.4, 1.4], [3.8, 5]]);
+  let calls = 0;
+  const silent = await runtime.recognizeActivitySegments(new Float32Array(6 * rate), [], async () => {
+    calls++;
+    return { durationSeconds: 0, tokens: [] };
+  });
+  assert.equal(calls, 0);
+  assert.deepEqual(silent.ranges, []);
 });
 
-test('words spanning silence cannot extend or join detected speech regions', () => {
-  assert.throws(() => buildActivityRows([
-    { text: 'один', startSeconds: 0.5, endSeconds: 1 },
-    { text: 'да', startSeconds: 3, endSeconds: 8.5 }
-  ], waveform(10, [[0.4, 1.4], [8, 9]])), /inside their audio activity/);
+test('recognition cannot emit a word beyond its own detected speech region', async () => {
+  const audio = waveform(10, [[0.4, 1.4], [8, 9]]);
+  await assert.rejects(runtime.recognizeActivitySegments(audio, segmentSamplesByActivity(audio), async chunk => ({
+    durationSeconds: chunk.length / rate,
+    tokens: [{ text: 'да', startSeconds: 0.1, endSeconds: 8.5 }],
+  })), /invalid word\/timestamp/);
 });
 
 test('ASR runs inside speech regions and keeps a long silence outside both rows', async () => {
@@ -102,5 +112,26 @@ test('only intentional Advanced drafting can run Gold LLM rewriting', () => {
   for (const localModelsEnabled of [false, true]) {
     assert.equal(shouldRunGoldLlmAfterL0({ ...DEFAULT_SETTINGS, mode: 'advanced', localModelsEnabled, l0DontRunLlm: false }), true);
     assert.equal(shouldRunGoldLlmAfterL0({ ...DEFAULT_SETTINGS, mode: 'advanced', localModelsEnabled, l0DontRunLlm: true }), false);
+  }
+});
+
+test('percentile selection equals the prior sorted interpolation without mutating energies', () => {
+  let seed = 47;
+  const next = (): number => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 2 ** 32;
+  };
+  for (let trial = 0; trial < 300; trial++) {
+    const values = Float64Array.from({ length: 1 + Math.floor(next() * 700) }, () => {
+      const special = [NaN, -Infinity, Infinity, -0, 0, -60, -36];
+      return next() < 0.3 ? special[Math.floor(next() * special.length)] : next() * 100 - 100;
+    });
+    const before = values.slice(), sorted = values.slice().sort();
+    for (const fraction of [0, 0.2, 0.5, 1, next()]) {
+      const position = (values.length - 1) * fraction, weight = position - Math.floor(position);
+      const expected = sorted[Math.floor(position)] * (1 - weight) + sorted[Math.ceil(position)] * weight;
+      assert.ok(Object.is(interpolatedPercentile(values, fraction), expected), `trial ${trial}, percentile ${fraction}`);
+    }
+    assert.deepEqual(values, before);
   }
 });

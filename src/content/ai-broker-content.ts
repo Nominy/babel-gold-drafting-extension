@@ -15,7 +15,7 @@ import { enhanceLocalAudio, generateLocalL0SegmentDraft, LocalModelBridgeError }
 import { generateMaiL0SegmentDraft, redistributeMaiText, MaiBridgeError } from '../core/mai-client';
 import { getCurrentL0TimingGeneration, recoverCurrentLocalL0Timing, waitForCurrentL0Timing } from './l0-timing-service';
 import { isBrowserLocalMode, loadSettings } from '../core/settings';
-import { buildCanonicalTaskIdentity, captureTranscriptJob } from '../core/transcript';
+import { buildCanonicalTaskIdentity, captureTranscriptJob, readTranscriptTaskIdentity } from '../core/transcript';
 import type { ExtensionSettings, TranscriptRow } from '../core/types';
 
 const AI_BROKER_CONTENT_BUILD = 'port-stream-postmortem-2026-06-23';
@@ -143,8 +143,8 @@ function isValidL0TargetRow(row: TranscriptRow): boolean {
 }
 
 function isCurrentAudioTask(taskId: string): boolean {
-  const job = captureTranscriptJob();
-  return isAudioSelectionReady(document, job.jobId) && buildCanonicalTaskIdentity(job) === taskId;
+  const identity = readTranscriptTaskIdentity();
+  return isAudioSelectionReady(document, identity.jobId) && buildCanonicalTaskIdentity(identity) === taskId;
 }
 
 export type L0SegmentGenerators = {
@@ -191,8 +191,8 @@ async function handleBrokerRequest(
     const isCurrent = () => {
       if (!isConnected()) return false;
       try {
-        const job = captureTranscriptJob();
-        return job.taskScoped === true && job.jobId === message.taskId;
+        const identity = readTranscriptTaskIdentity();
+        return identity.taskScoped === true && identity.jobId === message.taskId;
       } catch { return false; }
     };
     if (!isCurrent()) return brokerError('stale-task', 'The requested native audio task is no longer current.', false);
@@ -218,10 +218,7 @@ async function handleBrokerRequest(
   if (settings.mode === 'local') {
     try {
       if (message.operation === 'redistributeText') {
-        emit?.({ type: 'event', event: 'calling-backend', operation: message.operation, message: 'Explicit text alignment uses OpenRouter; task audio remains local.' });
-        const response = await redistributeMaiText(settings, message.groups);
-        if ((await loadSettings()).mode !== 'local') return brokerError('stale-task', 'The model mode changed during text alignment.', false);
-        return { ok: true, provider: 'remote-openrouter', results: response.results, model: response.model };
+        return brokerError('invalid-request', 'Local mode never calls an LLM. Text redistribution requires a cloud-enabled mode; local segment redrafting remains available.', false);
       }
       if (message.operation !== 'transcribeSegment' && message.operation !== 'transcribeSegmentL0') {
         return brokerError('invalid-request', 'Unsupported local browser model operation.', false);
@@ -238,7 +235,7 @@ async function handleBrokerRequest(
           (known && known.speakerKey.trim().toLowerCase() !== row.speakerKey.trim().toLowerCase())) {
         return brokerError('stale-task', 'The requested source or transcript task is no longer current.', false);
       }
-      emit?.({ type: 'event', event: 'calling-backend', operation: message.operation, message: 'Using local GigaAM + C-denoise on WebGPU; no cloud audio fallback.' });
+      emit?.({ type: 'event', event: 'calling-backend', operation: message.operation, message: 'Using the local ASR + acoustic punctuation + decision ensemble on WebGPU; no LLM or cloud fallback.' });
       await waitForCurrentL0Timing(job, settings);
       const generation = getCurrentL0TimingGeneration();
       const isCurrent = async () => isConnected() && isCurrentAudioTask(taskId) &&
@@ -248,7 +245,7 @@ async function handleBrokerRequest(
       if (!(await isCurrent())) return brokerError('stale-task', 'The task or model mode changed before local transcription completed.', false);
       return message.operation === 'transcribeSegmentL0'
         ? { ok: true, provider: 'local-l0', result: { text } }
-        : { ok: true, provider: 'browser-local', text, model: 'GigaAM + C-denoise / WebGPU' };
+        : { ok: true, provider: 'browser-local', text, model: 'Local decision ensemble / WebGPU' };
     } catch (error) {
       throw new NoFallbackBrokerError(error);
     }

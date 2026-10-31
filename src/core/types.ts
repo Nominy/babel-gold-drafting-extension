@@ -32,6 +32,10 @@ export interface LocalInferenceProgress {
   batch?: number;
   clip?: number;
   frame?: number;
+  /** Monotonic performance.now() bounds for this phase, through the current observation. */
+  phaseStartedAtMs?: number;
+  phaseEndedAtMs?: number;
+  phaseCompleted?: boolean;
 }
 
 export interface CapturedAudioTrack {
@@ -114,6 +118,11 @@ export interface L0TimingTrack {
   /** Completed local ensemble rows survive content/offscreen worker restarts with this timing response. */
   ensemble?: {
     releaseId: string;
+    bundleIdentity: string;
+    /** Executing guarded ORT backend identity, independent of unchanged model bytes. */
+    runtimeBuildSha256: string;
+    /** Present only for the independently identified latent-stitch Local release. */
+    stitch?: { architecture: 'n24-raw-shared-source-prefix12'; sourceCalls: number; coreCalls?: number; originalEventPrefixCalls: number };
     originalSha256: string;
     originalSampleRate: number;
     originalSampleCount: number;

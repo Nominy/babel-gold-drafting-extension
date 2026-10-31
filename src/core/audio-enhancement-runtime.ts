@@ -158,8 +158,9 @@ async function infer(resource: ZipResources, magnitude: Float32Array, phase: Flo
 export interface AudioEnhancementRunOptions {
   signal?: AbortSignal;
   taskId?: string;
-  /** Leased work must never delegate again or persist another user's recordings. */
-  localOnly?: boolean;
+  /** False for Local mode and leased work: no off-device inference, even with a saved remote preference. */
+  allowRemote?: boolean;
+  /** Leased work disables the owner's durable pair cache explicitly. */
   cache?: boolean;
   /** Trusted saved preference/coordinator snapshot supplied by the offscreen host. */
   backend?: ExtensionSettings['audioEnhancementBackend'];
@@ -242,13 +243,13 @@ async function enhanceAudioTracksSelected(
     } : {}) });
     throwIfZipCancelled(options.signal);
   };
-  const cache = options.localOnly || options.cache === false ? null : (pairCache ??= createAudioEnhancementPairCache());
+  const cache = options.cache === false ? null : (pairCache ??= createAudioEnhancementPairCache());
   const batch = await runWithAudioEnhancementPairCache(tracks, metadata, cache, async sources => {
-    const selection = await selectZipEnhancementBackend(undefined, options.localOnly ? 'auto' : options.backend);
+    const selection = await selectZipEnhancementBackend(undefined, options.allowRemote === false ? 'auto' : options.backend);
     backend = selection;
     throwIfZipCancelled(options.signal);
     if (selection.backend === 'swarm') {
-      if (options.localOnly) throw new Error('This swarm worker has no usable hardware WebGPU adapter.');
+      if (options.allowRemote === false) throw new Error('Hardware WebGPU is unavailable. Local-only enhancement cannot fall back to remote inference.');
       if (!options.taskId) throw new Error('Remote enhancement requires the current native task identity.');
       provider = 'swarm';
       return enhanceAudioThroughSwarm(sources, getAudioEnhancementModel(), {
@@ -271,7 +272,7 @@ export async function enhanceAudioTracks(
   const run = () => enhanceAudioTracksSelected(tracks, onProgress, options);
   // Serialize the owner's pair-cache selection/commit, not remote waits with GPU work.
   // Volunteer leases neither touch this cache nor wait on an owner's off-device request.
-  if (options.localOnly || options.cache === false) return run();
+  if (options.cache === false) return run();
   const result = ownedRequestTail.then(run);
   ownedRequestTail = result.then(() => undefined, () => undefined);
   return result;

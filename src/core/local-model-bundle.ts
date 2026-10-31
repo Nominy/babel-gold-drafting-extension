@@ -1,5 +1,14 @@
 import { INFERENCE_RELEASE, assertReleasedGraphs, assertReleasedResources } from './inference-release';
+import {
+  MODEL_CACHE_CHUNK_BYTES, copyModelResponseChunks, isCachedModelFileComplete,
+  openCachedModelFile, storeModelFileChunks, verifyModelResponse,
+  type ModelCacheProgress
+} from './local-model-file-cache';
 export const LOCAL_MODEL_CACHE_NAME = 'babel-gold-local-models';
+declare const __BABEL_PRIVATE_BUNDLE_EVALUATION__: boolean;
+const PRIVATE_BUNDLE_EVALUATION = typeof __BABEL_PRIVATE_BUNDLE_EVALUATION__ !== 'undefined' && __BABEL_PRIVATE_BUNDLE_EVALUATION__;
+const PINNED_FILES: Readonly<Record<string, string>> = { ...INFERENCE_RELEASE.graphs, ...INFERENCE_RELEASE.resources };
+const isCompactRelease = () => MANIFEST_SCHEMA === 'babel-private-compact-bundle-v1' || MANIFEST_SCHEMA === 'babel-browser-compact-bundle-v1';
 
 const MANIFEST_SCHEMA = INFERENCE_RELEASE.bundleSchema;
 const MANIFEST_TARGET_BYTES = INFERENCE_RELEASE.bundleTargetBytes;
@@ -9,7 +18,7 @@ const POINTER_VERSION = 4;
 const ASR_CHECKPOINT_SHA256 = '02cea9973d0e839f6a3eeca101b83a93f93a066c2da2e3ebfa176d57e61d84d3';
 const C_DENOISE_CHECKPOINT_SHA256 = '0a01c3535fb66627b13f266bc59ab7b95c2aa85f7413a051d1e17294515ded5a';
 const DOWNLOAD_STALE_AFTER_MS = 30 * 60 * 1000;
-const DOWNLOAD_CHUNK_BYTES = 16 * 1024 * 1024;
+const DOWNLOAD_CHUNK_BYTES = MODEL_CACHE_CHUNK_BYTES;
 const REQUIRED_FILES: Record<string, true> = {
   'asr/v3_ctc.onnx': true,
   'asr/v3_ctc.yaml': true,
@@ -42,6 +51,9 @@ export type LocalModelProgress = {
   completedBytes: number;
   totalBytes: number;
   currentPath: string;
+  phase?: ModelCacheProgress['phase'];
+  fileBytes?: number;
+  fileTotalBytes?: number;
 };
 
 export type LocalModelStatus = {
@@ -57,9 +69,12 @@ export type LocalModelStatus = {
 type ModelSource = {
   asrCheckpointSha256: string;
   cDenoiseCheckpointSha256: string;
+} & ({
   ensemble: typeof INFERENCE_RELEASE.ensemble;
   baseModelFiles: Record<string, string>;
-};
+} | {
+  compact: { inputIdentity: string; privateEvaluation: boolean; graphs: Record<string, string> };
+});
 
 type ManifestFile = {
   path: string;
@@ -71,6 +86,7 @@ type ModelManifest = {
   releaseId: string;
   files: ManifestFile[];
   totalBytes: number;
+  manifestBytes?: number;
   source: ModelSource;
 };
 
@@ -86,6 +102,7 @@ type ActiveBundlePointer = {
   cacheName: string;
   baseUrl: string;
   totalBytes: number;
+  manifestBytes?: number;
   files: ManifestFile[];
   source: ModelSource;
   webgpuTestedAt?: number;
@@ -164,6 +181,19 @@ function validateSource(value: unknown): ModelSource {
       source.cDenoiseCheckpointSha256 !== C_DENOISE_CHECKPOINT_SHA256) {
     throw new Error('Local C-denoise bundle uses unsupported speech or correction checkpoint provenance');
   }
+  if (isCompactRelease()) {
+    const compact = requireRecord(source.compact, 'Compact model source');
+    const graphs = requireRecord(compact.graphs, 'Compact source graph identities');
+    if (typeof compact.inputIdentity !== 'string' || !/^[a-f0-9]{64}$/.test(compact.inputIdentity) ||
+        compact.privateEvaluation !== (MANIFEST_SCHEMA === 'babel-private-compact-bundle-v1') ||
+        compact.privateEvaluation === true && !PRIVATE_BUNDLE_EVALUATION ||
+        Object.keys(graphs).length !== Object.keys(INFERENCE_RELEASE.graphs).length ||
+        Object.entries(INFERENCE_RELEASE.graphs).some(([path, sha]) => graphs[path] !== sha)) {
+      throw new Error('Compact model provenance does not match this trusted release.');
+    }
+    return { asrCheckpointSha256: ASR_CHECKPOINT_SHA256, cDenoiseCheckpointSha256: C_DENOISE_CHECKPOINT_SHA256,
+      compact: { inputIdentity: compact.inputIdentity, privateEvaluation: compact.privateEvaluation as boolean, graphs: graphs as Record<string, string> } };
+  }
   const baseModelFiles = requireRecord(source.baseModelFiles, 'Local model baseModelFiles');
   if (Object.keys(baseModelFiles).length === 0 ||
       Object.values(baseModelFiles).some((sha) => typeof sha !== 'string' || !/^[a-f0-9]{64}$/.test(sha))) {
@@ -177,8 +207,103 @@ function validateSource(value: unknown): ModelSource {
     baseModelFiles: baseModelFiles as Record<string, string>, ensemble: { ...INFERENCE_RELEASE.ensemble } };
 }
 
-function validateManifest(value: unknown): ModelManifest {
+function validateManifestFiles(manifest: Record<string, unknown>, payloadBytes: unknown, compact: boolean): ManifestFile[] {
+  if (!Number.isSafeInteger(manifest.totalBytes) || (manifest.totalBytes as number) <= 0 ||
+      (manifest.totalBytes as number) > MANIFEST_TARGET_BYTES || !Number.isSafeInteger(payloadBytes) || (payloadBytes as number) <= 0) {
+    throw new Error('Local model manifest has an invalid or over-budget byte total.');
+  }
+  if (!Array.isArray(manifest.files) || manifest.files.length === 0) throw new Error('Local model manifest files must be a non-empty array');
+  const paths = new Set<string>(), files: ManifestFile[] = [];
+  let declaredTotal = 0;
+  for (const rawFile of manifest.files) {
+    const file = requireRecord(rawFile, 'Local model manifest file');
+    assertSafeRelativePath(file.path);
+    if (paths.has(file.path)) throw new Error(`Duplicate local model file path: ${file.path}`);
+    if (!Number.isSafeInteger(file.bytes) || (file.bytes as number) <= 0) throw new Error(`Invalid byte size for local model file: ${file.path}`);
+    if (typeof file.sha256 !== 'string' || !/^[a-fA-F0-9]{64}$/.test(file.sha256)) throw new Error(`Invalid SHA-256 for local model file: ${file.path}`);
+    if (compact ? !Object.hasOwn(PINNED_FILES, file.path) : file.path === 'punctuation/model.fp16.onnx' ||
+        (!Object.hasOwn(REQUIRED_FILES, file.path) && !/^((asr|punctuation|ensemble)\/)[^/]+\.onnx\.data(?:\.\d+)?$/.test(file.path))) {
+      throw new Error(`Unsupported local model file: ${file.path}`);
+    }
+    paths.add(file.path);
+    declaredTotal += file.bytes as number;
+    if (!Number.isSafeInteger(declaredTotal)) throw new Error('Local model manifest byte total is not a safe integer');
+    files.push({ path: file.path, bytes: file.bytes as number, sha256: file.sha256.toLowerCase() });
+  }
+  if (declaredTotal !== payloadBytes) throw new Error('Local model manifest totalBytes does not equal its file byte total');
+  const required = compact ? Object.keys(PINNED_FILES) : Object.keys(REQUIRED_FILES);
+  for (const path of required) if (!paths.has(path)) throw new Error(`Local model manifest is missing required file: ${path}`);
+  assertReleasedGraphs(files);
+  assertReleasedResources(files);
+  return files;
+}
+
+function validateCompactManifest(manifest: Record<string, unknown>, receivedBytes: number | undefined): ModelManifest {
+  const privateEvaluation = MANIFEST_SCHEMA === 'babel-private-compact-bundle-v1';
+  if (manifest.schema !== MANIFEST_SCHEMA || manifest.bundleId !== INFERENCE_RELEASE.id ||
+      manifest.targetBytes !== MANIFEST_TARGET_BYTES || MANIFEST_TARGET_BYTES !== 1_000_000_000 ||
+      manifest.private !== privateEvaluation || privateEvaluation && !PRIVATE_BUNDLE_EVALUATION ||
+      manifest.pass !== !privateEvaluation || manifest.installable !== !privateEvaluation ||
+      manifest.publicReleaseAdmission !== !privateEvaluation) {
+    throw new Error('This compact bundle is not admitted by the executing release.');
+  }
+  if (!Number.isSafeInteger(receivedBytes) || receivedBytes! < 1 || manifest.manifestBytes !== receivedBytes ||
+      !Number.isSafeInteger(manifest.payloadBytes) || (manifest.payloadBytes as number) + receivedBytes! !== manifest.totalBytes ||
+      typeof manifest.inputIdentity !== 'string' || !/^[a-f0-9]{64}$/.test(manifest.inputIdentity)) {
+    throw new Error('Compact whole-folder accounting or input identity is invalid.');
+  }
+  // Container schemas remain stable; compact architecture v1 is not a live
+  // compatibility target. Pinning raw bytes alone must not revive its old gates.
+  const architecture = requireRecord(manifest.architecture, 'Compact shared-prefix architecture');
+  const physicalRoles = ['asr', 'context', 'decision', 'denoise', 'event', 'eventSource', 'source'];
+  if (architecture.modelConfigSchema !== 'babel-local-stitch-n24-v2' ||
+      architecture.sessionPolicy !== 'phase-isolated' || architecture.gpuBudgetBytes !== 2_147_483_648 ||
+      architecture.eventSource !== 'original-clip-context0-prefix12' ||
+      !Array.isArray(architecture.physicalGraphRoles) ||
+      JSON.stringify([...architecture.physicalGraphRoles].sort()) !== JSON.stringify(physicalRoles)) {
+    throw new Error('Compact bundle requires the seven-graph shared-prefix phase-isolated architecture.');
+  }
+  const gates = requireRecord(manifest.gates, 'Compact release gates');
+  const size = requireRecord(gates.wholeFolderBytes, 'Compact whole-folder gate');
+  const quality = requireRecord(gates.reviewedGtQualityRetention, 'Compact quality gate');
+  const hardware = requireRecord(gates.freshTrainedWholeHardware, 'Compact hardware gate');
+  if (size.pass !== true || quality.minimum !== 0.98) throw new Error('Compact size/quality contract differs from this release.');
+  if (privateEvaluation) {
+    if (quality.pass !== false || !['prototype-quality-unapproved', 'trained-quality-unapproved'].includes(String(manifest.qualityStatus))) throw new Error('Private evaluation must not claim quality approval.');
+  } else if (quality.pass !== true || quality.measured !== true || hardware.pass !== true ||
+      quality.metricContractSha256 !== 'fe5474012790adce6a6dc213909748adb7ba1aa044ee4c1ec5ae6af9c99ab68c' ||
+      quality.referenceIdentity !== '2410141e194b838c764a1fa1d64044a79949b1776e893acafd4e29635c27913f' ||
+      quality.measuredChecks !== 31 || quality.measuredLanes !== 196 ||
+      typeof quality.reportSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(quality.reportSha256) ||
+      hardware.physicalGraphCount !== 7 || hardware.prefixGpuNodes !== 827 || hardware.eventGpuNodes !== 390 ||
+      hardware.sessionPolicy !== 'phase-isolated' || hardware.gpuBudgetBytes !== 2_147_483_648 ||
+      hardware.prefixNumericContract !== 'original-asr-gpu-equivalence-v1' || hardware.prefixCpuWebGpuGuardPassed !== false ||
+      ['reportSha256', 'phaseWorkingSetSha256', 'offscreenSha256', 'normalizationSha256', 'prefixEquivalenceSha256'].some(
+        key => typeof hardware[key] !== 'string' || !/^[a-f0-9]{64}$/.test(hardware[key] as string))) {
+    throw new Error('Compact release requires complete reviewed quality and fresh hardware approval.');
+  }
+  const files = validateManifestFiles(manifest, manifest.payloadBytes, true);
+  if (files.find(file => file.path === 'asr/v3_ctc.onnx')?.sha256 !== '9b961f294a2018453e5c60b4550c70a3ca7ba02a800d2ada195865e05b82a82a' ||
+      !files.some(file => file.sha256 === '97c98541ba6a558acd3ce9f8b343aeef266a4b67ca772288a5b5d264ba2737b9')) {
+    throw new Error('Compact speech/core weights differ from the accepted unchanged models.');
+  }
+  const source = validateSource({ asrCheckpointSha256: ASR_CHECKPOINT_SHA256, cDenoiseCheckpointSha256: C_DENOISE_CHECKPOINT_SHA256,
+    compact: { inputIdentity: manifest.inputIdentity, privateEvaluation, graphs: { ...INFERENCE_RELEASE.graphs } } });
+  return { releaseId: INFERENCE_RELEASE.id, files, totalBytes: manifest.totalBytes as number, manifestBytes: receivedBytes, source };
+}
+
+async function readManifestResponse(response: Response): Promise<{ manifest: ModelManifest; bytes: ArrayBuffer }> {
+  const bytes = await response.arrayBuffer();
+  if (isCompactRelease()) {
+    const expected = 'manifestSha256' in INFERENCE_RELEASE ? INFERENCE_RELEASE.manifestSha256 : undefined;
+    if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected) || await sha256Hex(bytes) !== expected) throw new Error('Compact manifest does not match the trusted release digest.');
+  }
+  return { manifest: validateManifest(JSON.parse(new TextDecoder().decode(bytes)), bytes.byteLength), bytes };
+}
+
+function validateManifest(value: unknown, receivedBytes?: number): ModelManifest {
   const manifest = requireRecord(value, 'Local model manifest');
+  if (isCompactRelease()) return validateCompactManifest(manifest, receivedBytes);
   if (manifest.releaseId !== INFERENCE_RELEASE.id) {
     throw new Error('This model bundle is outdated. Download the current C-denoise release.');
   }
@@ -218,68 +343,39 @@ function validateManifest(value: unknown): ModelManifest {
     }
   }
   const ensembleValidation = requireRecord(validation.localEnsemble, 'Local ensemble validation');
-  if (ensembleValidation.pass !== true) throw new Error('Local ensemble bundle has no passing browser/Python parity evidence');
+  if (ensembleValidation.pass !== true ||
+      ensembleValidation.schema !== 'babel-local-ensemble-browser-fp32-validation-v1' ||
+      ensembleValidation.numericalContract !== INFERENCE_RELEASE.numerics.contract) {
+    throw new Error('Local ensemble bundle lacks accepted browser-FP32 numerical validation');
+  }
+  const expectedLanes = INFERENCE_RELEASE.numerics.legacyComparison.totalLanes;
   for (const name of ['textParity', 'browserParity', 'freshAudio']) {
     const proof = requireRecord(ensembleValidation[name], `Local ensemble ${name}`);
     if (proof.pass !== true || proof.exactRows !== true ||
         typeof proof.reportSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(proof.reportSha256) ||
-        !Number.isSafeInteger(proof.cases) || (proof.cases as number) < 1) {
-      throw new Error(`Local ensemble ${name} lacks exact, source-bound row parity evidence`);
+        !Number.isSafeInteger(proof.cases) ||
+        (proof.cases as number) < (name === 'freshAudio' ? 1 : expectedLanes)) {
+      throw new Error(`Local ensemble ${name} lacks complete, source-bound row validation`);
+    }
+    if (name === 'browserParity' && proof.referenceRuntime !== INFERENCE_RELEASE.numerics.contract) {
+      throw new Error('Local ensemble browser parity uses a different numerical reference');
     }
   }
-  if (!Number.isSafeInteger(manifest.totalBytes) || (manifest.totalBytes as number) <= 0) {
-    throw new Error('Local model manifest totalBytes must be a positive safe integer');
+  const legacy = requireRecord(ensembleValidation.legacyCudaComparison, 'Local ensemble legacy CUDA comparison');
+  if (legacy.exactRows !== false || legacy.referenceOnly !== true ||
+      legacy.reportSha256 !== INFERENCE_RELEASE.numerics.legacyReportSha256 ||
+      legacy.totalLanes !== expectedLanes ||
+      legacy.exactLanes !== INFERENCE_RELEASE.numerics.legacyComparison.exactLanes ||
+      legacy.punctuationDifferences !== INFERENCE_RELEASE.numerics.legacyComparison.punctuationDifferences) {
+    throw new Error('Local ensemble must preserve the approved legacy CUDA diagnostic without claiming exact parity');
   }
-  if ((manifest.totalBytes as number) > MANIFEST_TARGET_BYTES) {
-    throw new Error('Local model manifest exceeds its declared byte target');
+  const events = requireRecord(ensembleValidation.eventParity, 'Local ensemble event validation');
+  if (events.pass !== true || events.exactTags !== true ||
+      events.tasks !== expectedLanes / 2 || events.lanes !== expectedLanes ||
+      typeof events.reportSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(events.reportSha256)) {
+    throw new Error('Local ensemble lacks complete original-audio event validation');
   }
-  if (!Array.isArray(manifest.files) || manifest.files.length === 0) {
-    throw new Error('Local model manifest files must be a non-empty array');
-  }
-
-  const paths = new Set<string>();
-  const files: ManifestFile[] = [];
-  let declaredTotal = 0;
-  for (const rawFile of manifest.files) {
-    const file = requireRecord(rawFile, 'Local model manifest file');
-    assertSafeRelativePath(file.path);
-    if (paths.has(file.path)) {
-      throw new Error(`Duplicate local model file path: ${file.path}`);
-    }
-    if (!Number.isSafeInteger(file.bytes) || (file.bytes as number) <= 0) {
-      throw new Error(`Invalid byte size for local model file: ${file.path}`);
-    }
-    if (typeof file.sha256 !== 'string' || !/^[a-fA-F0-9]{64}$/.test(file.sha256)) {
-      throw new Error(`Invalid SHA-256 for local model file: ${file.path}`);
-    }
-
-    paths.add(file.path);
-    if (file.path === 'punctuation/model.fp16.onnx' ||
-        (!Object.hasOwn(REQUIRED_FILES, file.path) && !/^((asr|punctuation|ensemble)\/)[^/]+\.onnx\.data(?:\.\d+)?$/.test(file.path))) {
-      throw new Error(`Unsupported local C-denoise model file: ${file.path}`);
-    }
-    declaredTotal += file.bytes as number;
-    if (!Number.isSafeInteger(declaredTotal)) {
-      throw new Error('Local model manifest byte total is not a safe integer');
-    }
-    files.push({
-      path: file.path,
-      bytes: file.bytes as number,
-      sha256: file.sha256.toLowerCase()
-    });
-  }
-
-  if (declaredTotal !== manifest.totalBytes) {
-    throw new Error('Local model manifest totalBytes does not equal its file byte total');
-  }
-  for (const requiredPath of Object.keys(REQUIRED_FILES)) {
-    if (!paths.has(requiredPath)) {
-      throw new Error(`Local model manifest is missing required file: ${requiredPath}`);
-    }
-  }
-  assertReleasedGraphs(files);
-  assertReleasedResources(files);
-
+  const files = validateManifestFiles(manifest, manifest.totalBytes, false);
   return { releaseId: INFERENCE_RELEASE.id, files, totalBytes: manifest.totalBytes as number, source };
 }
 
@@ -322,7 +418,10 @@ function isActiveBundlePointer(value: unknown): value is ActiveBundlePointer {
       paths.add(file.path);
       total += file.bytes;
     }
-    return total === pointer.totalBytes && Object.keys(REQUIRED_FILES).every((path) => paths.has(path));
+    const manifestBytes = pointer.manifestBytes ?? 0;
+    if (!Number.isSafeInteger(manifestBytes) || manifestBytes < 0 || (isCompactRelease() ? manifestBytes === 0 : manifestBytes !== 0)) return false;
+    const required = isCompactRelease() ? Object.keys(PINNED_FILES) : Object.keys(REQUIRED_FILES);
+    return total + manifestBytes === pointer.totalBytes && required.every(path => paths.has(path));
   } catch {
     return false;
   }
@@ -371,19 +470,58 @@ async function cacheIsComplete(pointer: ActiveBundlePointer): Promise<boolean> {
   const manifestResponse = await cache.match(fileUrl(pointer.baseUrl, 'manifest.json'));
   if (!manifestResponse?.ok) return false;
   try {
-    const manifest = validateManifest(await manifestResponse.json());
+    const { manifest } = await readManifestResponse(manifestResponse);
     if (manifest.totalBytes !== pointer.totalBytes ||
+        manifest.manifestBytes !== pointer.manifestBytes ||
         bundleMetadataJson(manifest.source) !== bundleMetadataJson(pointer.source) ||
         bundleMetadataJson(manifest.files) !== bundleMetadataJson(pointer.files)) return false;
   } catch {
     return false;
   }
+  const keys = new Set((await cache.keys()).map(request => request.url));
   for (const file of pointer.files) {
-    if (!(await cache.match(fileUrl(pointer.baseUrl, file.path)))) {
+    if (!(await isCachedModelFileComplete(cache, fileUrl(pointer.baseUrl, file.path), file, keys))) {
       return false;
     }
   }
   return true;
+}
+
+type BundleGeneration = { identity: string; files: ManifestFile[] };
+
+// An activated cache generation is never modified, so this realm runs the
+// O(files) whole-bundle scan once per generation instead of once per file read.
+// Actual reads still reject missing or truncated chunks (openCachedModelFile).
+// Install/remove clear this realm; other realms see the deleted or new cache name.
+const validatedGenerations = new Map<string, Promise<BundleGeneration | null>>();
+
+async function validatedGeneration(pointer: ActiveBundlePointer): Promise<BundleGeneration | null> {
+  const key = bundleMetadataJson([pointer.cacheName, pointer.baseUrl, pointer.totalBytes, pointer.files, pointer.source]);
+  const known = validatedGenerations.get(key);
+  if (known) {
+    if (await getCacheStorage().has(pointer.cacheName)) return known;
+    validatedGenerations.delete(key);
+    return null;
+  }
+  // Publish the in-flight validation before awaiting any I/O: concurrent graph
+  // reads share the same scan rather than each starting an O(files) pass.
+  const pending = (async (): Promise<BundleGeneration | null> => {
+    if (!(await cacheIsComplete(pointer))) return null;
+    const files = pointer.files.toSorted((a, b) => a.path.localeCompare(b.path));
+    const identity = await sha256Hex(new TextEncoder().encode(bundleMetadataJson({
+      baseUrl: pointer.baseUrl, source: pointer.source, files
+    })).buffer);
+    return { identity, files };
+  })();
+  validatedGenerations.set(key, pending);
+  try {
+    const generation = await pending;
+    if (!generation && validatedGenerations.get(key) === pending) validatedGenerations.delete(key);
+    return generation;
+  } catch (error) {
+    if (validatedGenerations.get(key) === pending) validatedGenerations.delete(key);
+    throw error;
+  }
 }
 
 async function cacheHasWebGpuTest(pointer: ActiveBundlePointer): Promise<boolean> {
@@ -402,10 +540,13 @@ async function cacheHasWebGpuTest(pointer: ActiveBundlePointer): Promise<boolean
   }
 }
 
-async function findCachedPointer(baseUrl: string): Promise<ActiveBundlePointer | null> {
-  const normalizedBaseUrl = normalizeBaseUrl(baseUrl);
+type ReadyBundle = { pointer: ActiveBundlePointer; generation: BundleGeneration; tested: boolean };
+
+// Offscreen documents have no chrome.storage: the cache's own pointer copy is
+// authoritative there, including its WebGPU test stamp.
+async function findCachedBundle(normalizedBaseUrl: string): Promise<ReadyBundle | null> {
   const cacheStorage = getCacheStorage();
-  let found: ActiveBundlePointer | null = null;
+  let found: ReadyBundle | null = null;
   for (const cacheName of await cacheStorage.keys()) {
     if (!cacheName.startsWith(`${LOCAL_MODEL_CACHE_NAME}:bundle:`)) continue;
     const cache = await cacheStorage.open(cacheName);
@@ -414,9 +555,11 @@ async function findCachedPointer(baseUrl: string): Promise<ActiveBundlePointer |
     try {
       const pointer: unknown = await response.json();
       if (!isActiveBundlePointer(pointer) || pointer.cacheName !== cacheName ||
-          pointer.baseUrl !== normalizedBaseUrl || !(await cacheIsComplete(pointer))) continue;
+          pointer.baseUrl !== normalizedBaseUrl) continue;
+      const generation = await validatedGeneration(pointer);
+      if (!generation) continue;
       if (found) return null;
-      found = pointer;
+      found = { pointer, generation, tested: typeof pointer.webgpuTestedAt === 'number' };
     } catch {
       continue;
     }
@@ -424,19 +567,18 @@ async function findCachedPointer(baseUrl: string): Promise<ActiveBundlePointer |
   return found;
 }
 
+async function resolveReadyBundle(normalizedBaseUrl: string): Promise<ReadyBundle | null> {
+  if (!globalThis.chrome?.storage?.local) return findCachedBundle(normalizedBaseUrl);
+  const { ready } = await readBundleState(normalizedBaseUrl);
+  return ready ?? null;
+}
+
 export async function getCachedBundleDescriptor(baseUrl: string): Promise<CachedBundleDescriptor | null> {
-  const normalizedBaseUrl = normalizeBaseUrl(baseUrl);
-  const pointer = globalThis.chrome?.storage?.local
-    ? await readPointer()
-    : await findCachedPointer(normalizedBaseUrl);
-  if (!pointer || pointer.baseUrl !== normalizedBaseUrl || !(await cacheIsComplete(pointer))) return null;
-  if (globalThis.chrome?.storage?.local && (await getLocalModelStatus(baseUrl)).state !== 'ready') return null;
-  const files = pointer.files.toSorted((a, b) => a.path.localeCompare(b.path));
-  const identity = await sha256Hex(new TextEncoder().encode(bundleMetadataJson({
-    baseUrl: normalizedBaseUrl, source: pointer.source, files
-  })).buffer);
-  return { identity, releaseId: pointer.releaseId, baseUrl: normalizedBaseUrl, files, source: pointer.source,
-    totalBytes: pointer.totalBytes, tested: await cacheHasWebGpuTest(pointer) };
+  const bundle = await resolveReadyBundle(normalizeBaseUrl(baseUrl));
+  if (!bundle) return null;
+  const { pointer, generation, tested } = bundle;
+  return { identity: generation.identity, releaseId: pointer.releaseId, baseUrl: pointer.baseUrl, files: generation.files,
+    source: pointer.source, totalBytes: pointer.totalBytes, manifestBytes: pointer.manifestBytes, tested };
 }
 
 function makeOperationId(): string {
@@ -477,87 +619,51 @@ async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
 }
 
 function throwIfInstallStopped(signal?: AbortSignal): void {
-  if (signal?.aborted) throw new DOMException('Model installation stopped. Verified whole files are retained; select the same folder to resume.', 'AbortError');
+  if (signal?.aborted) throw new DOMException('Model download stopped. Verified chunks are retained; click Download to resume.', 'AbortError');
 }
 
-async function downloadModelFile(
-  url: string,
-  file: ManifestFile,
-  onChunk: (downloadedBytes: number) => Promise<void>,
-  localFile?: File,
-  signal?: AbortSignal
-): Promise<{ bytes: ArrayBuffer; headers: Headers }> {
-  if (localFile) {
-    if (localFile.size !== file.bytes) throw new Error(`Local model file ${file.path} has the wrong byte size`);
-    const bytes = new ArrayBuffer(file.bytes);
-    const target = new Uint8Array(bytes);
-    for (let offset = 0; offset < file.bytes; offset += DOWNLOAD_CHUNK_BYTES) {
-      throwIfInstallStopped(signal);
-      const end = Math.min(offset + DOWNLOAD_CHUNK_BYTES, file.bytes);
-      const chunk = new Uint8Array(await localFile.slice(offset, end).arrayBuffer());
-      if (chunk.byteLength !== end - offset) throw new Error(`Local model file ${file.path} was truncated while reading`);
-      target.set(chunk, offset);
-      await onChunk(end);
-    }
-    return { bytes, headers: new Headers({ 'content-type': 'application/octet-stream' }) };
+async function downloadModelChunk(
+  url: string, file: ManifestFile, offset: number, count: number, signal: AbortSignal | undefined,
+  onBytes: (fileBytes: number) => Promise<void>
+): Promise<Uint8Array<ArrayBuffer>> {
+  const end = offset + count - 1, ranged = file.bytes > DOWNLOAD_CHUNK_BYTES;
+  const response = await globalThis.fetch(url, {
+    cache: 'no-store', signal, ...(ranged ? { headers: { Range: `bytes=${offset}-${end}` } } : {})
+  });
+  if (ranged && response.status !== 206) {
+    await response.body?.cancel();
+    throw new Error(`Model server must support byte ranges for ${file.path}: HTTP ${response.status}`);
   }
-  if (file.bytes <= DOWNLOAD_CHUNK_BYTES) {
-    const response = await globalThis.fetch(url, { cache: 'no-store', signal });
-    if (!response.ok) {
-      throw new Error(`Failed to download local model file ${file.path}: HTTP ${response.status}`);
-    }
-    return { bytes: await response.arrayBuffer(), headers: new Headers(response.headers) };
+  if (!ranged && !response.ok) throw new Error(`Failed to download local model file ${file.path}: HTTP ${response.status}`);
+  if (ranged && response.headers.get('content-range') !== `bytes ${offset}-${end}/${file.bytes}`) {
+    await response.body?.cancel();
+    throw new Error(`Local model file ${file.path} returned an invalid byte range`);
   }
-
-  const bytes = new ArrayBuffer(file.bytes);
-  const target = new Uint8Array(bytes);
-  let headers = new Headers();
-  for (let offset = 0; offset < file.bytes; offset += DOWNLOAD_CHUNK_BYTES) {
-    throwIfInstallStopped(signal);
-    const end = Math.min(offset + DOWNLOAD_CHUNK_BYTES, file.bytes) - 1;
-    const response = await globalThis.fetch(url, {
-      cache: 'no-store', signal,
-      headers: { Range: `bytes=${offset}-${end}` }
-    });
-    if (offset === 0 && response.status === 200) {
-      return { bytes: await response.arrayBuffer(), headers: new Headers(response.headers) };
-    }
-    if (response.status !== 206) {
-      throw new Error(`Failed to download local model file ${file.path}: HTTP ${response.status}`);
-    }
-    if (response.headers.get('content-range') !== `bytes ${offset}-${end}/${file.bytes}`) {
-      throw new Error(`Local model file ${file.path} returned an invalid byte range`);
-    }
-    const chunk = new Uint8Array(await response.arrayBuffer());
-    if (chunk.byteLength !== end - offset + 1) {
-      throw new Error(
-        `Local model file ${file.path} has size ${chunk.byteLength}; expected ${end - offset + 1}`
-      );
-    }
-    target.set(chunk, offset);
-    if (offset === 0) {
-      headers = new Headers(response.headers);
-    }
-    if (end + 1 < file.bytes) {
-      await onChunk(end + 1);
-    }
-  }
-  return { bytes, headers };
-}
-
-export async function getLocalModelStatus(baseUrl: string): Promise<LocalModelStatus> {
-  let normalizedBaseUrl: string;
+  if (!response.body) throw new Error(`Local model file ${file.path} has no download body`);
+  const output = new Uint8Array(count), reader = response.body.getReader();
+  let used = 0, lastProgress = performance.now();
   try {
-    normalizedBaseUrl = normalizeBaseUrl(baseUrl);
-  } catch (error) {
-    return {
-      state: 'error',
-      completedBytes: 0,
-      totalBytes: 0,
-      error: error instanceof Error ? error.message : String(error)
-    };
-  }
+    for (;;) {
+      throwIfInstallStopped(signal);
+      const part = await reader.read();
+      if (part.done) break;
+      if (used + part.value.byteLength > count) throw new Error(`Local model file ${file.path} has size greater than expected chunk ${count}`);
+      output.set(part.value, used); used += part.value.byteLength;
+      if (used === count || performance.now() - lastProgress >= 250) {
+        await onBytes(offset + used); lastProgress = performance.now();
+      }
+    }
+    if (used !== count) throw new Error(`Local model file ${file.path} has size ${used}; expected ${count}`);
+    return output;
+  } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
+}
 
+function storedStatusView({ state, completedBytes, totalBytes, currentPath, error }: StoredStatus): LocalModelStatus {
+  return { state, completedBytes, totalBytes, currentPath, error };
+}
+
+// One storage read and at most one whole-bundle validation per bundle generation.
+async function readBundleState(normalizedBaseUrl: string): Promise<{ status: LocalModelStatus; ready?: ReadyBundle }> {
   const storage = getStorageArea();
   const stored = await storage.get([POINTER_STORAGE_KEY, STATUS_STORAGE_KEY]);
   const pendingStatus = stored[STATUS_STORAGE_KEY];
@@ -573,35 +679,30 @@ export async function getLocalModelStatus(baseUrl: string): Promise<LocalModelSt
     const downloadAge =
       typeof lastUpdateAt === 'number' ? Date.now() - lastUpdateAt : Number.POSITIVE_INFINITY;
     const isLive = downloadAge >= 0 && downloadAge <= DOWNLOAD_STALE_AFTER_MS;
-    if (isLive) {
-      const { state, completedBytes, totalBytes, currentPath, error } = pendingStatus;
-      return { state, completedBytes, totalBytes, currentPath, error };
-    }
+    if (isLive) return { status: storedStatusView(pendingStatus) };
     await clearStaleDownload(pendingStatus);
     staleDownloadCleared = true;
   }
 
   if (!staleDownloadCleared && isStoredStatus(pendingStatus) &&
       pendingStatus.baseUrl === normalizedBaseUrl && (pendingStatus.state === 'error' || pendingStatus.state === 'stopped')) {
-    const { state, completedBytes, totalBytes, currentPath, error } = pendingStatus;
-    return { state, completedBytes, totalBytes, currentPath, error };
+    return { status: storedStatusView(pendingStatus) };
   }
   if (pointer?.baseUrl === normalizedBaseUrl) {
-    if (await cacheIsComplete(pointer)) {
+    const generation = await validatedGeneration(pointer);
+    if (generation) {
+      const tested = await cacheHasWebGpuTest(pointer);
       return {
-        state: 'ready',
-        completedBytes: pointer.totalBytes,
-        totalBytes: pointer.totalBytes,
-        tested: await cacheHasWebGpuTest(pointer),
-        source: pointer.source
+        status: { state: 'ready', completedBytes: pointer.totalBytes, totalBytes: pointer.totalBytes, tested, source: pointer.source },
+        ready: { pointer, generation, tested }
       };
     }
-    return {
+    return { status: {
       state: 'error',
       completedBytes: 0,
       totalBytes: pointer.totalBytes,
       error: 'Installed local model cache is incomplete'
-    };
+    } };
   }
 
   if (
@@ -609,239 +710,153 @@ export async function getLocalModelStatus(baseUrl: string): Promise<LocalModelSt
     isStoredStatus(pendingStatus) &&
     pendingStatus.baseUrl === normalizedBaseUrl
   ) {
-    const { state, completedBytes, totalBytes, currentPath, error } = pendingStatus;
-    return { state, completedBytes, totalBytes, currentPath, error };
+    return { status: storedStatusView(pendingStatus) };
   }
   if (storedPointer && typeof storedPointer === 'object' &&
       'version' in storedPointer && storedPointer.version !== POINTER_VERSION) {
-    return { state: 'error', completedBytes: 0, totalBytes: 0,
-      error: 'The cached legacy model bundle is not C-denoise v3. Click Download to install the verified new bundle; old files remain until installation succeeds or you remove them.' };
+    return { status: { state: 'error', completedBytes: 0, totalBytes: 0,
+      error: 'The cached legacy model bundle is not C-denoise v3. Click Download to install the verified new bundle; old files remain until installation succeeds or you remove them.' } };
   }
 
-  return { state: 'not-installed', completedBytes: 0, totalBytes: 0 };
+  return { status: { state: 'not-installed', completedBytes: 0, totalBytes: 0 } };
+}
+
+export async function getLocalModelStatus(baseUrl: string): Promise<LocalModelStatus> {
+  let normalizedBaseUrl: string;
+  try {
+    normalizedBaseUrl = normalizeBaseUrl(baseUrl);
+  } catch (error) {
+    return {
+      state: 'error',
+      completedBytes: 0,
+      totalBytes: 0,
+      error: error instanceof Error ? error.message : String(error)
+    };
+  }
+  return (await readBundleState(normalizedBaseUrl)).status;
 }
 
 export async function markLocalModelWebGpuTested(baseUrl: string, expectedIdentity: string): Promise<void> {
-  const pointer = await readPointer();
-  const descriptor = await getCachedBundleDescriptor(baseUrl);
-  if (!pointer || !descriptor || descriptor.identity !== expectedIdentity) {
+  const bundle = await resolveReadyBundle(normalizeBaseUrl(baseUrl));
+  if (!bundle || bundle.generation.identity !== expectedIdentity) {
     throw new Error('The verified C-denoise bundle changed during its test. Test the current bundle again.');
   }
+  const { pointer } = bundle;
   const testedPointer = { ...pointer, webgpuTestedAt: Date.now() };
   const cache = await getCacheStorage().open(pointer.cacheName);
   await cache.put(fileUrl(pointer.baseUrl, '__bundle-pointer.json'),
     new Response(JSON.stringify(testedPointer), { headers: { 'content-type': 'application/json' } }));
 }
 
-/** Install the shipped folder without any network access. Hash validation and atomic activation are shared with URL setup. */
-export async function importLocalModels(
-  baseUrl: string,
-  selectedFiles: Iterable<File>,
-  onProgress?: (progress: LocalModelProgress) => void,
-  signal?: AbortSignal
-): Promise<LocalModelStatus> {
-  const files = Array.from(selectedFiles);
-  const manifests = files.filter(file => file.name === 'manifest.json');
-  if (manifests.length !== 1) throw new Error('Select the model bundle folder containing exactly one manifest.json');
-  const manifestPath = manifests[0]!.webkitRelativePath || manifests[0]!.name;
-  const prefix = manifestPath.slice(0, -'manifest.json'.length);
-  const byPath = new Map<string, File>();
-  for (const file of files) {
-    const selectedPath = file.webkitRelativePath || file.name;
-    if (!selectedPath.startsWith(prefix)) continue;
-    const path = selectedPath.slice(prefix.length);
-    assertSafeRelativePath(path);
-    if (byPath.has(path)) throw new Error(`Duplicate local model file: ${path}`);
-    byPath.set(path, file);
-  }
-  return setupLocalModels(baseUrl, onProgress, byPath, signal);
-}
-
 export async function setupLocalModels(
   baseUrl: string,
   onProgress?: (progress: LocalModelProgress) => void,
-  localFiles?: ReadonlyMap<string, File>,
   signal?: AbortSignal
 ): Promise<LocalModelStatus> {
   const normalizedBaseUrl = normalizeBaseUrl(baseUrl);
-  const cacheStorage = getCacheStorage();
-  const storage = getStorageArea();
-  const operationId = makeOperationId();
-  const startedAt = Date.now();
-  const cacheName = `${LOCAL_MODEL_CACHE_NAME}:bundle:${operationId}`;
-  let completedBytes = 0;
-  let totalBytes = 0;
+  const cacheStorage = getCacheStorage(), storage = getStorageArea();
+  const operationId = makeOperationId(), startedAt = Date.now();
+  let cacheName = `${LOCAL_MODEL_CACHE_NAME}:bundle:${operationId}`;
+  let completedBytes = 0, totalBytes = 0, currentFileBytes = 0;
   let currentPath = 'manifest.json';
-
+  let phase: ModelCacheProgress['phase'] = 'downloading';
+  const publish = async (file?: ManifestFile, update?: ModelCacheProgress): Promise<void> => {
+    if (update) { phase = update.phase; currentFileBytes = Math.max(currentFileBytes, update.fileBytes); }
+    const progress: LocalModelProgress = { completedBytes: completedBytes + currentFileBytes, totalBytes, currentPath, phase,
+      ...(file ? { fileBytes: currentFileBytes, fileTotalBytes: file.bytes } : {}) };
+    onProgress?.(progress);
+    await writeStatus({ baseUrl: normalizedBaseUrl, operationId, startedAt, updatedAt: Date.now(), state: 'downloading', ...progress });
+  };
   try {
     throwIfInstallStopped(signal);
-    await writeStatus({
-      baseUrl: normalizedBaseUrl,
-      operationId,
-      startedAt,
-      updatedAt: startedAt,
-      state: 'downloading',
-      completedBytes,
-      totalBytes,
-      currentPath
-    });
-
-    let manifestDocument: unknown;
-    if (localFiles) {
-      const manifestFile = localFiles.get('manifest.json');
-      if (!manifestFile) throw new Error('Selected folder lacks manifest.json');
-      const manifestText = await manifestFile.text();
-      throwIfInstallStopped(signal);
-      manifestDocument = JSON.parse(manifestText);
-    } else {
-      const manifestResponse = await globalThis.fetch(`${normalizedBaseUrl}/manifest.json`, { cache: 'no-store', signal });
-      if (!manifestResponse.ok) {
-        throw new Error(`Failed to download local model manifest: HTTP ${manifestResponse.status}`);
-      }
-      manifestDocument = await manifestResponse.json();
-    }
-    const manifest = validateManifest(manifestDocument);
-    if (localFiles) {
-      for (const file of manifest.files) {
-        const selected = localFiles.get(file.path);
-        if (!selected || selected.size !== file.bytes) {
-          throw new Error(`Selected folder is missing the complete model asset: ${file.path}`);
-        }
-      }
-    }
+    await publish();
+    const manifestResponse = await globalThis.fetch(`${normalizedBaseUrl}/manifest.json`, { cache: 'no-store', signal });
+    if (!manifestResponse.ok) throw new Error(`Failed to download local model manifest: HTTP ${manifestResponse.status}`);
+    const { manifest, bytes: manifestBytes } = await readManifestResponse(manifestResponse);
     totalBytes = manifest.totalBytes;
+    completedBytes = manifest.manifestBytes ?? 0;
+    // An explicit install always rescans the active bundle; it never trusts this realm's memo.
+    validatedGenerations.clear();
+    const active = await readPointer();
+    if (active?.baseUrl === normalizedBaseUrl && bundleMetadataJson(active.files) === bundleMetadataJson(manifest.files) &&
+        bundleMetadataJson(active.source) === bundleMetadataJson(manifest.source) && await cacheIsComplete(active)) {
+      await clearStatus(operationId);
+      return { state: 'ready', completedBytes: totalBytes, totalBytes, tested: await cacheHasWebGpuTest(active), source: manifest.source };
+    }
+    const previousCacheNames = (await cacheStorage.keys()).filter(name =>
+      name === LOCAL_MODEL_CACHE_NAME || name.startsWith(`${LOCAL_MODEL_CACHE_NAME}:`));
+    // Resume the same inactive staging cache. No verified chunk needs copying
+    // merely because a transfer was stopped or a former folder import failed.
+    for (const name of [...previousCacheNames].reverse()) {
+      if (name === active?.cacheName) continue;
+      const cache = await cacheStorage.open(name);
+      const oldManifestUrl = (await cache.keys()).find(request => new URL(request.url).pathname.endsWith('/manifest.json'));
+      if (!oldManifestUrl) continue;
+      const response = await cache.match(oldManifestUrl);
+      if (!response?.ok) continue;
+      try {
+        const { manifest: previous } = await readManifestResponse(response);
+        if (bundleMetadataJson(previous.files) === bundleMetadataJson(manifest.files) &&
+            bundleMetadataJson(previous.source) === bundleMetadataJson(manifest.source)) { cacheName = name; break; }
+      } catch { /* A different release is only a possible source of SHA-matching files. */ }
+    }
     const stageCache = await cacheStorage.open(cacheName);
-    await stageCache.put(fileUrl(normalizedBaseUrl, 'manifest.json'), new Response(JSON.stringify(manifestDocument), {
-      status: 200,
+    await stageCache.put(fileUrl(normalizedBaseUrl, 'manifest.json'), new Response(manifestBytes, {
       headers: { 'content-type': 'application/json' }
     }));
-    const previousCacheNames = (await cacheStorage.keys()).filter((name) =>
-      name !== cacheName && (name === LOCAL_MODEL_CACHE_NAME || name.startsWith(`${LOCAL_MODEL_CACHE_NAME}:`)));
-
+    const candidates = [cacheName, ...previousCacheNames.filter(name => name !== cacheName)];
+    const sourceUrls = new Map<string, readonly Request[]>();
+    for (const name of candidates) sourceUrls.set(name, await (await cacheStorage.open(name)).keys());
     for (const file of manifest.files) {
       throwIfInstallStopped(signal);
-      currentPath = file.path;
-      const beforeProgress = { completedBytes, totalBytes, currentPath };
-      onProgress?.(beforeProgress);
-      await writeStatus({
-        baseUrl: normalizedBaseUrl,
-        operationId,
-        startedAt,
-        updatedAt: Date.now(),
-        state: 'downloading',
-        ...beforeProgress
-      });
+      currentPath = file.path; currentFileBytes = 0; phase = 'verifying';
+      await publish(file);
+      const url = fileUrl(normalizedBaseUrl, file.path);
       let resumed = false;
-      for (const previousCacheName of previousCacheNames) {
-        const previousCache = await cacheStorage.open(previousCacheName);
-        const previousUrl = (await previousCache.keys()).find(request => new URL(request.url).pathname.endsWith(`/${file.path}`));
-        const response = await previousCache.match(fileUrl(normalizedBaseUrl, file.path)) ??
-          (previousUrl ? await previousCache.match(previousUrl) : undefined);
-        if (!response?.ok) continue;
-        const bytes = await response.clone().arrayBuffer();
-        if (bytes.byteLength !== file.bytes || await sha256Hex(bytes) !== file.sha256) continue;
-        await stageCache.put(fileUrl(normalizedBaseUrl, file.path), response);
-        completedBytes += file.bytes;
-        onProgress?.({ completedBytes, totalBytes, currentPath });
-        resumed = true;
-        break;
-      }
-      if (resumed) continue;
-
-      const { bytes, headers } = await downloadModelFile(
-        fileUrl(normalizedBaseUrl, file.path),
-        file,
-        async (downloadedBytes) => {
-          const progress = { completedBytes: completedBytes + downloadedBytes, totalBytes, currentPath };
-          onProgress?.(progress);
-          await writeStatus({
-            baseUrl: normalizedBaseUrl,
-            operationId,
-            startedAt,
-            updatedAt: Date.now(),
-            state: 'downloading',
-            ...progress
-          });
-        },
-        localFiles?.get(file.path),
-        signal
-      );
-      if (bytes.byteLength !== file.bytes) {
-        throw new Error(
-          `Local model file ${file.path} has size ${bytes.byteLength}; expected ${file.bytes}`
-        );
-      }
-      const actualSha256 = await sha256Hex(bytes);
-      if (actualSha256 !== file.sha256) {
-        throw new Error(`Local model file ${file.path} failed SHA-256 verification`);
-      }
-
-      headers.delete('content-range');
-      headers.delete('content-length');
-      // A single 850 MB Response chunk can exceed Chromium's cache transport
-      // limits. Preserve the verified bytes while feeding CacheStorage in the
-      // same bounded chunks used for downloads.
-      let offset = 0;
-      const body = new ReadableStream<Uint8Array>({
-        pull(controller) {
-          if (offset === bytes.byteLength) { controller.close(); return; }
-          const end = Math.min(offset + DOWNLOAD_CHUNK_BYTES, bytes.byteLength);
-          controller.enqueue(new Uint8Array(bytes, offset, end - offset));
-          offset = end;
+      for (const previousName of candidates) {
+        const cache = previousName === cacheName ? stageCache : await cacheStorage.open(previousName);
+        const oldUrl = sourceUrls.get(previousName)?.find(request => new URL(request.url).pathname.endsWith(`/${file.path}`))?.url;
+        const sourceUrl = await cache.match(url) ? url : oldUrl;
+        if (!sourceUrl) continue;
+        const response = await openCachedModelFile(cache, sourceUrl, file);
+        if (!response) continue;
+        const valid = await verifyModelResponse(response, file, signal, fileBytes =>
+          publish(file, { phase: 'verifying', fileBytes, fileTotalBytes: file.bytes }));
+        if (!valid) continue;
+        if (previousName !== cacheName || sourceUrl !== url) {
+          const verified = await openCachedModelFile(cache, sourceUrl, file);
+          if (!verified) throw new Error(`Verified cached model disappeared: ${file.path}`);
+          await copyModelResponseChunks(stageCache, url, file, verified, update => publish(file, update), signal);
+          if (previousName === cacheName && sourceUrl !== url) await stageCache.delete(sourceUrl);
         }
-      });
-      await stageCache.put(
-        fileUrl(normalizedBaseUrl, file.path),
-        new Response(body, { status: 200, headers })
-      );
-      completedBytes += file.bytes;
-      const afterProgress = { completedBytes, totalBytes, currentPath };
-      onProgress?.(afterProgress);
-      await writeStatus({
-        baseUrl: normalizedBaseUrl,
-        operationId,
-        startedAt,
-        updatedAt: Date.now(),
-        state: 'downloading',
-        ...afterProgress
-      });
+        resumed = true; break;
+      }
+      if (!resumed) {
+        await storeModelFileChunks(stageCache, url, file,
+          (offset, count) => downloadModelChunk(url, file, offset, count, signal, fileBytes =>
+            publish(file, { phase: 'downloading', fileBytes, fileTotalBytes: file.bytes })),
+          update => publish(file, update), signal);
+      }
+      completedBytes += file.bytes; currentFileBytes = 0; phase = 'verifying';
+      await publish(file);
     }
-
     throwIfInstallStopped(signal);
-    if (completedBytes !== totalBytes) {
-      throw new Error('Downloaded local model byte total does not match the manifest');
-    }
-
-    const pointer: ActiveBundlePointer = {
-      version: POINTER_VERSION,
-      releaseId: INFERENCE_RELEASE.id,
-      cacheName,
-      baseUrl: normalizedBaseUrl,
-      totalBytes,
-      files: manifest.files,
-      source: manifest.source
-    };
+    if (completedBytes !== totalBytes) throw new Error('Downloaded local model byte total does not match the manifest');
+    const pointer: ActiveBundlePointer = { version: POINTER_VERSION, releaseId: INFERENCE_RELEASE.id, cacheName,
+      baseUrl: normalizedBaseUrl, totalBytes, manifestBytes: manifest.manifestBytes, files: manifest.files, source: manifest.source };
+    if (!(await cacheIsComplete(pointer))) throw new Error('Verified model cache is incomplete; no partial bundle was activated');
     await stageCache.put(fileUrl(normalizedBaseUrl, '__bundle-pointer.json'),
       new Response(JSON.stringify(pointer), { headers: { 'content-type': 'application/json' } }));
     await storage.set({ [POINTER_STORAGE_KEY]: pointer });
     await clearStatus(operationId).catch(() => undefined);
-
-    await Promise.all(previousCacheNames.map((name) => cacheStorage.delete(name).catch(() => false)));
-
+    await Promise.all(previousCacheNames.filter(name => name !== cacheName).map(name => cacheStorage.delete(name).catch(() => false)));
+    validatedGenerations.clear();
     return { state: 'ready', completedBytes, totalBytes, tested: false, source: manifest.source };
   } catch (error) {
-    // Retain only checksum-verified whole files for a later explicit resume.
     const message = error instanceof Error ? error.message : String(error);
-    await writeStatus({
-      baseUrl: normalizedBaseUrl,
-      operationId,
-      startedAt,
-      updatedAt: Date.now(),
-      state: error instanceof DOMException && error.name === 'AbortError' ? 'stopped' : 'error',
-      completedBytes,
-      totalBytes,
-      currentPath,
-      error: message
+    await writeStatus({ baseUrl: normalizedBaseUrl, operationId, startedAt, updatedAt: Date.now(),
+      state: error instanceof Error && error.name === 'AbortError' ? 'stopped' : 'error',
+      completedBytes: completedBytes + currentFileBytes, totalBytes, currentPath, error: `${phase} ${currentPath}: ${message}`
     }).catch(() => undefined);
     throw error;
   }
@@ -861,6 +876,7 @@ export async function removeLocalModels(): Promise<void> {
       )
       .map((cacheName) => cacheStorage.delete(cacheName))
   );
+  validatedGenerations.clear();
 }
 
 export async function getCachedLocalModelFile(
@@ -873,12 +889,9 @@ export async function getCachedLocalModelFile(
     return null;
   }
 
-  const pointer = globalThis.chrome?.storage?.local
-    ? await readPointer()
-    : await findCachedPointer(baseUrl);
-  if (!pointer || pointer.baseUrl !== normalizeBaseUrl(baseUrl) ||
-      !pointer.files.some((file) => file.path === path) || !(await cacheIsComplete(pointer))) return null;
-  if (globalThis.chrome?.storage?.local && (await getLocalModelStatus(baseUrl)).state !== 'ready') return null;
-  const cache = await getCacheStorage().open(pointer.cacheName);
-  return (await cache.match(fileUrl(pointer.baseUrl, path))) ?? null;
+  const bundle = await resolveReadyBundle(normalizeBaseUrl(baseUrl));
+  const file = bundle?.pointer.files.find(file => file.path === path);
+  if (!bundle || !file) return null;
+  const cache = await getCacheStorage().open(bundle.pointer.cacheName);
+  return openCachedModelFile(cache, fileUrl(bundle.pointer.baseUrl, path), file);
 }

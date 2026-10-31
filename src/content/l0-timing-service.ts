@@ -1,13 +1,13 @@
 import { AUDIO_ENHANCEMENT_STATE_ATTRIBUTE, AUDIO_ENHANCEMENT_STATE_EVENT, readAudioEnhancementState } from '@nominy/babel-babel-runtime';
-import { captureAudioTracksForDrafting, captureOriginalAudioTracksForEnhancement, isAudioSelectionReady } from '../core/audio-cues';
+import { captureAudioTracksForDrafting, captureOriginalAudioTracksForEnhancement, isAudioSelectionReady, subscribeAudioArrival } from '../core/audio-cues';
 import { AUDIO_ENABLE_CAPTURE_MESSAGE_TYPE } from '../core/audio-intercept-protocol';
 import { generateL0Timing, lookupL0Timing, prepareL0TimingTracks, type L0TimingQueueStatus, type L0TimingRequestCallbacks } from '../core/l0-timing-client';
-import { generateLocalL0Draft, generateLocalL0Timing, LocalModelBridgeError } from '../core/local-model-client';
+import { generateLocalL0Draft, generateLocalL0Timing, lookupLocalL0Timing, LocalModelBridgeError } from '../core/local-model-client';
+import type { L0TimingReceipt } from '../core/local-model-offscreen-protocol';
 import { generateMaiL0Timing, lookupMaiL0Timing } from '../core/mai-client';
-import { isBrowserLocalMode, LOCAL_MODEL_BASE_URL, loadSettings, normalizeSettings, SETTINGS_STORAGE_KEY } from '../core/settings';
-import { buildCanonicalTaskIdentity, captureTranscriptJob } from '../core/transcript';
-import type { CapturedAudioTrack, ExtensionSettings, L0TimingResponse, TranscriptJob } from '../core/types';
-import { getLocalModelStatus } from '../core/local-model-bundle';
+import { isBrowserLocalMode, loadSettings, normalizeSettings, SETTINGS_STORAGE_KEY } from '../core/settings';
+import { buildCanonicalTaskIdentity, captureTranscriptJob, readTranscriptTaskIdentity } from '../core/transcript';
+import type { CapturedAudioTrack, ExtensionSettings, TranscriptJob } from '../core/types';
 import {
   publishL0TimingAvailability,
   setL0TimingRetryHandler,
@@ -27,6 +27,8 @@ type TimingTaskState = {
   retryNotBefore: number;
   retryScheduled: boolean;
   audioWaitCount: number;
+  /** Wakes a missing-audio wait early when page audio arrives; the scheduled fallback calls it too. */
+  audioWake: (() => void) | null;
   generation: number;
   attempt: Promise<void> | null;
   explicitAttempt: boolean;
@@ -51,7 +53,7 @@ export function requestConfiguredL0Timing(
   tracks: CapturedAudioTrack[],
   callbacks: L0TimingRequestCallbacks,
   generators: L0TimingGenerators = DEFAULT_L0_TIMING_GENERATORS
-): Promise<L0TimingResponse> {
+): Promise<L0TimingReceipt> {
   if (settings.mode === 'simple') return generators.mai(settings, job, tracks, callbacks);
   return isBrowserLocalMode(settings)
     ? generators.local(settings, job, tracks, callbacks)
@@ -63,23 +65,23 @@ export interface L0TimingServiceDependencies {
   captureTranscript: () => TranscriptJob;
   currentTaskId: () => string;
   currentPathname: () => string;
+  isErrorTask?: () => boolean;
   captureAudio: (selection: 'original' | 'active') => Promise<CapturedAudioTrack[]>;
   getSettings: () => Promise<ExtensionSettings>;
   isAudioSelectionReady?: () => boolean;
-  localModelStatus?: typeof getLocalModelStatus;
-  lookupTiming: (settings: ExtensionSettings, taskId: string) => Promise<L0TimingResponse | null>;
+  lookupTiming: (settings: ExtensionSettings, taskId: string) => Promise<L0TimingReceipt | null>;
   requestLocalDraft: typeof generateLocalL0Draft;
   requestTiming: (
     settings: ExtensionSettings,
     job: TranscriptJob,
     tracks: CapturedAudioTrack[],
     callbacks: L0TimingRequestCallbacks
-  ) => Promise<L0TimingResponse>;
+  ) => Promise<L0TimingReceipt>;
   publish: (message: {
     type: typeof L0_TIMING_UPDATE_MESSAGE_TYPE;
     version: 1;
     taskId: string;
-    tracks: Array<Pick<L0TimingResponse['tracks'][number], 'lane' | 'tokens'>>;
+    tracks: L0TimingReceipt['tracks'];
   }) => void;
   now: () => number;
   schedule: (callback: () => void, delayMs: number) => void;
@@ -97,7 +99,7 @@ export class L0TimingService {
   private activeEngine = '';
   private generation = 0;
   private currentSettings: ExtensionSettings | null = null;
-  private draftTiming: L0TimingResponse | null = null;
+  private draftTiming: L0TimingReceipt | null = null;
   private readonly manualRequests = new Set<string>();
 
   constructor(private readonly dependencies: L0TimingServiceDependencies) {}
@@ -131,6 +133,8 @@ export class L0TimingService {
   }
 
   private async lifecycleOpportunity(): Promise<void> {
+    // Error labeling owns its explicit, bounded target-speaker clip pipeline.
+    if (this.dependencies.isErrorTask?.()) return;
     // Automatic timing belongs to the Original source, never to a slider mix.
     const captured = this.dependencies.captureTranscript();
     if (this.draftTiming && this.draftTiming.taskId !== buildCanonicalTaskIdentity(captured)) this.draftTiming = null;
@@ -174,7 +178,7 @@ export class L0TimingService {
     if (existing?.generation === this.generation) return existing;
     const created: TimingTaskState = {
       completed: false, inFlight: false, failureCount: 0, retryNotBefore: 0,
-      retryScheduled: false, audioWaitCount: 0, generation: this.generation,
+      retryScheduled: false, audioWaitCount: 0, audioWake: null, generation: this.generation,
       attempt: null, error: null, explicitAttempt: false, publishPlayback: false
     };
     this.taskStates.set(key, created);
@@ -250,27 +254,21 @@ export class L0TimingService {
     state: TimingTaskState, explicit: boolean
   ): Promise<void> {
     try {
-      if (settings.mode === 'simple' || !isBrowserLocalMode(settings)) {
-        const cached = await this.dependencies.lookupTiming(settings, taskId);
-        if (!(await this.verifyOwner(taskId, state))) return;
-        if (cached?.taskId === taskId) {
-          this.publishTiming(taskId, cached, state);
-          return;
-        }
-        state.completed = false;
+      // Every engine checks its validated cache before capturing or uploading audio;
+      // Local's lives in the extension worker and survives content reloads.
+      const cached = await this.dependencies.lookupTiming(settings, taskId);
+      if (!(await this.verifyOwner(taskId, state))) return;
+      if (cached?.taskId === taskId) {
+        this.publishTiming(taskId, cached, state);
+        return;
       }
+      state.completed = false;
       if (settings.mode === 'simple' && !explicit) {
         publishL0TimingAvailability({ taskId, status: 'unavailable' });
         return;
       }
       if (settings.mode === 'simple' && !settings.openRouterApiKey.trim()) {
         throw new Error('Simple mode requires an OpenRouter API key. Add your key in the Babel Gold Drafting extension options, then try again.');
-      }
-      if (settings.mode === 'local') {
-        const status = await (this.dependencies.localModelStatus ?? getLocalModelStatus)(LOCAL_MODEL_BASE_URL);
-        if (status.state !== 'ready' || status.tested !== true) {
-          throw new Error('Local WebGPU ensemble is not ready. Import and test the matching model folder in extension Options, then retry. No cloud fallback was used.');
-        }
       }
       if (!(await this.verifyOwner(taskId, state))) return;
       const selection = job.audioDependent !== false && job.audioVariantKey ? 'active' : 'original';
@@ -303,15 +301,7 @@ export class L0TimingService {
         // Advanced retains its existing audio-readiness lifecycle.
         state.audioWaitCount += 1;
         publishL0TimingAvailability({ taskId, status: 'preparing' });
-        state.retryScheduled = true;
-        try {
-          this.dependencies.schedule(() => {
-            state.retryScheduled = false;
-            if (this.isOwnerCurrent(taskId, state)) this.onLifecycleOpportunity();
-          }, Math.min(INITIAL_RETRY_DELAY_MS * state.audioWaitCount, 30_000));
-        } catch {
-          state.retryScheduled = false;
-        }
+        this.scheduleAudioWait(taskId, state);
         return;
       }
       state.audioWaitCount = 0;
@@ -358,7 +348,30 @@ export class L0TimingService {
     }
   }
 
-  private publishTiming(taskId: string, response: L0TimingResponse, state: TimingTaskState): void {
+  private scheduleAudioWait(taskId: string, state: TimingTaskState): void {
+    const wake = (): void => {
+      if (state.audioWake !== wake) return;
+      state.audioWake = null;
+      state.retryScheduled = false;
+      if (this.isOwnerCurrent(taskId, state)) this.onLifecycleOpportunity();
+    };
+    state.audioWake = wake;
+    state.retryScheduled = true;
+    try {
+      // Bounded fallback for an arrival this content script never observed.
+      this.dependencies.schedule(wake, Math.min(INITIAL_RETRY_DELAY_MS * state.audioWaitCount, 30_000));
+    } catch {
+      state.audioWake = null;
+      state.retryScheduled = false;
+    }
+  }
+
+  /** Page audio arrived: retry tasks that were waiting for missing tracks now. */
+  onAudioArrival(): void {
+    for (const state of this.taskStates.values()) state.audioWake?.();
+  }
+
+  private publishTiming(taskId: string, response: L0TimingReceipt, state: TimingTaskState): void {
     // Preserve any completed or pending Original startup anchor. If there is
     // none (notably Simple's free cache miss), an explicit Draft can provide the
     // first real playback pins, under its genuine selected-source identity.
@@ -392,12 +405,9 @@ export class L0TimingService {
     }
     const saved = await this.dependencies.getSettings();
     if (this.engine(saved) !== this.engine(settings)) throw new Error('The drafting mode changed while waiting for L0 timing.');
-    if (settings.mode === 'local') {
-      const status = await (this.dependencies.localModelStatus ?? getLocalModelStatus)(LOCAL_MODEL_BASE_URL);
-      if (status.state !== 'ready' || status.tested !== true) {
-        throw new Error('Local WebGPU C-denoise is not ready. Download and test the C-denoise bundle in extension Options, then retry.');
-      }
-    }
+    // CacheStorage here belongs to the task website, not the extension. The
+    // extension-origin inference worker validates the current tested bundle
+    // in ensureCurrentBundle() before any learned computation.
     this.activateSettings(saved);
     const state = this.getTaskState(taskId, settings);
     const isCurrent = () => !signal?.aborted && this.dependencies.currentPathname() === pathname &&
@@ -411,7 +421,8 @@ export class L0TimingService {
       this.publishTiming(taskId, this.draftTiming, state);
       return;
     }
-    if (isBrowserLocalMode(settings) && state.completed && (!publishPlayback || state.publishPlayback)) return;
+    const localCompleted = () => isBrowserLocalMode(settings) && state.completed && (!publishPlayback || state.publishPlayback);
+    if (localCompleted()) return;
     if (settings.mode === 'simple' || settings.mode === 'local' || job.audioVariantKey) {
       // A free lifecycle lookup may already be running. Await it, then explicitly
       // recheck durable cache and generate only if absent; never trust completed.
@@ -425,6 +436,9 @@ export class L0TimingService {
           if (!state.completed) throw new Error(`L0 timing for task ${taskId} is unavailable.`);
           return;
         }
+        // The joined automatic attempt already produced this exact Local source
+        // under the same generation; do not recapture and reupload its audio.
+        if (localCompleted()) return;
       }
       if (!isCurrent()) throw changedError();
       const attempt = this.startAttempt(job, taskId, saved, state, true, publishPlayback);
@@ -575,15 +589,16 @@ export function generateCurrentLocalL0Draft(settings: ExtensionSettings, job: Tr
 export function registerL0TimingService(): L0TimingService {
   const service = new L0TimingService({
     captureTranscript: () => captureTranscriptJob(),
-    currentTaskId: () => buildCanonicalTaskIdentity(captureTranscriptJob()),
+    currentTaskId: () => buildCanonicalTaskIdentity(readTranscriptTaskIdentity()),
     currentPathname: () => window.location.pathname,
+    isErrorTask: () => Boolean(document.querySelector('[data-babel-error-focus]')),
     captureAudio: (selection) => selection === 'original'
       ? captureOriginalAudioTracksForEnhancement() : captureAudioTracksForDrafting(),
     getSettings: () => loadSettings(),
     isAudioSelectionReady: () => isAudioSelectionReady(),
     lookupTiming: (settings, taskId) => settings.mode === 'simple'
       ? lookupMaiL0Timing(settings, taskId)
-      : lookupL0Timing(settings, taskId),
+      : isBrowserLocalMode(settings) ? lookupLocalL0Timing(taskId) : lookupL0Timing(settings, taskId),
     requestLocalDraft: generateLocalL0Draft,
     requestTiming: requestConfiguredL0Timing,
     publish: (message) => window.postMessage(message, '*'),
@@ -609,9 +624,11 @@ export function registerL0TimingService(): L0TimingService {
   const audioObserver = new MutationObserver(onAudioSelection);
   audioObserver.observe(document.documentElement, { attributes: true, attributeFilter: [AUDIO_ENHANCEMENT_STATE_ATTRIBUTE] });
   window.addEventListener(AUDIO_ENHANCEMENT_STATE_EVENT, onAudioSelection);
+  const unsubscribeAudioArrival = subscribeAudioArrival(() => service.onAudioArrival());
   window.addEventListener('pagehide', () => {
     audioObserver.disconnect();
     window.removeEventListener(AUDIO_ENHANCEMENT_STATE_EVENT, onAudioSelection);
+    unsubscribeAudioArrival();
   }, { once: true });
   activeTimingService = service;
   return service;

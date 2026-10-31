@@ -1,18 +1,24 @@
-import { readAudioEnhancementState, readBabelTranscriptBindings, waitFor, type BabelNativeTranscriptBindings } from '@nominy/babel-babel-runtime';
+import { readAudioEnhancementState, readBabelSessionState, readBabelTranscriptBindings, waitFor, type BabelNativeSessionState, type BabelNativeTranscriptBindings } from '@nominy/babel-babel-runtime';
 import { buildCanonicalTaskIdentity } from '../core/transcript';
-import { dispatchTranscriptEvent, parseTranscriptEvent, TRANSCRIPT_REQUEST_EVENT, TRANSCRIPT_RESPONSE_EVENT, type TranscriptRequest, type TranscriptResponse } from '../core/transcript-protocol';
+import { dispatchTranscriptEvent, parseTranscriptEvent, TRANSCRIPT_REQUEST_EVENT, TRANSCRIPT_RESPONSE_EVENT, type TranscriptRequest, type TranscriptResponse, type TranscriptTaskIdentity } from '../core/transcript-protocol';
 import type { TranscriptJob, TranscriptRow } from '../core/types';
 
 type Bindings = BabelNativeTranscriptBindings;
 type ReadBindings = (documentRef: Document) => Bindings | null;
 
-function capture(bindings: Bindings, documentRef: Document, includePendingText = true): TranscriptJob {
+function identity(bindings: BabelNativeSessionState, documentRef: Document): TranscriptTaskIdentity {
   const audio = readAudioEnhancementState(documentRef);
+  return {
+    jobId: bindings.reviewActionId, taskScoped: true, readOnly: bindings.readOnly,
+    ...(audio?.taskId === bindings.reviewActionId && audio.strength > 0 ? { audioVariantKey: audio.variantKey } : {})
+  };
+}
+
+function capture(bindings: Bindings, documentRef: Document, includePendingText = true): TranscriptJob {
   const annotations = bindings.annotations.filter((row) => row.type === 'transcription')
     .slice().sort((a, b) => (a.startTimeInSeconds ?? 0) - (b.startTimeInSeconds ?? 0));
   return {
-    jobId: bindings.reviewActionId, taskScoped: true, readOnly: bindings.readOnly,
-    ...(audio?.taskId === bindings.reviewActionId && audio.strength > 0 ? { audioVariantKey: audio.variantKey } : {}),
+    ...identity(bindings, documentRef),
     rows: annotations.map((row, index) => ({
       rowId: row.id,
       speakerKey: row.processedRecordingId ?? '',
@@ -31,7 +37,11 @@ function sameRow(left: TranscriptRow, right: TranscriptRow): boolean {
 }
 
 // Install in MAIN at document_start, independently of audio capture opt-in.
-export function registerTranscriptBridge(documentRef: Document = document, readBindings: ReadBindings = readBabelTranscriptBindings): () => void {
+export function registerTranscriptBridge(
+  documentRef: Document = document,
+  readBindings: ReadBindings = readBabelTranscriptBindings,
+  readSession: (documentRef: Document) => BabelNativeSessionState | null = readBabelSessionState
+): () => void {
   let applying = false;
   const readCurrent = (): Bindings => {
     const bindings = readBindings(documentRef);
@@ -159,10 +169,17 @@ export function registerTranscriptBridge(documentRef: Document = document, readB
     if (!request || request.version !== 1 || typeof request.requestId !== 'string') return;
     const reply = (response: TranscriptResponse): void => dispatchTranscriptEvent(documentRef, TRANSCRIPT_RESPONSE_EVENT, response);
     const fail = (error: unknown): void => reply({ version: 1, requestId: request.requestId, ok: false, error: error instanceof Error ? error.message : String(error) });
-    if (request.operation === 'capture') {
+    if (request.operation === 'capture' || request.operation === 'identity') {
       try {
-        const bindings = readBindings(documentRef);
-        if (bindings) reply({ version: 1, requestId: request.requestId, ok: true, job: capture(bindings, documentRef) });
+        if (request.operation === 'identity') {
+          // Do not call readBabelTranscriptBindings: it resolves pending Slate
+          // text across annotations as well as edit/history bindings.
+          const session = readSession(documentRef);
+          if (session) reply({ version: 1, requestId: request.requestId, ok: true, identity: identity(session, documentRef) });
+        } else {
+          const bindings = readBindings(documentRef);
+          if (bindings) reply({ version: 1, requestId: request.requestId, ok: true, job: capture(bindings, documentRef) });
+        }
       }
       catch (error) { fail(error); }
     } else if (request.operation === 'apply' && Array.isArray(request.rows) && Array.isArray(request.expected?.rows)) {

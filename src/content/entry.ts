@@ -4,6 +4,7 @@ import { registerDomLifecycle } from '@nominy/babel-babel-runtime';
 import { enableL0TimingAudioCapture, registerL0TimingService } from './l0-timing-service';
 import { refreshPageTaskIdentity } from './page-task-identity';
 import { ensureLocalModelSuggestionMounted, maybeShowLocalModelSuggestion } from './local-model-suggestion';
+import { registerErrorTaskContent } from './error-task-content';
 
 declare global {
   interface Window {
@@ -19,6 +20,7 @@ function boot(): void {
   window.__babelGoldDraftingInstalled = true;
   publishGoldDraftingExtensionId();
   registerAiBrokerContentHandler();
+  registerErrorTaskContent();
   const timingService = registerL0TimingService();
   const controller = new DraftingOverlayController();
   controller.mount();

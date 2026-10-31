@@ -2,10 +2,11 @@ import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { AUDIO_ENHANCEMENT_PROTOCOL_VERSION, AUDIO_ENHANCEMENT_STATE_ATTRIBUTE, type BabelNativeAnnotation, type BabelNativeTranscriptBindings } from '@nominy/babel-babel-runtime';
-import { applyDraftRows, buildCanonicalTaskIdentity, buildDiffPreviewItems, buildJobId, captureTranscriptJob, restoreCapturedRows } from '../src/core/transcript';
+import { applyDraftRows, buildCanonicalTaskIdentity, buildDiffPreviewItems, buildJobId, captureTranscriptJob, readTranscriptTaskIdentity, restoreCapturedRows } from '../src/core/transcript';
+import { PAGE_TASK_ID_ATTRIBUTE } from '../src/core/audio-intercept-protocol';
 import { registerTranscriptBridge } from '../src/content/transcript-bridge';
-import { matchL0CreatedRows } from '../src/core/l0-created-row-matcher';
-import type { DraftRowResult } from '../src/core/types';
+import { joinL0CreatedRows } from '../src/core/l0-created-row-matcher';
+import type { DraftRowResult, TranscriptRow } from '../src/core/types';
 
 type Command = { do(): void; undo(): void };
 function installNative(t: TestContext) {
@@ -39,6 +40,7 @@ function installNative(t: TestContext) {
       undo() { annotations = annotations.map((row) => row.id === id ? previous : row); delete pendingTextById[id]; }
     });
   };
+  const unexpectedNativeAction = (): never => { throw new Error('Unexpected non-text native action during transcript mutation'); };
   const bindings: BabelNativeTranscriptBindings = {
     reviewActionId: 'review-action-42', readOnly: false,
     get annotations() { return annotations; },
@@ -51,17 +53,39 @@ function installNative(t: TestContext) {
     transcript: {
       get turns() { return annotations.slice(0, 1); },
       editingId: null,
+      activeIds: new Set<string>(), readOnly: false, lockSegments: false,
+      lowConfidence: {
+        acknowledgeWord: unexpectedNativeAction,
+        getAcknowledgedIndices: () => [],
+        getLowConfidenceIndices: () => [],
+        getUnresolvedAnnotationIds: () => []
+      },
       localEdits: false,
       handlers: {
         onChangeText: onChangeAnnotationContent,
         onActivate() { throw new Error('Unexpected native activation during transcript mutation'); },
         onDeactivate() { throw new Error('Unexpected native deactivation during transcript mutation'); },
-        onSelect() { throw new Error('Unexpected native selection during transcript mutation'); }
+        onSelect() { throw new Error('Unexpected native selection during transcript mutation'); },
+        onChangeTime: unexpectedNativeAction,
+        onChangeSpeaker: unexpectedNativeAction,
+        onDelete: unexpectedNativeAction,
+        onMergeUp: unexpectedNativeAction,
+        onSplit: unexpectedNativeAction,
+        onSeek: unexpectedNativeAction,
+        onPlay: unexpectedNativeAction,
+        onPlayFrom: unexpectedNativeAction,
+        onJumpTo: unexpectedNativeAction,
+        onSegmentsLocked: unexpectedNativeAction,
+        onConfirmWarnings: unexpectedNativeAction,
+        onAnswerPrompt: unexpectedNativeAction,
+        onKeepWord: unexpectedNativeAction
       }
     },
     controller: null, history
   };
-  const dispose = registerTranscriptBridge(dom.window.document, () => ({ ...bindings, history: { ...history, undoStack: [...undoStack] } }));
+  const dispose = registerTranscriptBridge(dom.window.document,
+    () => ({ ...bindings, history: { ...history, undoStack: [...undoStack] } }),
+    () => ({ reviewActionId: bindings.reviewActionId, readOnly: bindings.readOnly }));
   t.after(() => { dispose(); dom.window.close(); Object.assign(globalThis, before); });
   return {
     dom, bindings, history, writes, pendingTextById,
@@ -86,7 +110,8 @@ test('MAIN capture reads exact native identities and all lanes, not DOM labels o
   ]);
   assert.equal(fixture.dom.window.document.querySelectorAll('textarea').length, 0);
   assert.equal(buildCanonicalTaskIdentity(job), '{"version":1,"baseTaskId":"review-action-42","stableLaneIds":[]}');
-  const mapped = matchL0CreatedRows([{ id: 'engine-a', lane: 'lane-a', startSeconds: 1.25, endSeconds: 3.5, text: 'privet' }], [job.rows[0]!]);
+  const engineRow = { id: 'engine-a', lane: 'lane-a', startSeconds: 1.25, endSeconds: 3.5, text: 'privet' };
+  const mapped = joinL0CreatedRows([engineRow], [{ ...engineRow, annotationId: 'a' }], [job.rows[0]!]);
   assert.equal(mapped[0].capturedRow.rowId, 'a');
 });
 
@@ -199,6 +224,57 @@ test('committed audio variants partition task cache identity and stale-source dr
   assert.equal(buildCanonicalTaskIdentity(captureTranscriptJob()), originalIdentity);
   state.taskId = 'different-task'; state.strength = 100; state.variantKey = 'f'.repeat(64); publish();
   assert.equal(buildCanonicalTaskIdentity(captureTranscriptJob()), originalIdentity);
+});
+
+test('lightweight identity reads equal the identity of a full capture across mounts, read-only and audio variants', (t) => {
+  const fixture = installNative(t);
+  const root = fixture.dom.window.document.documentElement;
+  const assertParity = () => {
+    const { rows: _rows, ...captured } = captureTranscriptJob();
+    const identity = readTranscriptTaskIdentity();
+    assert.deepEqual(identity, captured);
+    assert.equal(buildCanonicalTaskIdentity(identity), buildCanonicalTaskIdentity(captureTranscriptJob()));
+  };
+  assertParity();
+  fixture.bindings.readOnly = true;
+  assertParity();
+  const state = { version: AUDIO_ENHANCEMENT_PROTOCOL_VERSION, taskId: 'review-action-42', status: 'ready', strength: 70, desiredStrength: 70, revision: 1, variantKey: 'c'.repeat(64) };
+  root.setAttribute(AUDIO_ENHANCEMENT_STATE_ATTRIBUTE, JSON.stringify(state));
+  assertParity();
+  assert.equal(readTranscriptTaskIdentity().audioVariantKey, 'c'.repeat(64));
+
+  // Before the MAIN bridge mounts, both reads fall back to the published page identity, then the route.
+  const unmounted = new JSDOM('<main></main>', { url: 'https://dashboard.babel.audio/transcription/RU-transcription?jobId=route-id' });
+  t.after(() => unmounted.window.close());
+  const unmountedDocument = unmounted.window.document;
+  const location = unmounted.window.location;
+  const unmountedParity = () => {
+    const { rows: _rows, ...captured } = captureTranscriptJob(unmountedDocument, location);
+    assert.deepEqual(readTranscriptTaskIdentity(unmountedDocument, location), captured);
+  };
+  unmountedParity();
+  assert.equal(readTranscriptTaskIdentity(unmountedDocument, location).jobId, 'route-id');
+  unmountedDocument.documentElement.setAttribute(PAGE_TASK_ID_ATTRIBUTE, 'published-task');
+  unmountedDocument.documentElement.setAttribute(AUDIO_ENHANCEMENT_STATE_ATTRIBUTE, JSON.stringify({ ...state, taskId: 'published-task' }));
+  unmountedParity();
+  assert.deepEqual(readTranscriptTaskIdentity(unmountedDocument, location),
+    { jobId: 'published-task', readOnly: true, taskScoped: true, audioVariantKey: 'c'.repeat(64) });
+});
+
+test('ownership identity reads never traverse annotations or pending transcript text', (t) => {
+  const fixture = installNative(t);
+  const expected = buildCanonicalTaskIdentity(captureTranscriptJob());
+  fixture.annotations = new Proxy(fixture.annotations, {
+    get() { throw new Error('Identity guard traversed transcript annotations'); }
+  });
+  fixture.bindings.pendingTextById = new Proxy(fixture.pendingTextById, {
+    get() { throw new Error('Identity guard read pending transcript text'); }
+  });
+  assert.equal(buildCanonicalTaskIdentity(readTranscriptTaskIdentity()), expected);
+  assert.equal(buildCanonicalTaskIdentity({
+    jobId: fixture.bindings.reviewActionId, taskScoped: true,
+    get rows(): TranscriptRow[] { throw new Error('Task-scoped identity accessed rows'); }
+  }), expected);
 });
 
 test('route fallback and unscoped recording identities remain deterministic for pre-mount audio capture', () => {

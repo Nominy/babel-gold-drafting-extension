@@ -5,40 +5,26 @@ import { setImmediate as waitForImmediate } from 'node:timers/promises';
 import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
 
-import { boot, type OptionsDependencies } from '../src/options/options';
-import { getCachedBundleDescriptor } from '../src/core/local-model-bundle';
+import { assertLocalModelTestEvidence, boot, type OptionsDependencies } from '../src/options/options';
+import { getCachedBundleDescriptor, type CachedBundleDescriptor } from '../src/core/local-model-bundle';
 import { loadSettings } from '../src/core/settings';
+import {
+  LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
+  LOCAL_MODEL_OFFSCREEN_VERSION,
+  type LocalModelOffscreenRequest,
+  type LocalModelSampleTestResult
+} from '../src/core/local-model-offscreen-protocol';
 
 const SETTINGS_KEY = 'babel_gold_drafting_settings';
 const POINTER_KEY = 'babel_gold_local_model_bundle_pointer';
 const FIXED_BASE_URL = INFERENCE_RELEASE.modelBaseUrl;
-const REQUIRED_PATHS = [
-  'asr/v3_ctc.onnx',
-  'asr/v3_ctc.yaml',
-  'punctuation/context.fp16.onnx',
-  'punctuation/denoise.fp16.onnx',
-  'punctuation/c-denoise.json',
-  'punctuation/gpu-placement.json',
-  'punctuation/config.json',
-  'punctuation/tokenizer.json',
-  'punctuation/tokenizer_config.json',
-  'punctuation/special_tokens_map.json',
-  'punctuation/vocab.txt',
-  'ensemble/config.json',
-  'ensemble/base.onnx',
-  'ensemble/surface.onnx',
-  'ensemble/events.onnx',
-  'ensemble/tokenizer.json',
-  'ensemble/tokenizer_config.json',
-  'ensemble/special_tokens_map.json',
-  'ensemble/vocab.txt',
-  'ensemble/resources.json',
-  'ensemble/lexical.json',
-];
+const RELEASE_FILES: Record<string, string> = { ...INFERENCE_RELEASE.graphs, ...INFERENCE_RELEASE.resources };
+const REQUIRED_PATHS = Object.keys(RELEASE_FILES);
 
 const SOURCE = {
   asrCheckpointSha256: '02cea9973d0e839f6a3eeca101b83a93f93a066c2da2e3ebfa176d57e61d84d3',
   cDenoiseCheckpointSha256: '0a01c3535fb66627b13f266bc59ab7b95c2aa85f7413a051d1e17294515ded5a',
+  ensemble: INFERENCE_RELEASE.ensemble,
   baseModelFiles: { 'model.safetensors': '1'.repeat(64) }
 };
 type ReadyPointerFixture = {
@@ -52,25 +38,38 @@ type ReadyPointerFixture = {
   webgpuTestedAt?: number;
 };
 function readyPointer(cacheName: string, tested = false): ReadyPointerFixture {
-  return { version: 3, releaseId: INFERENCE_RELEASE.id, cacheName, baseUrl: FIXED_BASE_URL, totalBytes: REQUIRED_PATHS.length,
-    files: REQUIRED_PATHS.map((path) => ({ path, bytes: 1, sha256: '0'.repeat(64) })),
+  return { version: 4, releaseId: INFERENCE_RELEASE.id, cacheName, baseUrl: FIXED_BASE_URL, totalBytes: REQUIRED_PATHS.length,
+    files: REQUIRED_PATHS.map((path) => ({ path, bytes: 1, sha256: RELEASE_FILES[path] })),
     source: SOURCE, ...(tested ? { webgpuTestedAt: 1 } : {}) };
 }
 function installReadyCache(pointer: ReadyPointerFixture, onMatch: (url: string) => void = () => {}) {
   const caseResult = { id: 'case', pass: true, comparisons: { logits: { pass: true, finite: true, maxAbs: 0.01, rmse: 0.001 } } };
-  const manifest = { schema: 'babel-browser-model-bundle-v3', releaseId: INFERENCE_RELEASE.id, targetBytes: 1_500_000_000,
+  const manifest = { schema: INFERENCE_RELEASE.bundleSchema, releaseId: INFERENCE_RELEASE.id, targetBytes: INFERENCE_RELEASE.bundleTargetBytes,
     totalBytes: pointer.totalBytes, files: pointer.files, source: pointer.source, pass: true,
-    validation: { numericExport: { pass: true, reportSha256: '2'.repeat(64), limits: { maxAbs: 0.2 }, cases: [caseResult], asr: [caseResult] } } };
+    validation: { numericExport: { pass: true, reportSha256: '2'.repeat(64), limits: { maxAbs: 0.2 }, cases: [caseResult], asr: [caseResult] },
+      localEnsemble: { schema: 'babel-local-ensemble-browser-fp32-validation-v1',
+        numericalContract: INFERENCE_RELEASE.numerics.contract, pass: true,
+        textParity: { pass: true, exactRows: true, reportSha256: '3'.repeat(64), cases: 98 },
+        browserParity: { pass: true, exactRows: true, referenceRuntime: INFERENCE_RELEASE.numerics.contract, reportSha256: '4'.repeat(64), cases: 98 },
+        freshAudio: { pass: true, exactRows: true, reportSha256: '5'.repeat(64), cases: 1 },
+        legacyCudaComparison: { pass: false, exactRows: false, reportSha256: INFERENCE_RELEASE.numerics.legacyReportSha256,
+          ...INFERENCE_RELEASE.numerics.legacyComparison },
+        eventParity: { pass: true, exactTags: true, reportSha256: '6'.repeat(64), tasks: 49, lanes: 98 } } } };
   let proof: Response | undefined = pointer.webgpuTestedAt
     ? new Response(JSON.stringify(pointer))
     : undefined;
   Object.assign(globalThis, { caches: {
     has: async (name: string) => name === pointer.cacheName,
     open: async () => ({
+      keys: async () => [
+        ...pointer.files.map(file => new Request(`${pointer.baseUrl}/${file.path}`)),
+        new Request(`${pointer.baseUrl}/manifest.json`),
+        ...(proof ? [new Request(`${pointer.baseUrl}/__bundle-pointer.json`)] : [])
+      ],
       match: async (input: string | Request) => {
         const url = String(input);
-        if (url.endsWith('/__bundle-pointer.json')) return proof?.clone();
         onMatch(url);
+        if (url.endsWith('/__bundle-pointer.json')) return proof?.clone();
         return url.endsWith('/manifest.json')
           ? new Response(JSON.stringify(manifest))
           : new Response(new Uint8Array([0]));
@@ -185,119 +184,97 @@ function unusedDependencies(): OptionsDependencies {
   };
 }
 
-test('offline folder selection preserves cancellation, excludes network downloads and locks concurrent operations', async (t) => {
+test('HTTP download locks operations, drains Stop, resumes and preserves visible failures', async (t) => {
   const dom = createDom();
   t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); });
-  const legacySettings = defaultSettings();
-  delete legacySettings.mode;
-  const storageData: Record<string, unknown> = { [SETTINGS_KEY]: legacySettings };
+  const storageData: Record<string, unknown> = { [SETTINGS_KEY]: defaultSettings() };
   const storage = installChromeStorage(storageData);
-  let cacheOperations = 0;
-  let downloadRequestUrl = '';
+  let releaseRequest!: (response: Response) => void;
+  const requests: string[] = [];
   Object.assign(globalThis, {
-    caches: new Proxy(
-      {},
-      {
-        get() {
-          cacheOperations += 1;
-          throw new Error('Cache Storage must not be used while no bundle is installed');
-        }
-      }
-    ),
-    fetch: (input: string | URL | Request) => {
-      downloadRequestUrl = String(input);
-      return Promise.resolve(new Response('supplier unavailable', { status: 503 }));
+    caches: {
+      open: async () => ({
+        match: async () => undefined,
+        put: async () => {},
+        delete: async () => true,
+        keys: async () => []
+      }),
+      keys: async () => [],
+      delete: async () => true
+    },
+    fetch: (input: string | URL | Request, init?: RequestInit) => {
+      requests.push(String(input));
+      return new Promise<Response>((resolve, reject) => {
+        releaseRequest = (response) => {
+          if (init?.signal?.aborted) reject(new DOMException('Download stopped', 'AbortError'));
+          else resolve(response);
+        };
+      });
     }
   });
-
   await boot(unusedDependencies());
-  assert.equal(dom.window.document.querySelector<HTMLSelectElement>('#mode')!.value, 'advanced');
-
-  const enabled = dom.window.document.querySelector<HTMLInputElement>('#localModelsEnabled');
-  const download = dom.window.document.querySelector<HTMLButtonElement>('[data-role="local-model-download"]');
-  const status = dom.window.document.querySelector<HTMLElement>('[data-role="local-model-status"]');
-  const save = dom.window.document.querySelector<HTMLButtonElement>('[data-role="save"]');
-  assert.ok(enabled);
-  assert.ok(download);
-  assert.ok(status);
-  assert.ok(save);
-  assert.equal(enabled.checked, false);
-  assert.equal(enabled.disabled, true);
-  assert.equal(download.disabled, false);
-  assert.match(status.textContent ?? '', /Not installed/);
-  assert.equal(cacheOperations, 0);
-  assert.deepEqual(storage.getPermissionRequests(), []);
-
-  const folder = dom.window.document.querySelector<HTMLInputElement>('#localModelFolder')!;
-  const remove = dom.window.document.querySelector<HTMLButtonElement>('[data-role="local-model-remove"]')!;
-  const testAudio = dom.window.document.querySelector<HTMLButtonElement>('[data-role="local-model-test"]')!;
-  download.click();
-  folder.dispatchEvent(new dom.window.Event('cancel'));
-  folder.dispatchEvent(new dom.window.Event('change'));
-  await waitForImmediate();
-  assert.equal(save.disabled, false);
-  assert.equal(storage.getStoredSettings(), undefined, 'Cancel must not disable or save existing preferences');
-  assert.equal(downloadRequestUrl, '');
-  assert.match(status.textContent ?? '', /Not installed/);
-
-  let releaseManifest!: (text: string) => void;
-  let manifestReads = 0;
-  const manifest = new File(['{}'], 'manifest.json', { type: 'application/json' });
-  Object.defineProperty(manifest, 'webkitRelativePath', { value: 'models/manifest.json' });
-  Object.defineProperty(manifest, 'text', { value: () => {
-    manifestReads += 1;
-    return new Promise<string>((resolve) => { releaseManifest = resolve; });
-  } });
-  Object.defineProperty(folder, 'files', { configurable: true, value: [manifest] });
-  folder.dispatchEvent(new dom.window.Event('change'));
-  await waitForImmediate();
-  assert.equal(manifestReads, 1, 'The real importer must read the selected manifest');
-  assert.equal(save.disabled, true);
-  assert.equal(download.disabled, true);
-  assert.equal(remove.disabled, true);
-  assert.equal(testAudio.disabled, true);
-  folder.dispatchEvent(new dom.window.Event('change'));
-  download.dispatchEvent(new dom.window.Event('click'));
-  remove.dispatchEvent(new dom.window.Event('click'));
-  testAudio.dispatchEvent(new dom.window.Event('click'));
-  await waitForImmediate();
-  assert.equal(manifestReads, 1, 'Concurrent selection must not start a second import');
-  releaseManifest('{}');
-  await waitForLocalOperation(dom);
-  assert.match(status.textContent ?? '', /Model folder import failed:/);
-  assert.equal(save.disabled, false);
-  assert.equal(download.disabled, false);
-  assert.equal(downloadRequestUrl, '', 'An invalid local manifest must not fall back to network setup');
-  assert.equal(cacheOperations, 0);
-  assert.deepEqual(storage.getPermissionRequests(), []);
-
+  const download = dom.window.document.querySelector<HTMLButtonElement>('[data-role="local-model-download"]')!;
   const stop = dom.window.document.querySelector<HTMLButtonElement>('[data-role="local-model-stop"]')!;
-  folder.dispatchEvent(new dom.window.Event('change'));
+  const save = dom.window.document.querySelector<HTMLButtonElement>('[data-role="save"]')!;
+  const remove = dom.window.document.querySelector<HTMLButtonElement>('[data-role="local-model-remove"]')!;
+  const audio = dom.window.document.querySelector<HTMLInputElement>('#localModelTestAudio')!;
+  const status = dom.window.document.querySelector<HTMLElement>('[data-role="local-model-status"]')!;
+  assert.equal(dom.window.document.querySelector('[webkitdirectory]'), null);
+  assert.equal(audio.disabled, true);
+  download.click();
   await waitForImmediate();
-  assert.equal(manifestReads, 2);
-  assert.equal(stop.hidden, false);
-  assert.equal(stop.disabled, false);
+  assert.equal(requests.length, 1, 'Real setup must request the HTTP manifest');
+  assert.match(requests[0], /manifest\.json/);
+  assert.deepEqual(storage.getPermissionRequests(), [[`${new URL(FIXED_BASE_URL).origin}/*`]]);
+  assert.equal(download.disabled, true);
+  assert.equal(save.disabled, true);
+  assert.equal(remove.disabled, true);
+  download.dispatchEvent(new dom.window.Event('click'));
+  await waitForImmediate();
+  assert.equal(requests.length, 1);
   stop.click();
   assert.equal(stop.disabled, true);
-  assert.equal(save.disabled, true, 'Stop must not unlock controls before the actual importer drains');
-  assert.equal(remove.disabled, true);
-  assert.match(status.textContent ?? '', /Stopping import/);
-  releaseManifest('{}');
+  assert.equal(save.disabled, true, 'Stop cannot unlock controls before setup drains');
+  assert.match(status.textContent ?? '', /Stopping download/);
+  releaseRequest(new Response('{}'));
   await waitForLocalOperation(dom);
-  assert.equal(stop.hidden, true);
-  assert.equal(save.disabled, false);
+  assert.match(status.textContent ?? '', /Download stopped.*resume/);
+  assert.equal(status.getAttribute('role'), 'status');
   assert.equal(download.disabled, false);
-  assert.match(status.textContent ?? '', /Import stopped.*same matching model folder to resume/);
-  assert.equal(status.getAttribute('role'), 'status', 'A requested stop is not an import failure');
-  assert.equal(downloadRequestUrl, '');
-  assert.deepEqual(storage.getPermissionRequests(), []);
-
-  save.click();
+  assert.equal(stop.hidden, true);
+  assert.equal(audio.disabled, true);
+  download.click();
   await waitForImmediate();
-  const storedSettings = storage.getStoredSettings();
-  assert.equal(storedSettings?.localModelsEnabled, false);
-  assert.equal(storedSettings?.mode, 'advanced');
-  assert.equal('localModelBaseUrl' in (storedSettings ?? {}), false);
+  assert.equal(requests.length, 2, 'A stopped install can be resumed by the same Download button');
+  releaseRequest(new Response('supplier unavailable', { status: 503 }));
+  await waitForLocalOperation(dom);
+  assert.match(status.textContent ?? '', /Model download failed.*503/);
+  assert.equal(status.getAttribute('role'), 'alert');
+  assert.equal(download.disabled, false);
+  assert.equal(save.disabled, false);
+  assert.equal(audio.disabled, true, 'A failed install must not enable audio testing');
+  assert.equal(storage.getStoredSettings()?.localModelsEnabled, false);
+});
+
+test('model supplier permission refusal is visible and never starts HTTP setup', async (t) => {
+  const dom = createDom();
+  t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); });
+  installChromeStorage({ [SETTINGS_KEY]: defaultSettings() }, false);
+  let requests = 0;
+  Object.assign(globalThis, { fetch: async () => {
+    requests += 1;
+    throw new Error('HTTP must not run without permission');
+  } });
+  await boot(unusedDependencies());
+  const download = dom.window.document.querySelector<HTMLButtonElement>('[data-role="local-model-download"]')!;
+  download.click();
+  await waitForLocalOperation(dom);
+  const status = dom.window.document.querySelector<HTMLElement>('[data-role="local-model-status"]')!;
+  assert.equal(requests, 0);
+  assert.equal(status.getAttribute('role'), 'alert');
+  assert.match(status.textContent ?? '', /Model download failed.*Host access is required/i);
+  assert.equal(download.disabled, false);
+  assert.equal(dom.window.document.querySelector<HTMLInputElement>('#localModelTestAudio')!.disabled, true);
 });
 
 test('supplied public-domain sample unlocks enable only after successful inference against the fixed ready bundle', async (t) => {
@@ -318,6 +295,7 @@ test('supplied public-domain sample unlocks enable only after successful inferen
 
   let inferenceSucceeds = false;
   let completeEnsembleAudit = false;
+  let denoiseProfileRuns = 0;
   let inferenceCalls = 0;
   let volunteerState: 'connected' | 'busy' | 'error' = 'connected';
   await boot({
@@ -337,15 +315,18 @@ test('supplied public-domain sample unlocks enable only after successful inferen
         durationSeconds: 15,
         tokens: [],
         execution: {
-          provider: 'webgpu', shaderF16: true, denoiseSteps: 4, neuralCpuFallback: false,
+          provider: 'webgpu', shaderF16: true, denoiseSteps: 4, observedNeuralCpuFallback: false,
+          stageTimingsMs: {},
           asrCheckpointSha256: SOURCE.asrCheckpointSha256,
           cDenoiseCheckpointSha256: SOURCE.cDenoiseCheckpointSha256,
           bundleIdentity: (await getCachedBundleDescriptor(FIXED_BASE_URL))!.identity,
+          runtimeBuildSha256: '5'.repeat(64), // Declared unit-test backend, not production GPU evidence.
           placementAudit: {
             method: 'sha256-bound-source-nodes-and-webgpu-dispatch-profile',
+            auditScope: 'first-run-per-session', subsequentRuns: 'not-profiled',
             graphOptimizations: 'disabled', hostMetadataAllowed: true, cpuAttemptsPrevented: false,
             graphs: REQUIRED_PATHS.filter((path) => path.endsWith('.onnx') && (completeEnsembleAudit || !path.startsWith('ensemble/'))).map((path) => ({
-              path, sha256: '0'.repeat(64), verifiedRuns: path.includes('denoise') ? 4 : 1,
+              path, sha256: RELEASE_FILES[path], verifiedRuns: path === 'punctuation/denoise.fp16.onnx' ? denoiseProfileRuns : 1,
               requiredGpuNodes: 1, verifiedGpuNodes: 1, gpuPrograms: 1,
               allowedHostMetadataNodes: 1, storageAliasNodes: 1, constantNodes: 1
             }))
@@ -374,6 +355,8 @@ test('supplied public-domain sample unlocks enable only after successful inferen
   assert.ok(volunteerStatus);
   assert.equal(enabled.disabled, true);
   assert.equal(suppliedTest.disabled, false);
+  assert.equal(dom.window.document.querySelector<HTMLInputElement>('#localModelTestAudio')!.disabled, false,
+    'A verified ready bundle unlocks own-audio selection, but not activation before six-graph evidence');
 
   suppliedTest.click();
   await waitForLocalOperation(dom);
@@ -391,6 +374,12 @@ test('supplied public-domain sample unlocks enable only after successful inferen
   suppliedTest.click();
   await waitForLocalOperation(dom);
   assert.equal(inferenceCalls, 3);
+  assert.equal(enabled.disabled, true, 'All six graphs must include a verified first-session run');
+  assert.equal('webgpuTestedAt' in Object(storageData[POINTER_KEY]), false);
+  denoiseProfileRuns = 1;
+  suppliedTest.click();
+  await waitForLocalOperation(dom);
+  assert.equal(inferenceCalls, 4);
   assert.equal(enabled.disabled, false);
   enabled.checked = true;
   enabled.dispatchEvent(new dom.window.Event('change'));
@@ -696,7 +685,106 @@ test('successful text without complete current-bundle WebGPU evidence cannot act
   assert.equal('webgpuTestedAt' in Object(data[POINTER_KEY]), false);
 });
 
-for (const mode of ['local', 'simple', 'advanced']) {
+test('sample proof follows only the released graph declaration, including a five-graph merged decision release', () => {
+  // Synthetic placement receipts exercise admission, not model/GPU inference.
+  const graphs = INFERENCE_RELEASE.graphs as Record<string, string>;
+  const original = { ...graphs };
+  const legacy = { ...original };
+  delete legacy['ensemble/decision.onnx'];
+  legacy['ensemble/base.onnx'] ??= '5'.repeat(64);
+  legacy['ensemble/surface.onnx'] ??= '6'.repeat(64);
+  const candidate = Object.fromEntries(Object.entries(legacy).filter(([path]) =>
+    path !== 'ensemble/base.onnx' && path !== 'ensemble/surface.onnx'));
+  candidate['ensemble/decision.onnx'] = '7'.repeat(64);
+  const descriptor = (pins: Record<string, string>): CachedBundleDescriptor => ({
+    identity: 'fixture-identity', releaseId: INFERENCE_RELEASE.id,
+    baseUrl: FIXED_BASE_URL, tested: false, source: SOURCE,
+    files: Object.entries(pins).map(([path, sha256]) => ({ path, sha256, bytes: 1 })),
+    totalBytes: Object.keys(pins).length
+  });
+  const proof = (pins: Record<string, string>): NonNullable<LocalModelSampleTestResult['execution']> => ({
+    provider: 'webgpu', shaderF16: true, denoiseSteps: 4, observedNeuralCpuFallback: false,
+    asrCheckpointSha256: SOURCE.asrCheckpointSha256, cDenoiseCheckpointSha256: SOURCE.cDenoiseCheckpointSha256,
+    bundleIdentity: 'fixture-identity',
+    runtimeBuildSha256: '5'.repeat(64), // Declared unit-test backend, not production GPU evidence.
+    stageTimingsMs: {},
+    adapter: { isFallbackAdapter: false, shaderF16: true, vendor: 'fixture', architecture: 'fixture',
+      device: 'fixture', description: 'Admission fixture, not GPU proof',
+      maxBufferSize: 1_000_000_000, maxStorageBufferBindingSize: 1_000_000_000 },
+    placementAudit: {
+      method: 'sha256-bound-source-nodes-and-webgpu-dispatch-profile',
+      auditScope: 'first-run-per-session', subsequentRuns: 'not-profiled',
+      graphOptimizations: 'disabled', hostMetadataAllowed: true, cpuAttemptsPrevented: false,
+      graphs: Object.entries(pins).map(([path, sha256]) => ({
+        path, sha256, verifiedRuns: 1, requiredGpuNodes: 1, verifiedGpuNodes: 1, gpuPrograms: 1,
+        allowedHostMetadataNodes: 1, storageAliasNodes: 1, constantNodes: 1
+      }))
+    }
+  });
+  assert.equal(Object.keys(legacy).length, 6);
+  assert.equal(Object.keys(candidate).length, 5);
+  assert.doesNotThrow(() => assertLocalModelTestEvidence(proof(original), descriptor(original)));
+  try {
+    for (const path of Object.keys(graphs)) delete graphs[path];
+    Object.assign(graphs, legacy);
+    assert.doesNotThrow(() => assertLocalModelTestEvidence(proof(legacy), descriptor(legacy)));
+    assert.throws(() => assertLocalModelTestEvidence(proof(candidate), descriptor(candidate)), /did not prove complete/);
+    for (const path of Object.keys(graphs)) delete graphs[path];
+    Object.assign(graphs, candidate);
+    assert.doesNotThrow(() => assertLocalModelTestEvidence(proof(candidate), descriptor(candidate)));
+    const complete = proof(candidate);
+    const missingDecision = { ...complete, placementAudit: { ...complete.placementAudit,
+      graphs: complete.placementAudit.graphs.filter(graph => graph.path !== 'ensemble/decision.onnx')
+    } };
+    assert.throws(() => assertLocalModelTestEvidence(missingDecision, descriptor(candidate)), /did not prove complete/);
+    const wrongPins = { ...candidate, 'ensemble/decision.onnx': '8'.repeat(64) };
+    assert.throws(() => assertLocalModelTestEvidence(proof(wrongPins), descriptor(wrongPins)), /did not prove complete/);
+    assert.throws(() => assertLocalModelTestEvidence(proof(legacy), descriptor(legacy)), /did not prove complete/);
+  } finally {
+    for (const path of Object.keys(graphs)) delete graphs[path];
+    Object.assign(graphs, original);
+  }
+  assert.doesNotThrow(() => assertLocalModelTestEvidence(proof(original), descriptor(original)));
+});
+
+test('default Options sample dependency sends audio to offscreen and does not trust text-only success', async (t) => {
+  const dom = createDom();
+  t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); });
+  const cacheName = 'babel-gold-local-models:bundle:default-sample-route';
+  const data: Record<string, unknown> = { [SETTINGS_KEY]: defaultSettings(), [POINTER_KEY]: readyPointer(cacheName) };
+  installChromeStorage(data);
+  installReadyCache(readyPointer(cacheName));
+  const requests: LocalModelOffscreenRequest[] = [];
+  Object.assign(chrome.runtime, {
+    sendMessage: async (message: LocalModelOffscreenRequest) => {
+      requests.push(message);
+      assert.equal(message.target, 'background');
+      const envelope = {
+        type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
+        requestId: message.requestId, operation: message.operation, ok: true
+      };
+      if (message.operation === 'upload') return { ...envelope, result: {
+        transferId: message.transferId, receivedChunks: message.chunkCount, complete: true
+      } };
+      if (message.operation === 'release') return { ...envelope, result: { released: true } };
+      assert.equal(message.operation, 'sampleTest');
+      if (message.operation === 'sampleTest') assert.equal(message.maxDurationSeconds, 15);
+      return { ...envelope, result: { text: 'text is not hardware proof', durationSeconds: 1, tokens: [] } };
+    }
+  });
+  await boot({
+    fetchResource: async () => new Response(new Uint8Array([82, 73, 70, 70]), { headers: { 'content-type': 'audio/wav' } }),
+    volunteerStatus: async () => ({ state: 'disabled' })
+  });
+  dom.window.document.querySelector<HTMLButtonElement>('[data-role="local-model-supplied-test"]')!.click();
+  await waitForLocalOperation(dom);
+  assert.deepEqual(requests.map(message => message.operation), ['upload', 'sampleTest', 'release']);
+  assert.equal(dom.window.document.querySelector<HTMLInputElement>('#localModelsEnabled')!.disabled, true);
+  assert.match(dom.window.document.querySelector<HTMLElement>('[data-role="local-model-status"]')!.textContent ?? '', /did not prove complete local ensemble/);
+  assert.equal('webgpuTestedAt' in Object(data[POINTER_KEY]), false);
+});
+
+for (const mode of ['simple', 'advanced']) {
   test(`ZipEnhancer remote processing saves and reloads independently in ${mode} mode`, async (t) => {
     const dom = createDom();
     t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); });
@@ -762,7 +850,7 @@ for (const mode of ['local', 'simple', 'advanced']) {
   });
 }
 
-test('remote enhancement remains selectable across mode changes with local models and volunteering preserved', async (t) => {
+test('Local hides remote enhancement without deleting saved Cloud and Advanced preferences', async (t) => {
   const dom = createDom();
   t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); });
   const previousCaches = globalThis.caches;
@@ -783,11 +871,11 @@ test('remote enhancement remains selectable across mode changes with local model
     modeSelect.dispatchEvent(new dom.window.Event('change'));
     await waitForImmediate();
     assert.equal(backend.value, 'swarm');
-    assert.equal(backend.matches(':disabled'), false);
-    assert.equal(backend.closest('[hidden], fieldset'), null);
+    assert.equal(backend.matches(':disabled'), mode === 'local');
+    assert.equal(document.querySelector<HTMLElement>('[data-role="enhancement-network-settings"]')!.hidden, mode === 'local');
     document.querySelector<HTMLButtonElement>('[data-role="save"]')!.click();
     await waitForImmediate();
     assert.deepEqual(await loadSettings(), { ...configured, mode });
   }
-  assert.deepEqual(storage.getPermissionRequests(), Array.from({ length: 3 }, () => ['https://coordinator.example/*']));
+  assert.deepEqual(storage.getPermissionRequests(), Array.from({ length: 2 }, () => ['https://coordinator.example/*']));
 });

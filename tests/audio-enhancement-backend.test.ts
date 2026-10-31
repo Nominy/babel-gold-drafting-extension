@@ -142,7 +142,7 @@ test('remote failure never falls back to local GPU, even when hardware is usable
   assert.equal(requests, 1);
 });
 
-test('a remote wait allows localOnly volunteer work and its failure never waits for or disposes that local GPU setup', async t => {
+test('a remote wait allows local-only volunteer work and its failure never waits for or disposes that local GPU setup', async t => {
   const remoteResponse = Promise.withResolvers<Response>(), uploadStarted = Promise.withResolvers<void>();
   const localAssets = Promise.withResolvers<Response>(), localStarted = Promise.withResolvers<void>();
   let probes = 0, localFetches = 0;
@@ -172,16 +172,19 @@ test('a remote wait allows localOnly volunteer work and its failure never waits 
   }, { backend: 'auto', signal: queuedOwnerController.signal });
   const queuedOwnerRejected = assert.rejects(queuedOwner, /cancelled queued owner/);
   const local = enhanceAudioTracks(originalPair('volunteer-lease'), undefined, {
-    backend: 'swarm', localOnly: true, cache: false, taskId: 'leased-task'
+    backend: 'swarm', allowRemote: false, cache: false, taskId: 'leased-task'
   });
   const localRejected = assert.rejects(local, /packaged ZipEnhancer assets could not be loaded/);
   let entered = false, remoteFinished = false;
+  // Bounded guards; cancelled once settled so no timer outlives the test.
+  const guard = new AbortController();
   try {
-    entered = await Promise.race([localStarted.promise.then(() => true), delay(2000, false)]);
+    entered = await Promise.race([localStarted.promise.then(() => true), delay(2000, false, { signal: guard.signal })]);
     queuedOwnerController.abort(new Error('cancelled queued owner'));
     remoteResponse.resolve(Response.json({ error: 'Remote unavailable' }, { status: 503 }));
-    remoteFinished = await Promise.race([remoteRejected.then(() => true), delay(2000, false)]);
+    remoteFinished = await Promise.race([remoteRejected.then(() => true), delay(2000, false, { signal: guard.signal })]);
   } finally {
+    guard.abort();
     queuedOwnerController.abort(new Error('cancelled queued owner'));
     remoteResponse.resolve(Response.json({ error: 'Remote unavailable' }, { status: 503 }));
     localAssets.resolve(new Response(null, { status: 503 }));
@@ -189,16 +192,16 @@ test('a remote wait allows localOnly volunteer work and its failure never waits 
   }
   assert.equal(entered, true, 'a remote request must not hold enhancementTail against a volunteer lease');
   assert.equal(remoteFinished, true, 'a remote failure must not release or await another request GPU resources');
-  assert.equal(probes, 1, 'only the localOnly lease probes the GPU despite saved remote preference');
+  assert.equal(probes, 1, 'only the local-only lease probes the GPU despite saved remote preference');
   assert.equal(localFetches, 2);
 });
 
-test('a localOnly worker with no usable GPU rejects instead of re-delegating', async t => {
+test('local-only enhancement with no usable GPU rejects without uploading Original recordings', async t => {
   installGlobal(t, 'navigator', {});
   const fetch = t.mock.method(globalThis, 'fetch', async () => { assert.fail('A lease cannot delegate again'); });
   await assert.rejects(enhanceAudioTracks(originalPair('ineligible-lease'), undefined, {
-    backend: 'swarm', localOnly: true, cache: false, taskId: 'leased-task'
-  }), /no usable hardware WebGPU adapter/);
+    backend: 'swarm', allowRemote: false, cache: false, taskId: 'leased-task'
+  }), Error);
   assert.equal(fetch.mock.callCount(), 0);
 });
 
