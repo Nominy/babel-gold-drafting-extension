@@ -61,13 +61,18 @@ async function withBrokerBackendProgress<T>(
   const intervalId = emit
     ? setInterval(() => {
         const elapsedMs = Math.max(0, Date.now() - startedAt);
-        emit({
-          type: 'event',
-          event: 'backend-waiting',
-          operation,
-          elapsedMs,
-          message: `Still waiting for ${waitingTarget} after ${formatElapsedSeconds(elapsedMs)}.`
-        });
+        try {
+          emit({
+            type: 'event',
+            event: 'backend-waiting',
+            operation,
+            elapsedMs,
+            message: `Still waiting for ${waitingTarget} after ${formatElapsedSeconds(elapsedMs)}.`
+          });
+        } catch {
+          // The Helper port disconnected; the pending request reports its own outcome.
+          clearInterval(intervalId!);
+        }
       }, BROKER_BACKEND_PROGRESS_INTERVAL_MS)
     : null;
 
