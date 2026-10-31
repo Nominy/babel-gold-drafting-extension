@@ -354,6 +354,27 @@ test('large downloads use bounded cache entries and resume a stopped file withou
   assert.equal(await sha256(new Uint8Array(await cached.arrayBuffer())), await sha256(graph));
 });
 
+test('an installed file with an evicted chunk is re-downloaded instead of blocking every retry', async () => {
+  const harness = installHarness();
+  const baseUrl = 'https://models.example.test/evicted-chunk';
+  const path = 'asr/v3_ctc.onnx';
+  const bundle = await createBundle('evicted-chunk');
+  harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
+  assert.equal((await setupLocalModels(baseUrl)).state, 'ready');
+
+  const sha = bundle.manifest.files.find(file => file.path === path)!.sha256;
+  const evicted = `https://babel-model-cache.invalid/chunks-v1/${sha}/0`;
+  assert.equal(installedModelCache(harness).entries.delete(evicted), true);
+  assert.equal((await getLocalModelStatus(baseUrl)).state, 'error');
+
+  const fetchedBefore = harness.requestedUrls.length;
+  assert.equal((await setupLocalModels(baseUrl)).state, 'ready');
+  assert.ok(harness.requestedUrls.slice(fetchedBefore).includes(`${baseUrl}/${path}`));
+  const cached = await getCachedLocalModelFile(path, baseUrl);
+  assert.ok(cached);
+  assert.deepEqual(new Uint8Array(await cached.arrayBuffer()), bundle.contents[path]);
+});
+
 test('offscreen lookup discovers one complete manifest-backed bundle without chrome.storage', async () => {
   const harness = installHarness();
   const baseUrl = 'https://models.example.test/offscreen-valid';

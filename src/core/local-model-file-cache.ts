@@ -113,7 +113,9 @@ export async function verifyModelResponse(
   try {
     for (;;) {
       stop(signal);
-      const part = await reader.read();
+      let part: ReadableStreamReadResult<Uint8Array>;
+      // A missing or truncated cached chunk makes this source invalid; the installer then repairs it.
+      try { part = await reader.read(); } catch { return false; }
       if (part.done) break;
       bytes += part.value.byteLength;
       if (bytes > file.bytes) return false;
