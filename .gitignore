@@ -3,6 +3,8 @@ node_modules/
 .env.*
 !.env.cws.example
 dist/
+# Copied from src/offscreen/offscreen.html by esbuild.config.mjs.
+/offscreen.html
 babel-gold-drafting-extension/
 .artifacts/
 dist.zip
