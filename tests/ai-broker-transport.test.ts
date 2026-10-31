@@ -302,4 +302,23 @@ test('broker transports preserve admission, failure policy and disconnect framin
     assert.equal(response.fallbackAllowed, false);
   });
 
+  await t.test('backend-waiting ticks stop once the Helper port disconnects mid-request', async (t) => {
+    settings = { ...DEFAULT_SETTINGS, mode: 'advanced', aiBrokerProvider: 'remote-openrouter', openRouterApiKey: 'key' };
+    const backend = Promise.withResolvers<Response>();
+    const settle = () => backend.resolve(new Response(JSON.stringify({ results: [], model: 'test' }), { status: 200 }));
+    t.after(settle);
+    globalThis.fetch = async () => backend.promise;
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const connection = await sendPort({ ...request, type: AI_BROKER_INTERNAL_MESSAGE_TYPE }, sender, true);
+    t.mock.timers.tick(5000);
+    assert.equal(connection.messages.filter(message => message.type === 'event' && message.event === 'backend-waiting').length, 1);
+    connection.disconnect();
+    // Before the fix every later tick threw from the timer because the port was gone.
+    assert.doesNotThrow(() => t.mock.timers.tick(5000));
+    assert.doesNotThrow(() => t.mock.timers.tick(5000));
+    settle();
+    await waitForImmediate();
+    assert.equal(connection.messages.filter(message => message.type === 'event' && message.event === 'backend-waiting').length, 1);
+  });
+
 });

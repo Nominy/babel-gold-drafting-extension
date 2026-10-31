@@ -1,5 +1,6 @@
 import test, { afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import { generateL0Timing, getL0QueueEndpoint, getL0TimingEndpoint, lookupL0Timing, parseL0TimingResponse } from '../src/core/l0-timing-client';
 import { DEFAULT_SETTINGS } from '../src/core/settings';
 import type { CapturedAudioTrack, TranscriptJob } from '../src/core/types';
@@ -184,6 +185,36 @@ test('timing request reports changing queue state and stops polling after POST s
     const settledPollCount = pollCount;
     await Promise.resolve();
     assert.equal(pollCount, settledPollCount);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('queue polling removes each elapsed delay\'s abort listener instead of accumulating them', async () => {
+  const originalFetch = globalThis.fetch;
+  const postGate = Promise.withResolvers<Response>();
+  const polled = Promise.withResolvers<void>();
+  const listenerCounts: number[] = [];
+  let postHeaders: HeadersInit | undefined;
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === 'POST') {
+      postHeaders = init.headers;
+      return await postGate.promise;
+    }
+    listenerCounts.push(getEventListeners(init!.signal!, 'abort').length);
+    if (listenerCounts.length === 5) polled.resolve();
+    return new Response(null, { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const pending = generateL0Timing({ ...DEFAULT_SETTINGS, l0CustomBaseUrl: 'https://engine.test' },
+      singleLaneJob, audioTracks, { pollIntervalMs: 1 });
+    await polled.promise;
+    postGate.resolve(new Response(JSON.stringify({
+      ...timingResponse, accessToken: new Headers(postHeaders).get('Authorization')?.slice(7)
+    }), { status: 200 }));
+    await pending;
+    assert.deepEqual(listenerCounts.slice(0, 5), [0, 0, 0, 0, 0]);
   } finally {
     globalThis.fetch = originalFetch;
   }
