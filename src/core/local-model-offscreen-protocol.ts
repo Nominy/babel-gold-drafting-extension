@@ -1,5 +1,6 @@
 import { isAudioEnhancementProgress, type AudioEnhancementChunk, type AudioEnhancementProgress, type AudioEnhancementResult, type AudioEnhancementTrackMetadata } from '@nominy/babel-babel-runtime';
 import type { LocalTranscriptResult } from './local-model-runtime';
+import { buildCanonicalTaskIdentity } from './transcript';
 import type {
   ExtensionSettings,
   L0DraftResponse,
@@ -613,7 +614,9 @@ export function isLocalModelOffscreenResponse(
         token.endSeconds >= token.startSeconds);
     // Options validates the complete current-bundle execution proof before marking it tested.
   }
-  if (request.operation === 'timing') return isTimingReceipt(value.result);
+  if (request.operation === 'timing') {
+    return isTimingReceipt(value.result) && value.result.taskId === buildCanonicalTaskIdentity(request.job);
+  }
   if (request.operation === 'lookup') {
     return value.result === null || (isTimingReceipt(value.result) && value.result.taskId === request.taskId);
   }

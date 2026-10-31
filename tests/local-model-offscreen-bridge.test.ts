@@ -613,6 +613,18 @@ test('content refuses a full ensemble snapshot in place of the compact Local rec
     (error: unknown) => error instanceof LocalModelBridgeError && error.code === 'invalid-response');
 });
 
+test('content refuses a Local timing receipt for a different task than it requested', async () => {
+  const otherTask = buildCanonicalTaskIdentity({ ...job, jobId: 'task-2' });
+  const client = createLocalModelClient(async request => request.operation === 'timing'
+    ? { type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION, requestId: request.requestId,
+      operation: 'timing', ok: true, result: { taskId: otherTask, tracks: [] } }
+    : successResponse(request));
+  await assert.rejects(client.generateLocalL0Timing(DEFAULT_SETTINGS, job, audioTracks),
+    (error: unknown) => error instanceof LocalModelBridgeError && error.operation === 'timing' && error.code === 'invalid-response');
+  assert.deepEqual(await client.generateLocalL0Timing(DEFAULT_SETTINGS, { ...job, jobId: 'task-2' }, audioTracks),
+    { taskId: otherTask, tracks: [] });
+});
+
 test('uploads do not initialize runtime and reject duplicates, malformed chunks, buffer overflow, and missing transfers', async () => {
   let timestamp = 0;
   let runtimeLoads = 0;
