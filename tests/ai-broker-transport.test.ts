@@ -77,7 +77,8 @@ test('broker transports preserve admission, failure policy and disconnect framin
   let tabPort = port(AI_BROKER_INTERNAL_PORT_NAME);
   Object.assign(globalThis, {
     chrome: {
-      runtime: { onMessageExternal, onConnectExternal, onMessage, onConnect, onInstalled,
+      runtime: { id: 'gold-drafting-test', onMessageExternal, onConnectExternal, onMessage, onConnect, onInstalled,
+        getManifest: () => ({ content_scripts: [] }), getPlatformInfo: async () => ({}),
         openOptionsPage: async () => { openedOptions += 1; } },
       storage: { local: { get(_key: string, callback?: (items: object) => void) {
         if (storageFailure) throw new Error('Storage unavailable');
