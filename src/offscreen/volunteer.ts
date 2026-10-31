@@ -237,7 +237,8 @@ async function executeE2ELease(lease: E2ESwarmLease, readiness: VolunteerReadine
       totalTracks: lease.payload.tracks.length, lastActivityAt: new Date().toISOString() });
   }
   try {
-    const result = await dependencies.runExclusive(() => dependencies.transcribe(settings, {
+    // Swarm leases follow the shared remote protocol, whose text is the CTC decoder's (`llm: false`).
+    const result = await dependencies.runExclusive(() => dependencies.transcribe({ ...settings, localTextDecoder: 'ctc' }, {
       jobId: lease.payload.taskId, rows: lease.payload.tracks.map((track, index) => ({
         rowId: `swarm:${index}`, speakerKey: track.lane, index, text: '', startSeconds: null, endSeconds: null
       }))

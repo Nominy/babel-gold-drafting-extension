@@ -10,7 +10,7 @@ import { float16ToFloat32 } from '../src/core/local-e2e-decoder';
 import { parseE2ELanguageModel } from '../src/core/local-e2e-lm';
 import { polishLaneRows, polishRowText } from '../src/core/local-e2e-polish';
 import type { E2ETextResources } from '../src/core/local-e2e-numerals';
-import type { L0TimingResponse, TranscriptRow } from '../src/core/types';
+import type { L0E2EUnit, L0TimingResponse, TranscriptRow } from '../src/core/types';
 
 // Explicit unit-test backend identity; production uses the independently compiled build.
 const TEST_RUNTIME_BUILD_SHA256 = '5'.repeat(64);
@@ -124,7 +124,7 @@ test('another worker restores the persisted e2e record and renders identical row
   const cached = { identity: TEST_BUNDLE_IDENTITY, timing, lanes };
   assert.equal(runtime.timingMatchesCached(persisted, cached), true);
   const edited = structuredClone(persisted);
-  edited.tracks[0].e2e!.segments[0].chunks[0].units[1].angleProbs[0] = 0;
+  (edited.tracks[0].e2e!.segments[0].chunks[0].units[1] as L0E2EUnit).angleProbs[0] = 0;
   assert.equal(runtime.timingMatchesCached(edited, cached), false);
 });
 
@@ -136,8 +136,8 @@ test('hydration rejects a tampered or foreign e2e record instead of rendering it
     ['token time', value => { value.tracks[0].tokens[1].endSeconds += 0.04; }],
     ['token id', value => { value.tracks[0].tokens[1].id = 'other:A:1'; }],
     ['missing token', value => { value.tracks[0].tokens.pop(); }],
-    ['angle width', value => { value.tracks[0].e2e!.segments[0].chunks[0].units[0].angleProbs.pop(); }],
-    ['angle range', value => { value.tracks[0].e2e!.segments[0].chunks[0].units[0].angleProbs[0] = 1.5; }],
+    ['angle width', value => { (value.tracks[0].e2e!.segments[0].chunks[0].units[0] as L0E2EUnit).angleProbs.pop(); }],
+    ['angle range', value => { (value.tracks[0].e2e!.segments[0].chunks[0].units[0] as L0E2EUnit).angleProbs[0] = 1.5; }],
     ['frame beyond chunk', value => { value.tracks[0].e2e!.segments[0].chunks[0].units[2].endFrame = 13; }],
     ['overlapping units', value => { value.tracks[0].e2e!.segments[0].chunks[0].units[1].startFrame = 2; }],
     ['chunk outside segment', value => { value.tracks[0].e2e!.segments[1].chunks[0].endSample = 7 * RATE; }],

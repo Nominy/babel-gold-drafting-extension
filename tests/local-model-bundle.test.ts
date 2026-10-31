@@ -931,7 +931,9 @@ test('downloads accept absent or mismatched model hashes and independent release
         if (hashes === 'absent') delete file.sha256;
         else file.sha256 = 'not-a-checksum';
       }
-      const sidecar = { schema: 'babel-e2e-tag-webgpu-v1', graphBytes: bundle.contents[GRAPH_PATH].byteLength,
+      // Keep the synthetic CTC-head vocabulary (LLM releases check their CTC-target encoder against it); drop its hash.
+      const { graphSha256: _graphSha256, ...head } = JSON.parse(new TextDecoder().decode(bundle.contents[SIDECAR_PATH]));
+      const sidecar = { ...head, schema: 'babel-e2e-tag-webgpu-v1', graphBytes: bundle.contents[GRAPH_PATH].byteLength,
         ...(hashes === 'mismatched' ? { graphSha256: 'unrelated-graph' } : {}) };
       bundle.contents[SIDECAR_PATH] = bytes(JSON.stringify(sidecar));
       bundle.manifest.files.find(file => file.path === SIDECAR_PATH)!.bytes = bundle.contents[SIDECAR_PATH].byteLength;

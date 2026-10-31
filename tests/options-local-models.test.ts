@@ -59,6 +59,10 @@ function e2eExecution(bundleIdentity: string, graphs: Record<string, string> = I
     runtimeBuildSha256: '5'.repeat(64), // Declared unit-test backend, not production GPU evidence.
     applicationSourceSha256: SYNTHETIC_APPLICATION_SOURCE_SHA256,
     stageTimingsMs: {},
+    // An LLM-text release's model test also runs its text decoder (ORT 1.30, outside the JSEP placement audit).
+    ...'e2e/text-decoder.json' in INFERENCE_RELEASE.resources ? { textDecoder: { provider: 'webgpu', runtime: 'onnxruntime-web-1.30',
+      declarationSha256: '7'.repeat(64), graph: 'lfm3/decoder_q8f16.onnx', precision: 'q8f16', requiredBufferBytes: 1, runs: 1, stopped: 1,
+      lengthLimited: 0, generatedTokens: 4, prefillMs: 1, decodeMs: 1, decodeTokensPerSecond: 3000 } } : {},
     adapter: { isFallbackAdapter: false, shaderF16: true, vendor: 'unit-fixture', architecture: 'unit-fixture',
       device: 'unit-fixture', description: 'Admission fixture, not WebGPU proof',
       maxBufferSize: 1_000_000_000, maxStorageBufferBindingSize: 1_000_000_000 },
@@ -144,6 +148,7 @@ function defaultSettings(): Record<string, unknown> {
     audioEnhancementBackend: 'auto',
     audioEnhancementBaseUrl: PUBLIC_L0_BASE_URL,
     volunteerInferenceEnabled: false,
+    localTextDecoder: 'bundle',
   };
 }
 
@@ -652,6 +657,13 @@ test('sample proof requires current-installation ownership and complete hardware
   for (const [name, execution, bundle] of faults) {
     assert.throws(() => assertLocalModelTestEvidence(execution, bundle ?? descriptor()), /didn’t fully run on your GPU/, name);
   }
+  if ('e2e/text-decoder.json' in INFERENCE_RELEASE.resources) {
+    for (const [name, execution] of [['no text decoder run', { ...proof, textDecoder: undefined }],
+      ['zero text decoder runs', { ...proof, textDecoder: { ...proof.textDecoder!, runs: 0, stopped: 0 } }],
+      ['unfinished text decoder run', { ...proof, textDecoder: { ...proof.textDecoder!, stopped: 0 } }]] as const) {
+      assert.throws(() => assertLocalModelTestEvidence(execution, descriptor()), /didn’t run the LLM text model/, name);
+    }
+  }
 });
 
 test('default Options sample dependency sends audio to offscreen and does not trust text-only success', async (t) => {
@@ -796,8 +808,9 @@ test('remote enhancement remains available independently of This PC ASR', async 
   ]);
 });
 
-test('a private build flag cannot admit an unapproved public release or its old loopback supplier', () => {
-  assert.equal(permitsPrivateLocalValidation('http://127.0.0.1:8798/local-model'), false);
+test('a private build flag admits only the pinned loopback supplier of an unpublished release, never a public one', () => {
+  // An unpublished (private-validation) release pins the loopback supplier; a published release pins a public URL.
+  assert.equal(permitsPrivateLocalValidation('http://127.0.0.1:8798/local-model'), FIXED_BASE_URL === 'http://127.0.0.1:8798/local-model');
   assert.equal(permitsPrivateLocalValidation('https://models.example.test/local-model'), false);
   for (const mutate of [
     (url: URL) => { url.port = url.port === '8799' ? '8798' : '8799'; },

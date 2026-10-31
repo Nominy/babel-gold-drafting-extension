@@ -437,7 +437,8 @@ test('replacement advertisement requires tested installed files matching the adv
     .map(([path, sha256]) => ({ path, sha256, bytes: 1 }));
   const bundle = { releaseId: INFERENCE_RELEASE.id, files, totalBytes: files.length,
     source: { e2e: {} }, identity: 'verified-generation', baseUrl: 'https://models.example', tested: true, verification: null };
-  assert.equal(isE2ESwarmBundleReady(bundle), true);
+  // The swarm serves the CTC text protocol: an LLM-text release (no e2e/decoder.json) never advertises replacement.
+  assert.equal(isE2ESwarmBundleReady(bundle), 'e2e/decoder.json' in INFERENCE_RELEASE.resources);
   assert.equal(isE2ESwarmBundleReady(null), false);
   assert.equal(isE2ESwarmBundleReady({ ...bundle, tested: false }), false);
   assert.equal(isE2ESwarmBundleReady({ ...bundle, releaseId: 'other-model' }), false);

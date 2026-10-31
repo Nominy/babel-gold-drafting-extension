@@ -25,6 +25,7 @@ import type { LocalModelSampleTestResult } from '../core/local-model-offscreen-p
 import type { ExtensionSettings } from '../core/types';
 import type { VolunteerStatus } from '../core/volunteer-protocol';
 import { INFERENCE_RELEASE } from '../core/inference-release';
+import { LFM3_TEXT_DECODER_PATH } from '../core/local-lfm3-decoder';
 const MAX_TEST_AUDIO_SECONDS = 15;
 export function assertLocalModelTestEvidence(
   execution: LocalModelSampleTestResult['execution'],
@@ -59,6 +60,13 @@ export function assertLocalModelTestEvidence(
           !Number.isSafeInteger(graph.executedRuns) || graph.executedRuns !== graph.verifiedRuns;
       })) {
     throw new Error('The test didn’t fully run on your GPU. Download the models again, then retest.');
+  }
+  // An LLM-text bundle's test must also run its text decoder; every run ends on a stop id or at its length cap.
+  const decoder = execution.textDecoder;
+  if (descriptor.files.some(file => file.path === LFM3_TEXT_DECODER_PATH) && (!decoder || decoder.provider !== 'webgpu' ||
+      !Number.isSafeInteger(decoder.runs) || decoder.runs < 1 || decoder.stopped + decoder.lengthLimited !== decoder.runs ||
+      !Number.isSafeInteger(decoder.generatedTokens) || decoder.generatedTokens < 0)) {
+    throw new Error('The test didn’t run the LLM text model on your GPU. Download the models again, then retest.');
   }
 }
 
@@ -120,6 +128,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
   const audioEnhancementBaseUrlInput = requireElement<HTMLInputElement>('#audioEnhancementBaseUrl');
   const enhancementRemoteSettings = requireElement<HTMLElement>('[data-role="enhancement-remote-settings"]');
   const volunteerInferenceEnabledInput = requireElement<HTMLInputElement>('#volunteerInferenceEnabled');
+  const localTextDecoderSelect = requireElement<HTMLSelectElement>('#localTextDecoder');
   const volunteerLabel = document.querySelector<HTMLElement>('[data-role="volunteer-label"]');
   const volunteerDescription = document.querySelector<HTMLElement>('[data-role="volunteer-description"]');
   if (volunteerLabel) volunteerLabel.textContent = "Lend my GPU to other users";
@@ -220,6 +229,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     audioEnhancementBackendSelect.value = settings.audioEnhancementBackend;
     audioEnhancementBaseUrlInput.value = settings.audioEnhancementBaseUrl;
     volunteerInferenceEnabledInput.checked = settings.volunteerInferenceEnabled;
+    localTextDecoderSelect.value = settings.localTextDecoder;
   };
   let persistedSettings = await loadSettings();
   const refreshVolunteerStatus = async (): Promise<void> => {
@@ -491,7 +501,8 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
       audioEnhancementBaseUrl: normalizeL0CustomBaseUrl(audioEnhancementBaseUrlInput.value) || PUBLIC_L0_BASE_URL,
       volunteerInferenceEnabled: IS_DEV_LOCAL_MODEL
         ? persistedSettings.volunteerInferenceEnabled
-        : volunteerInferenceEnabledInput.checked
+        : volunteerInferenceEnabledInput.checked,
+      localTextDecoder: localTextDecoderSelect.value
     };
     const requestRemoteAccess = async (): Promise<void> => {
       if (settingsToSave.executionLocation === 'remote') {

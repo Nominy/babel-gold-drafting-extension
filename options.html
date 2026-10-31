@@ -125,6 +125,13 @@
           <label for="localModelTestAudio" class="bui-label">Or choose a clip</label>
           <input id="localModelTestAudio" name="localModelTestAudio" type="file" accept="audio/*,.wav" class="bui-input">
           <button type="button" data-role="local-model-test" disabled="" class="bui-button">Test clip</button>
+          <label for="localTextDecoder" class="bui-label">Text model</label>
+          <select id="localTextDecoder" name="localTextDecoder" class="bui-select" aria-describedby="local-text-decoder-description">
+            <option value="bundle">Model default</option>
+            <option value="llm">LLM (LFM3)</option>
+            <option value="ctc">CTC (e2e-tag)</option>
+          </select>
+          <p id="local-text-decoder-description" class="field-help bui-hint">Which model writes row text. Model default uses the downloaded models' choice.</p>
           <label class="checkbox-row bui-label bui-card bui-setting-toggle" for="volunteerInferenceEnabled">
             <input id="volunteerInferenceEnabled" name="volunteerInferenceEnabled" type="checkbox" class="bui-checkbox">
             <span>

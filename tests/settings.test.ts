@@ -40,7 +40,7 @@ test('migration retains secrets and preferences but drops legacy controls and mo
     openRouterApiKey: ' saved-key ', remoteInferenceApiKey: ' remote-key ', model: ' provider/model ',
     serviceTier: 'priority', reasoningEffort: 'xhigh', aiBrokerProvider: 'local-gemini-nano',
     l0ReplacementPreviewEnabled: false, l0CustomBaseUrl: ' https://old-ensemble.example/base///?ignored=1 ',
-    audioInputEnabled: false, audioEnhancementBackend: 'swarm', volunteerInferenceEnabled: true,
+    audioInputEnabled: false, audioEnhancementBackend: 'swarm', volunteerInferenceEnabled: true, localTextDecoder: 'llm',
     localModelBaseUrl: 'https://untrusted.example'
   });
   assert.deepEqual(settings, {
@@ -50,8 +50,14 @@ test('migration retains secrets and preferences but drops legacy controls and mo
     serviceTier: 'priority', reasoningEffort: 'xhigh', aiBrokerProvider: 'local-gemini-nano',
     l0CustomBaseUrl: 'https://old-ensemble.example/base',
     audioEnhancementBaseUrl: 'https://old-ensemble.example/base',
-    audioInputEnabled: false, audioEnhancementBackend: 'swarm', volunteerInferenceEnabled: true
+    audioInputEnabled: false, audioEnhancementBackend: 'swarm', volunteerInferenceEnabled: true, localTextDecoder: 'llm'
   });
+});
+
+test('local text decoder: bundle default unless explicitly forced to ctc or llm', () => {
+  assert.equal(normalizeSettings({}).localTextDecoder, 'bundle');
+  for (const value of ['ctc', 'llm'] as const) assert.equal(normalizeSettings({ localTextDecoder: value }).localTextDecoder, value);
+  for (const value of [undefined, null, '', 'LLM', 'auto', 1, true]) assert.equal(normalizeSettings({ localTextDecoder: value }).localTextDecoder, 'bundle');
 });
 
 test('remote URL normalization strips secrets and preserves loopback HTTP', () => {

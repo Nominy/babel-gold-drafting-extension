@@ -1,6 +1,6 @@
 {
   "name": "babel-gold-drafting-extension",
-  "version": "0.3.11",
+  "version": "0.4.0",
   "private": true,
   "license": "Apache-2.0 AND LGPL-2.1-or-later",
   "type": "module",
@@ -40,6 +40,7 @@
     "@noble/hashes": "2.4.0",
     "@nominy/babel-babel-runtime": "file:../../shared/babel-extension-platform/packages/babel-babel-runtime",
     "@nominy/babel-extension-frontend": "file:../../shared/babel-extension-platform/packages/babel-extension-frontend",
-    "onnxruntime-web": "1.29.0"
+    "onnxruntime-web": "1.29.0",
+    "onnxruntime-web-lfm3": "npm:onnxruntime-web@1.30.0"
   }
 }

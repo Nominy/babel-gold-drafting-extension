@@ -1,0 +1,48 @@
+{
+  "id": "local-e2e-tag-v4g-2026-10-27-r1",
+  "remoteReleaseId": "c-denoise-v3-2026-10-03-r2",
+  "protocolVersion": 4,
+  "bundleSchema": "babel-e2e-tag-bundle-v2",
+  "minimumExtensionVersion": "0.3.2",
+  "distribution": "http-download",
+  "bundleTargetBytes": 600000000,
+  "modelBaseUrl": "https://reviewgen.ovh/browser-model/local-e2e-tag-v4g-2026-10-27-r1",
+  "e2e": {
+    "checkpointSha256": "a994736d72867e40f3cafb7e1be9fa5d355cd45cd1a32d13d0d9fc5c8e119818",
+    "checkpointConfigSha256": "dced5cfecd421c9769049d43124ef8774eb396f61aad3d7ae78db9c03b475581",
+    "graphSha256": "cbb3aaf88b3ec276dcfbced08c77f3491c145ed71f69a909c231638b48a8510d",
+    "sidecarSha256": "9f3acf22bc4bef79796fc9d51e89b314912cb6f57e9a3e210c57d7eeba357e5e",
+    "frontendSha256": "f8d0edd686005ff0b14f890422e659d00e9930bca4c8b90d633a07f8ccfb4d48",
+    "segmentationSha256": "a590d8a4f52dcefd1141ce2c4902aedcb7c4807f29deb390cd6bd0a2b43f8f5c",
+    "verificationSha256": "eb3ece78620505b8b0274d9e35d6f5f358b50f77fb314393be72fe84797b2a02"
+  },
+  "resources": {
+    "e2e/asr-frontend.json": "f8d0edd686005ff0b14f890422e659d00e9930bca4c8b90d633a07f8ccfb4d48",
+    "e2e/decoder.json": "64ce6685f27432ba9873161afd2e8aadeee33e640a73f839c36cbc84d2577c9c",
+    "e2e/e2e-lm.json": "a5a762f06de0b59b544a68e607aa4f5072b4b4dc6fc9043edc7fe3bf26aa317d",
+    "e2e/e2e-tag.json": "9f3acf22bc4bef79796fc9d51e89b314912cb6f57e9a3e210c57d7eeba357e5e",
+    "e2e/gpu-placement.json": "f7eb8138db83a71aeb056258918d9eaf3d739932ed70949b1f5d0d64a68c81c4",
+    "e2e/linear-derivation.json": "8717fa22ac187ea87d3748821fe6ed09a2adf7d55646a23b9ff1d84903e3e290",
+    "e2e/lm-verification.json": "f938c41324c48cbcc872a7c4cd9cd73f1a3fbc00cc8a84af643241d315be28b0",
+    "e2e/opmath-derivation.json": "9917dd4bacc1a0b4d45c8ef837f3fdc14bb3bfb2f5c687156cf5aaf01e194144",
+    "e2e/segmentation.json": "a590d8a4f52dcefd1141ce2c4902aedcb7c4807f29deb390cd6bd0a2b43f8f5c",
+    "e2e/text-resources.json": "44be5d6ce6f408cdfc81909e19a75bba48718f108e8c2c88e3cb953f9055027e",
+    "e2e/verification.json": "eb3ece78620505b8b0274d9e35d6f5f358b50f77fb314393be72fe84797b2a02",
+    "licenses/GigaAM-LICENSE.txt": "7d96ce0fed1a606c9160ffb29430192ea785f922e2e65a5e8ef63f339854f53d",
+    "morphology/LICENSE-dawg2-python.txt": "2e5e7d32243cec7f102512b909db245c1c83b56823ec2b5fa1020cbe4fc7c3f0",
+    "morphology/LICENSE-dictionary-metadata.txt": "07512674d15bbe2d92b97c5f185a73ee31623165c1e4c48eb40c3f51a530e17d",
+    "morphology/LICENSE-pymorphy3.txt": "a5e6ddb3af783a02eacc848cbe309cc0940b4859ac653e9b1a2e21a4fea22552",
+    "morphology/manifest.json": "40a2f28b1ef0790017f798ed89ffa98ed5978a14c13f4a3b4ac04c7b9ab89a75",
+    "morphology/p_t_given_w.intdawg": "000a4d34ff42c44c65aca33ebcae689c77455a9a244145881b28fd8b8b7ea21e",
+    "morphology/prediction-suffixes-0.dawg": "85f38ab5a14566b7b22b8bfb5a63118992013f45757bf60ef1e5e937a92f1aae",
+    "morphology/prediction-suffixes-1.dawg": "31ddaef03712c6168488241be17ce59afa0f4c465e1ba7bf3a5bf095f2053b5f",
+    "morphology/prediction-suffixes-2.dawg": "4e6d6e687031b89e5e7035647570f69d28528e7df123210cc994b8aea36c85fd",
+    "morphology/tables.json": "8f767d43ad1ad75419e5c923880153858e3561e9aeaf5bba7a3b3877658b54da",
+    "morphology/words.dawg": "ae4381a9d6e4e636309ac1a242e480a9470a05723f6673d5fcc3fcf293aa8a9e"
+  },
+  "graphs": {
+    "e2e/e2e-tag.fp16.onnx": "cbb3aaf88b3ec276dcfbced08c77f3491c145ed71f69a909c231638b48a8510d",
+    "e2e/segmentation.onnx": "64a975fa0b42d118ff22299f4ca0f4f10002a617b6e15658c8073d89acdcf75c",
+    "e2e/edges.onnx": "83a96ce136a63645ef1b50a2864d8463d9869f9e017cb3dfa63a64c4edb39606"
+  }
+}

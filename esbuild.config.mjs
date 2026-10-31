@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { buildExtension, defineExtensionBuild } from '@nominy/babel-extension-build';
 import { openBuildCache, pruneDirectory, uncachedBuildInputs } from './scripts/build-cache.mjs';
 import { ortJsepBuildOptions } from './scripts/ort-jsep-options.mjs';
+import { ORT_LFM3_PACKAGE, ortLfm3RuntimeAssetNames } from './scripts/ort-runtime-identity.mjs';
 import { prepareZipWebGpuArtifact, zipWebGpuAssets } from './scripts/zip-webgpu-artifact.mjs';
 import { inferenceSourceIdentityPlugin } from './scripts/inference-source-identity.mjs';
 
@@ -32,12 +33,15 @@ const offscreenPageSourcePath = path.join(rootDir, 'src/offscreen/offscreen.html
 const offscreenPageOutputPath = path.join(rootDir, 'offscreen.html');
 // The bundled ORT loader is compiled with JSEP enabled and loads only this pair.
 const ortRuntimeAssetNames = ['ort-wasm-simd-threaded.jsep.mjs', 'ort-wasm-simd-threaded.jsep.wasm'];
+// The LFM3 text decoder's ORT 1.30 native-WebGPU loader/WASM pair, kept apart from the 1.29 JSEP pair.
+const ortLfm3RuntimeOutputDir = path.join(rootDir, 'dist/vendor/ort-lfm3');
 
 async function prepareExtensionAssets() {
   const inputs = dev ? await openBuildCache(rootDir) : uncachedBuildInputs;
   await prepareZipWebGpuArtifact(rootDir, inputs);
   await Promise.all([
     pruneDirectory(ortRuntimeOutputDir, ortRuntimeAssetNames),
+    pruneDirectory(ortLfm3RuntimeOutputDir, ortLfm3RuntimeAssetNames),
     pruneDirectory(zipModelOutputDir, zipWebGpuAssets),
     ...['workers/zipenhancer-wasm.js', 'workers/zipenhancer-wasm.js.map']
       .map(name => rm(path.join(rootDir, 'dist', name), { force: true }))
@@ -49,6 +53,9 @@ async function prepareExtensionAssets() {
     ),
     ...ortRuntimeAssetNames.map((assetName) =>
       inputs.copy(fileURLToPath(import.meta.resolve(`onnxruntime-web/${assetName}`)), path.join(ortRuntimeOutputDir, assetName))
+    ),
+    ...ortLfm3RuntimeAssetNames.map((assetName) =>
+      inputs.copy(fileURLToPath(import.meta.resolve(`${ORT_LFM3_PACKAGE}/${assetName}`)), path.join(ortLfm3RuntimeOutputDir, assetName))
     )
   ]);
   await inputs.save();

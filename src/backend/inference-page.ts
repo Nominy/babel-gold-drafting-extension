@@ -20,7 +20,8 @@ async function prepare() {
   const response = await fetch(LOCAL_MODEL_SAMPLE_URL);
   if (!response.ok) throw new Error('Backend GPU preflight sample is unavailable.');
   const sample = await response.blob();
-  await transcribeLocalAudio(sample);
+  // The shared remote protocol serves CTC text (`llm: false`), whatever text decoder the bundle defaults to.
+  await transcribeLocalAudio(sample, { textDecoder: 'ctc' });
   await markLocalModelWebGpuTested(LOCAL_MODEL_BASE_URL, descriptor.identity);
   // Execute the packaged graph and DSP, not merely an adapter availability probe.
   const enhanced = await enhanceAudioTracks([0, 1].map(index => ({
@@ -49,7 +50,7 @@ async function prepareE2E(allowPrivateValidation = false, emit?: BackendEmit) {
   if (!descriptor) throw new Error('Shared E2E backend model installation failed.');
   const response = await fetch(LOCAL_MODEL_SAMPLE_URL);
   if (!response.ok) throw new Error('Shared E2E GPU preflight sample is unavailable.');
-  const result = await transcribeLocalAudio(await response.blob(), {
+  const result = await transcribeLocalAudio(await response.blob(), { textDecoder: 'ctc',
     callbacks: emit ? { onInferenceProgress: progress => { events.push(emit({ progress })); } } : undefined });
   await Promise.all(events);
   await markLocalModelWebGpuTested(LOCAL_MODEL_BASE_URL, descriptor.identity);
@@ -78,7 +79,7 @@ async function transcribe(payload: { taskId: string; tracks: Array<{ lane: strin
   });
   const events: Promise<void>[] = [];
   try {
-    return await generateLocalL0Timing(DEFAULT_SETTINGS, job, tracks,
+    return await generateLocalL0Timing({ ...DEFAULT_SETTINGS, localTextDecoder: 'ctc' }, job, tracks,
       emit ? { onInferenceProgress: progress => { events.push(emit({ progress })); } } : undefined, payload.taskId);
   } finally { await Promise.all(events); }
 }

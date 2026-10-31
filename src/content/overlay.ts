@@ -920,7 +920,11 @@ export class DraftingOverlayController {
     await this.requireCurrentDraft(capturedJob, settings, timingGeneration);
     this.setStatus('Drafting…');
     const generated = await generateConfiguredL0Draft(settings, capturedJob);
-    const response = { ...generated, rows: generated.rows.map((row) => ({ ...row, text: removeWordFinalEllipsis(row.text) })) };
+    // LLM rows stay verbatim (the A/B that chose the LLM judged its raw output); CTC rows keep the ellipsis rule.
+    const textModel = generated.models.e2e;
+    const llmText = typeof textModel === 'object' && textModel !== null && 'llm' in textModel && textModel.llm === true;
+    const response = llmText ? generated
+      : { ...generated, rows: generated.rows.map((row) => ({ ...row, text: removeWordFinalEllipsis(row.text) })) };
     await this.requireCurrentDraft(capturedJob, settings, timingGeneration);
 
     this.setStatus(`Writing ${response.rows.length} segments…`);
@@ -957,7 +961,7 @@ export class DraftingOverlayController {
         anomalyCounts: {}
       },
       generationMeta: {
-        model: `GigaAM E2E / ${isBrowserLocalMode(settings) ? 'WebGPU' : 'Remote GPU'}` +
+        model: `${llmText ? 'LFM3-Audio LLM' : 'GigaAM E2E'} / ${isBrowserLocalMode(settings) ? 'WebGPU' : 'Remote GPU'}` +
           (validationLabel ? ` — ${validationLabel}` : ''),
         rulePackVersion: 'l0-replacement',
         generatedAt: new Date().toISOString()

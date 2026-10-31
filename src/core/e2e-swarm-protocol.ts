@@ -20,11 +20,12 @@ export const E2E_SWARM_MODEL: Readonly<E2ESwarmModel> = Object.freeze({
   sidecarSha256: INFERENCE_RELEASE.e2e.sidecarSha256,
   frontendSha256: INFERENCE_RELEASE.e2e.frontendSha256,
   segmentationSha256: INFERENCE_RELEASE.e2e.segmentationSha256,
-  decoderSha256: INFERENCE_RELEASE.resources['e2e/decoder.json']
+  // CTC text decode configuration; an LLM-text release has none, so it cannot serve the CTC swarm protocol.
+  decoderSha256: (INFERENCE_RELEASE.resources as Readonly<Record<string, string | undefined>>)['e2e/decoder.json'] ?? ''
 });
 const RELEASE_FILES = Object.entries({ ...INFERENCE_RELEASE.graphs, ...INFERENCE_RELEASE.resources });
 export function isE2ESwarmBundleReady(bundle: CachedBundleDescriptor | null): boolean {
-  return Boolean(bundle?.tested && bundle.releaseId === INFERENCE_RELEASE.id &&
+  return Boolean(E2E_SWARM_MODEL.decoderSha256 && bundle?.tested && bundle.releaseId === INFERENCE_RELEASE.id &&
     RELEASE_FILES.every(([path, sha256]) => bundle.files.some(file => file.path === path && file.sha256 === sha256)));
 }
 

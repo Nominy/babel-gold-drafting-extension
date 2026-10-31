@@ -1,6 +1,8 @@
 import { INFERENCE_RELEASE } from './inference-release';
 import { parseAsrFrontend } from './local-asr-frontend';
 import { parseSegmentationModel } from './local-e2e-shared';
+import { E2E_CTC_TARGETS_PATH, assertE2ETargetEncoderMatches, createE2ETargetEncoder, type E2ECtcHeadVocabulary } from './local-e2e-encode';
+import { LFM3_TEXT_DECODER_PATH, parseLfm3TextDecoderDeclaration } from './local-lfm3-decoder';
 import type { LocalModelVerification } from './types';
 import {
   MODEL_CACHE_CHUNK_BYTES, copyModelResponseChunks, isCachedModelFileComplete,
@@ -202,6 +204,16 @@ async function validateBundleShapes(cache: Cache, baseUrl: string, files: readon
   for (const name of ['segmentation', 'edges'] as const) {
     const graph = files.find(file => file.path === `e2e/${name}.onnx`);
     if (graph?.bytes !== segmentation.graphs[name].bytes) throw new Error(`Shared ${name} graph size does not match its sidecar.`);
+  }
+  // LLM-text bundles: the decoder declaration names bundled files and the CTC-target encoder matches this CTC head.
+  const paths = new Set(files.map(file => file.path));
+  if (paths.has(LFM3_TEXT_DECODER_PATH)) {
+    parseLfm3TextDecoderDeclaration(await document(LFM3_TEXT_DECODER_PATH), paths);
+    const encoder = createE2ETargetEncoder(await document(E2E_CTC_TARGETS_PATH));
+    // Unvalidated sidecar JSON: a missing or malformed field fails the assertion, reported below.
+    const head = sidecar as unknown as E2ECtcHeadVocabulary;
+    try { assertE2ETargetEncoderMatches(encoder, head); }
+    catch { throw new Error(`${E2E_CTC_TARGETS_PATH} does not match the e2e-tag CTC head; no bundle was activated.`); }
   }
 }
 

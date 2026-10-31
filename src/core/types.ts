@@ -19,6 +19,8 @@ export interface ExtensionSettings {
   audioEnhancementBackend: 'auto' | 'swarm';
   audioEnhancementBaseUrl: string;
   volunteerInferenceEnabled: boolean;
+  /** Local row text: the installed bundle's declared decoder, or a forced one ('ctc' = e2e-tag CTC + word LM, 'llm' = LFM3). */
+  localTextDecoder: 'bundle' | 'ctc' | 'llm';
 }
 
 export interface LocalModelVerification {
@@ -149,25 +151,59 @@ export interface L0AudioInputProvenance {
   exactNativeRate: boolean;
 }
 
-/** Persisted e2e decode of a lane; rows and tokens are derived from it, never stored as free text. */
-export interface L0E2ERecord {
+/** One unit of an LLM row: its verbatim surface in the row text and its CTC-aligned frames [startFrame, endFrame). */
+export interface L0LlmUnit {
+  text: string;
+  startFrame: number;
+  endFrame: number;
+}
+
+/** One learned row transcribed by the LLM text decoder, force-aligned on the row's cached CTC frames. */
+export interface L0LlmChunk {
+  startSample: number;
+  endSample: number;
+  /** Absolute 640-sample lattice origin of the alignment window. */
+  frameOriginSample: number;
+  frames: number;
+  /** Exact decoder output (pieces joined by one space); units are re-derived from it by the literal parser. */
+  text: string;
+  units: L0LlmUnit[];
+  /** 'ctc': Viterbi forced alignment of the row's CTC targets; 'uniform': no finite alignment existed, units split the
+   * row's own frames evenly. */
+  alignment: 'ctc' | 'uniform';
+  /** Units aligned on a substitute target (characters outside the CTC alphabet removed, or one blank frame). */
+  approximateUnits: number[];
+  /** Decoder runs: rows over 20 s are split at low-energy points into pieces of at most 18 s. */
+  pieces: Array<{ startSample: number; endSample: number; generatedTokens: number; stoppedBy: 'stop' | 'length' }>;
+}
+
+interface L0E2ERecordBase {
   releaseId: string;
   bundleIdentity: string;
   /** Executing guarded ORT backend identity, independent of unchanged model bytes. */
   runtimeBuildSha256?: string;
   applicationSourceSha256?: string;
   graphSha256: string;
-  /** SHA-256 of e2e/decoder.json, which binds the sidecar (vocabulary, grammar, biases, thresholds, geometry), the word LM and its search parameters. */
+  /** SHA-256 of the text decoder configuration: e2e/decoder.json (CTC: sidecar, word LM, search parameters) or
+   * e2e/text-decoder.json (LLM: decoder graph, text assets, CTC-target encoder). */
   decodeConfigSha256: string;
   segmentationSha256: string;
   frontendSha256: string;
-  /** Reject pre-shared-encoder records even when persisted outside the current bundle. */
-  pipeline: 'shared-encoder-learned-rows-v1';
   inputAudio: L0AudioInputProvenance;
   frameStrideSamples: number;
+}
+
+/** Persisted e2e decode of a lane; rows and tokens are derived from it. */
+export type L0E2ERecord = L0E2ERecordBase & ({
+  /** Reject pre-shared-encoder records even when persisted outside the current bundle. */
+  pipeline: 'shared-encoder-learned-rows-v1';
   /** Parallel to learned rows: one complete decode, or no chunk when the row owns no CTC frames. Empty text is retained. */
   segments: Array<{ chunks: L0E2EChunk[] }>;
-}
+} | {
+  /** LLM row text (kept verbatim), CTC forced alignment for unit timing. */
+  pipeline: 'shared-encoder-learned-rows-llm-v1';
+  segments: Array<{ chunks: L0LlmChunk[] }>;
+});
 
 export interface L0TimingTrack {
   lane: string;

@@ -27,8 +27,20 @@ export function createSyntheticPrivateBundle(label: string, options: {
   const graphPath = 'e2e/e2e-tag.fp16.onnx', sidecarPath = 'e2e/e2e-tag.json';
   if (options.graph) contents[graphPath] = options.graph;
   const graph = { sha256: sha(contents[graphPath]), bytes: contents[graphPath].byteLength };
+  // LLM-text releases ship the CTC-target encoder, which activation checks against the sidecar's CTC head.
+  const llm = 'e2e/text-decoder.json' in contents;
+  const targets = llm ? JSON.parse(readFileSync(new URL('./e2e-encode/ctc-targets.json', import.meta.url), 'utf8')) : null;
+  const head = targets ? { pieces: targets.pieces.map((item: { piece: string }, id: number) => id === targets.unkId ? '⁇' : item.piece.replaceAll('▁', ' ')),
+    specialTokens: targets.specialTokens, spaceId: targets.spaceId, unkId: targets.unkId, blankId: targets.blankId,
+    numClasses: targets.numClasses, angleClasses: targets.angleClasses } : {};
   contents[sidecarPath] = bytes(JSON.stringify(options.sidecar?.(graph) ??
-    { schema: 'babel-e2e-tag-webgpu-v1', graphSha256: graph.sha256, graphBytes: graph.bytes }));
+    { schema: 'babel-e2e-tag-webgpu-v1', graphSha256: graph.sha256, graphBytes: graph.bytes, ...head }));
+  if (targets) {
+    contents['e2e/ctc-targets.json'] = bytes(JSON.stringify(targets));
+    contents['e2e/text-decoder.json'] = bytes(JSON.stringify({ schema: 'babel-lfm3-text-decoder-v1', default: 'llm',
+      llm: { precision: 'q8f16', requiredBufferBytes: 1, textAssets: 'lfm3/lfm3-text.json', vocab: 'lfm3/lfm3-vocab.bin',
+        graph: 'lfm3/decoder_q8f16.onnx', externalData: [{ path: 'decoder_q8f16.onnx_data', file: 'lfm3/decoder_q8f16.onnx_data' }] } }));
+  }
   // Real frozen GigaAM coefficients, labelled with the pinned release checkpoint (frontend bytes bind it).
   const frontend = JSON.parse(readFileSync(new URL('./e2e/asr-frontend.json', import.meta.url), 'utf8'));
   contents['e2e/asr-frontend.json'] = bytes(JSON.stringify({ ...frontend, checkpointSha256: INFERENCE_RELEASE.e2e.checkpointSha256 }));
@@ -60,6 +72,8 @@ export function createSyntheticPrivateBundle(label: string, options: {
       powerFloor: 1e-10, sampleRate: 16000, filterbankShape: [64, 257], filterbankLayout: 'row-major', cacheDtype: 'float16',
       inputWindowsFp16Roundtrip: true, v1_prob_inputs: false, normalization: { scope: 'per-lane per-band', decimalPlaces: 5, stdFloor: 0.001 },
       hann: new Array(400).fill(0), filterbank: new Array(64 * 257).fill(0) }, parity: { pass: true } }));
+  // CTC (v4g-style) releases: strict-parity receipt, word LM decoder config and its parity receipt.
+  if (!llm) {
   const comparison = { testedClips: 1, passedClips: 1, shapeAgreementClips: 1, finiteClips: 1, maxAbsError: 0, atol: 0, rtol: 0 };
   const publicVerification = { schema: 'babel-e2e-public-verification-v1', profile: 'strict-tensor-parity-v1',
     pass: true, complete: true, strictNumericPass: true, validationOnly: true, productionApproved: false,
@@ -77,9 +91,11 @@ export function createSyntheticPrivateBundle(label: string, options: {
   contents['e2e/lm-verification.json'] = bytes(JSON.stringify({ schema: 'babel-e2e-public-lm-verification-v1', pass: true, complete: true,
     privateParitySha256: sha(bytes(`synthetic-private-lm-parity:${label}`)), lmSha256, sidecarSha256, decoderContractSha256, search, searchSha256,
     counts: { clips: 1, identical: 1, frames: 10, fallbackClips: 0, mismatches: 0 } }));
+  }
   const files = paths.map(path => ({ path, bytes: contents[path].byteLength, sha256: sha(contents[path]) }));
   const e2e = { ...INFERENCE_RELEASE.e2e, graphSha256: graph.sha256, sidecarSha256, frontendSha256,
-    segmentationSha256: sha(contents['e2e/segmentation.json']), verificationSha256: sha(contents['e2e/verification.json']) };
+    segmentationSha256: sha(contents['e2e/segmentation.json']),
+    ...llm ? { textDecoderSha256: sha(contents['e2e/text-decoder.json']) } : { verificationSha256: sha(contents['e2e/verification.json']) } };
   const manifest = { schema: INFERENCE_RELEASE.bundleSchema, releaseId: INFERENCE_RELEASE.id, targetBytes: INFERENCE_RELEASE.bundleTargetBytes,
     totalBytes: files.reduce((total, file) => total + file.bytes, 0), files, source: { e2e: { ...e2e } } };
   return { manifest, contents };
