@@ -606,11 +606,6 @@ async function clearStatus(operationId?: string): Promise<void> {
   await storage.remove(STATUS_STORAGE_KEY);
 }
 
-async function clearStaleDownload(status: StoredStatus): Promise<void> {
-  // Keep verified files for an explicitly requested retry; never activate a partial cache.
-  await clearStatus(status.operationId);
-}
-
 function throwIfInstallStopped(signal?: AbortSignal): void {
   if (signal?.aborted) throw new DOMException('Model download stopped. Verified chunks are retained; click Download to resume.', 'AbortError');
 }
@@ -662,25 +657,17 @@ async function readBundleState(normalizedBaseUrl: string): Promise<{ status: Loc
   const pendingStatus = stored[STATUS_STORAGE_KEY];
   const storedPointer = stored[POINTER_STORAGE_KEY];
   const pointer = isActiveBundlePointer(storedPointer) ? storedPointer : null;
-  let staleDownloadCleared = false;
-  if (
-    isStoredStatus(pendingStatus) &&
-    pendingStatus.baseUrl === normalizedBaseUrl &&
-    pendingStatus.state === 'downloading'
-  ) {
+  if (isStoredStatus(pendingStatus) && pendingStatus.baseUrl === normalizedBaseUrl) {
+    if (pendingStatus.state !== 'downloading') return { status: storedStatusView(pendingStatus) };
     const lastUpdateAt = pendingStatus.updatedAt ?? pendingStatus.startedAt;
     const downloadAge =
       typeof lastUpdateAt === 'number' ? Date.now() - lastUpdateAt : Number.POSITIVE_INFINITY;
     const isLive = downloadAge >= 0 && downloadAge <= DOWNLOAD_STALE_AFTER_MS;
     if (isLive) return { status: storedStatusView(pendingStatus) };
-    await clearStaleDownload(pendingStatus);
-    staleDownloadCleared = true;
+    // Keep verified files for an explicitly requested retry; never activate a partial cache.
+    await clearStatus(pendingStatus.operationId);
   }
 
-  if (!staleDownloadCleared && isStoredStatus(pendingStatus) &&
-      pendingStatus.baseUrl === normalizedBaseUrl && (pendingStatus.state === 'error' || pendingStatus.state === 'stopped')) {
-    return { status: storedStatusView(pendingStatus) };
-  }
   if (pointer?.baseUrl === normalizedBaseUrl) {
     const generation = await validatedGeneration(pointer);
     if (generation) {
@@ -698,13 +685,6 @@ async function readBundleState(normalizedBaseUrl: string): Promise<{ status: Loc
     } };
   }
 
-  if (
-    !staleDownloadCleared &&
-    isStoredStatus(pendingStatus) &&
-    pendingStatus.baseUrl === normalizedBaseUrl
-  ) {
-    return { status: storedStatusView(pendingStatus) };
-  }
   if (storedPointer && typeof storedPointer === 'object' &&
       'version' in storedPointer && storedPointer.version !== POINTER_VERSION) {
     return { status: { state: 'error', completedBytes: 0, totalBytes: 0,
