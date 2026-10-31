@@ -753,8 +753,25 @@ export async function setupLocalModels(
     const active = await readPointer();
     if (active?.baseUrl === normalizedBaseUrl && bundleMetadataJson(active.files) === bundleMetadataJson(manifest.files) &&
         bundleMetadataJson(active.source) === bundleMetadataJson(manifest.source) && await cacheIsComplete(active)) {
-      await clearStatus(operationId);
-      return { state: 'ready', completedBytes: totalBytes, totalBytes, tested: await cacheHasWebGpuTest(active), source: manifest.source };
+      // Key presence is not byte integrity: re-hash every installed file so an explicit
+      // Download repairs a corrupted chunk instead of reporting the damaged bundle verified.
+      const activeCache = await cacheStorage.open(active.cacheName);
+      let intact = true;
+      for (const file of manifest.files) {
+        throwIfInstallStopped(signal);
+        currentPath = file.path; currentFileBytes = 0; phase = 'verifying';
+        await publish(file);
+        const response = await openCachedModelFile(activeCache, fileUrl(normalizedBaseUrl, file.path), file);
+        if (!response || !(await verifyModelResponse(response, file, signal, fileBytes =>
+          publish(file, { phase: 'verifying', fileBytes, fileTotalBytes: file.bytes })))) { intact = false; break; }
+        completedBytes += file.bytes; currentFileBytes = 0;
+      }
+      if (intact) {
+        await publish();
+        await clearStatus(operationId);
+        return { state: 'ready', completedBytes: totalBytes, totalBytes, tested: await cacheHasWebGpuTest(active), source: manifest.source };
+      }
+      completedBytes = manifest.manifestBytes ?? 0; currentFileBytes = 0;
     }
     const previousCacheNames = (await cacheStorage.keys()).filter(name =>
       name === LOCAL_MODEL_CACHE_NAME || name.startsWith(`${LOCAL_MODEL_CACHE_NAME}:`));

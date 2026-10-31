@@ -375,6 +375,50 @@ test('an installed file with an evicted chunk is re-downloaded instead of blocki
   assert.deepEqual(new Uint8Array(await cached.arrayBuffer()), bundle.contents[path]);
 });
 
+test('Download re-verifies installed bytes and repairs a corrupted chunk whose cache key still exists', async () => {
+  const harness = installHarness();
+  const baseUrl = 'https://models.example.test/corrupted-chunk';
+  const path = 'asr/v3_ctc.onnx';
+  const bundle = await createBundle('corrupted-chunk');
+  harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
+  assert.equal((await setupLocalModels(baseUrl)).state, 'ready');
+
+  const sha = bundle.manifest.files.find(file => file.path === path)!.sha256;
+  const chunk = installedModelCache(harness).entries.get(`https://babel-model-cache.invalid/chunks-v1/${sha}/0`);
+  assert.ok(chunk);
+  const corrupted = new Uint8Array(chunk.body.slice(0));
+  corrupted[0] ^= 0xff;
+  chunk.body = corrupted.buffer;
+
+  const fetchedBefore = harness.requestedUrls.length;
+  const progress: LocalModelProgress[] = [];
+  assert.equal((await setupLocalModels(baseUrl, update => progress.push(update))).state, 'ready');
+  assert.ok(progress.some(update => update.currentPath === path && update.phase === 'verifying'), 'installed bytes are re-verified');
+  assert.ok(harness.requestedUrls.slice(fetchedBefore).includes(`${baseUrl}/${path}`), 'the corrupted file is downloaded again');
+  const cached = await getCachedLocalModelFile(path, baseUrl);
+  assert.ok(cached);
+  assert.deepEqual(new Uint8Array(await cached.arrayBuffer()), bundle.contents[path]);
+});
+
+test('Download on an intact installed bundle verifies bytes without downloading or losing its WebGPU test', async () => {
+  const harness = installHarness();
+  const baseUrl = 'https://models.example.test/intact-redownload';
+  const bundle = await createBundle('intact-redownload');
+  harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
+  await setupLocalModels(baseUrl);
+  const descriptor = await getCachedBundleDescriptor(baseUrl);
+  assert.ok(descriptor);
+  await markLocalModelWebGpuTested(baseUrl, descriptor.identity);
+
+  const fetchedBefore = harness.requestedUrls.length;
+  const progress: LocalModelProgress[] = [];
+  const status = await setupLocalModels(baseUrl, update => progress.push(update));
+  assert.equal(status.state, 'ready');
+  assert.equal(status.tested, true);
+  assert.deepEqual(harness.requestedUrls.slice(fetchedBefore), [`${baseUrl}/manifest.json`]);
+  assert.equal(progress.at(-1)?.completedBytes, bundle.manifest.totalBytes);
+});
+
 test('offscreen lookup discovers one complete manifest-backed bundle without chrome.storage', async () => {
   const harness = installHarness();
   const baseUrl = 'https://models.example.test/offscreen-valid';
