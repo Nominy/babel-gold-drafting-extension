@@ -263,6 +263,47 @@ test('background closes and recreates a broken offscreen document before retryin
   assert.equal(createCount, 1);
 });
 
+function recoveringUploadBridge(crashOnChunk: number) {
+  const newHost = () => createLocalModelHost(async () => { throw new Error('Uploads never load the runtime'); });
+  let documentExists = true, documents = 1, crashed = false, host = newHost();
+  const delivered: Array<{ document: number; chunkIndex: number }> = [];
+  const bridge = createLocalModelOffscreenBridge({
+    hasDocument: async () => documentExists,
+    createDocument: async () => { documentExists = true; documents++; host = newHost(); },
+    closeDocument: async () => { documentExists = false; },
+    workersReason: 'WORKERS' as chrome.offscreen.Reason,
+    sendMessage: async request => {
+      if (request.operation === 'upload') {
+        if (request.chunkIndex === crashOnChunk && !crashed) { crashed = true; throw new Error('Offscreen document crashed'); }
+        delivered.push({ document: documents, chunkIndex: request.chunkIndex });
+      }
+      return host.handleRequest(request);
+    }
+  });
+  const chunks = [0, 1, 2].map(index => uploadRequest('recovered-transfer', index, 3,
+    LOCAL_MODEL_AUDIO_CHUNK_BYTES * 2 + 5, new Uint8Array(index === 2 ? 5 : LOCAL_MODEL_AUDIO_CHUNK_BYTES)));
+  return { bridge, chunks, delivered, documents: () => documents };
+}
+
+test('offscreen recovery fails an upload whose accepted chunks died with the replaced document', async () => {
+  const { bridge, chunks, delivered, documents } = recoveringUploadBridge(1);
+  assert.equal((await bridge.handleRequest(chunks[0])).ok, true);
+  for (const chunk of chunks.slice(1)) {
+    const response = await bridge.handleRequest(chunk);
+    assert.equal(response.ok, false);
+    if (!response.ok) assert.match(response.error.message, /was lost when the offscreen document was replaced/);
+  }
+  assert.equal(documents(), 2, 'the broken document is still replaced for later requests');
+  assert.deepEqual(delivered, [{ document: 1, chunkIndex: 0 }], 'no orphaned partial transfer is buffered in the new document');
+  assert.equal((await bridge.handleRequest(timingRequest('after-loss', 'recovered-transfer'))).ok, false);
+});
+
+test('offscreen recovery restarts an upload the replaced document never accepted', async () => {
+  const { bridge, chunks, delivered } = recoveringUploadBridge(0);
+  for (const chunk of chunks) assert.equal((await bridge.handleRequest(chunk)).ok, true);
+  assert.deepEqual(delivered, [0, 1, 2].map(chunkIndex => ({ document: 2, chunkIndex })));
+});
+
 test('offscreen host serializes heavyweight inference and turns runtime failures into actionable responses', async () => {
   const timingGate = Promise.withResolvers<void>();
   const timingStarted = Promise.withResolvers<void>();

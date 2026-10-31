@@ -36,6 +36,14 @@ export interface LocalModelOffscreenDependencies {
   sendProgressToTab?: (tabId: number, message: LocalModelEnhancementProgressMessage | LocalModelTimingProgressMessage, frameId: number) => Promise<void>;
 }
 
+/** The document that held a transfer's accepted chunks was replaced; retrying one chunk cannot restore them. */
+class LostAudioTransferError extends Error {
+  constructor(transferId: string) {
+    super(`Audio transfer ${transferId} was lost when the offscreen document was replaced. Retry the request to upload it again.`);
+    this.name = 'LostAudioTransferError';
+  }
+}
+
 export function createLocalModelOffscreenBridge(dependencies: LocalModelOffscreenDependencies) {
   let creationPromise: Promise<void> | null = null;
   let recoveryPromise: Promise<void> | null = null;
@@ -43,7 +51,9 @@ export function createLocalModelOffscreenBridge(dependencies: LocalModelOffscree
   // from the replaced document share one recovery instead of closing its successor.
   let documentGeneration = 0;
   // One confirmed document per in-progress upload: its chunks skip hasDocument().
-  const uploadSessions = new Map<string, Promise<void>>();
+  // `accepted` records that the session's document holds some of the transfer's chunks.
+  type UploadSession = { generation: number; ready: Promise<void>; accepted: boolean };
+  const uploadSessions = new Map<string, UploadSession>();
   const progressOwners = new Map<string, {
     request: LocalModelEnhanceAudioRequest | LocalModelTimingRequest;
     tabId: number;
@@ -73,7 +83,6 @@ export function createLocalModelOffscreenBridge(dependencies: LocalModelOffscree
   async function recoverDocument(): Promise<void> {
     if (!recoveryPromise) {
       documentGeneration += 1;
-      uploadSessions.clear();
       recoveryPromise = (async () => {
         try {
           if (await dependencies.hasDocument()) await dependencies.closeDocument();
@@ -89,29 +98,39 @@ export function createLocalModelOffscreenBridge(dependencies: LocalModelOffscree
     await recoveryPromise;
   }
 
-  function documentReadyFor(request: LocalModelOffscreenRequest): Promise<void> {
-    if (request.operation === 'release') {
-      for (const transferId of request.transferIds) uploadSessions.delete(transferId);
-    }
-    if (request.operation !== 'upload') return ensureDocument();
-    let ready = uploadSessions.get(request.transferId);
-    if (!ready) {
-      ready = ensureDocument();
-      uploadSessions.set(request.transferId, ready);
-      ready.catch(() => uploadSessions.delete(request.transferId));
-    }
-    return ready;
+  // Recovery keeps sessions: a transfer whose chunks a replaced document accepted is
+  // lost, while one the replaced document never accepted restarts in its successor.
+  function uploadSessionFor(transferId: string): UploadSession {
+    const existing = uploadSessions.get(transferId);
+    if (existing?.generation === documentGeneration) return existing;
+    if (existing?.accepted) throw new LostAudioTransferError(transferId);
+    const session: UploadSession = { generation: documentGeneration, ready: ensureDocument(), accepted: false };
+    uploadSessions.set(transferId, session);
+    session.ready.catch(() => {
+      if (uploadSessions.get(transferId) === session) uploadSessions.delete(transferId);
+    });
+    return session;
   }
 
   async function forwardOnce(request: LocalModelOffscreenRequest): Promise<LocalModelOffscreenResponse> {
-    await documentReadyFor(request);
+    if (request.operation === 'release') {
+      for (const transferId of request.transferIds) uploadSessions.delete(transferId);
+    }
+    const session = request.operation === 'upload' ? uploadSessionFor(request.transferId) : undefined;
+    await (session ? session.ready : ensureDocument());
     const forwarded = toOffscreenRequest(request);
     const response = await dependencies.sendMessage(forwarded);
     if (!isLocalModelOffscreenResponse(response, request)) {
       throw new Error('The offscreen document returned an invalid or mismatched response.');
     }
-    if (request.operation === 'upload' && (!response.ok || response.operation === 'upload' && response.result.complete)) {
-      uploadSessions.delete(request.transferId);
+    if (session && request.operation === 'upload') {
+      if (response.ok) {
+        session.accepted = true;
+        // The accepting document was replaced while this chunk was in flight.
+        if (session.generation !== documentGeneration) throw new LostAudioTransferError(request.transferId);
+      }
+      if ((!response.ok || response.operation === 'upload' && response.result.complete) &&
+          uploadSessions.get(request.transferId) === session) uploadSessions.delete(request.transferId);
     }
     return response;
   }
@@ -121,11 +140,14 @@ export function createLocalModelOffscreenBridge(dependencies: LocalModelOffscree
     try {
       return await forwardOnce(request);
     } catch (firstError) {
+      // The document is healthy; only this transfer's earlier chunks are gone.
+      if (firstError instanceof LostAudioTransferError) throw firstError;
       try {
         if (generation === documentGeneration) await recoverDocument();
         else await recoveryPromise;
         return await forwardOnce(request);
       } catch (recoveryError) {
+        if (recoveryError instanceof LostAudioTransferError) throw recoveryError;
         const firstDetail = firstError instanceof Error ? firstError.message : String(firstError);
         const recoveryDetail = recoveryError instanceof Error ? recoveryError.message : String(recoveryError);
         throw new Error(
