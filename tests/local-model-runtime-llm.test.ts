@@ -156,3 +156,11 @@ test('LLM rows over 20 s split at the quietest 120 ms window into pieces of at m
   // Ties keep the earliest window (Python min); never cut before 12 s.
   assert.deepEqual(lowEnergyBoundaries(new Float32Array(30 * RATE), RATE, 16), [0, 14 * RATE, 30 * RATE]);
 });
+
+test('LLM pieces of a row whose padded end passes the lane end still tile the whole row', () => {
+  const available = Math.round(2.97 * RATE), row = 3 * RATE;
+  assert.deepEqual(llmRowPieces(new Float32Array(available), row), [[0, row]]);
+  const long = llmRowPieces(new Float32Array(40 * RATE).fill(0.5), 40 * RATE + 720);
+  assert.equal(long.at(-1)![1], 40 * RATE + 720);
+  assert.deepEqual(long.map(([start]) => start).slice(1), long.map(([, end]) => end).slice(0, -1));
+});
