@@ -1,5 +1,4 @@
 import { enhanceAudioTracks, type AudioEnhancementRunOptions } from '../core/audio-enhancement-runtime';
-import type { PreparedL0Track } from '../core/l0-client';
 import type { L0TimingRequestCallbacks } from '../core/l0-timing-client';
 import { IS_DEV_C_DENOISE, isBrowserLocalMode } from '../core/settings';
 import { buildCanonicalTaskIdentity } from '../core/transcript';
@@ -38,8 +37,7 @@ import {
   type LocalModelTimingSuccessResponse,
   type LocalModelUploadRequest,
   type LocalModelUploadSuccessResponse,
-  type WireCapturedAudioTrack,
-  type WirePreparedL0Track
+  type WireCapturedAudioTrack
 } from '../core/local-model-offscreen-protocol';
 import type {
   CapturedAudioTrack,
@@ -59,12 +57,7 @@ type LocalModelRuntime = {
     callbacks?: L0TimingRequestCallbacks
   ) => Promise<L0TimingResponse>;
   generateLocalL0DraftFromTiming: (timing: L0TimingResponse) => Promise<L0DraftResponse>;
-  generateLocalL0SegmentDraft: (
-    settings: ExtensionSettings,
-    taskId: string,
-    row: TranscriptRow,
-    tracks: PreparedL0Track[]
-  ) => Promise<string>;
+  generateLocalL0SegmentDraft: (taskId: string, row: TranscriptRow) => Promise<string>;
 };
 
 export type LocalModelRuntimeLoader = () => Promise<LocalModelRuntime>;
@@ -282,14 +275,6 @@ export function createLocalModelHost(
     return tracks.map(resolveCapturedAudioTrack);
   }
 
-  function resolvePreparedTracks(tracks: WirePreparedL0Track[]): PreparedL0Track[] {
-    return tracks.map((track) => ({
-      lane: track.lane,
-      fieldName: track.fieldName,
-      audio: resolveCapturedAudioTrack(track.audio)
-    }));
-  }
-
   function consumeTransfers(transferIds: Iterable<string>): void {
     for (const transferId of new Set(transferIds)) {
       const transfer = transfers.get(transferId);
@@ -424,14 +409,8 @@ export function createLocalModelHost(
         };
         return response;
       }
-      const tracks = resolvePreparedTracks(request.tracks);
       const runtime = await loadRuntime();
-      const result = await runtime.generateLocalL0SegmentDraft(
-        request.settings,
-        request.taskId,
-        request.row,
-        tracks
-      );
+      const result = await runtime.generateLocalL0SegmentDraft(request.taskId, request.row);
       const response: LocalModelSegmentSuccessResponse = {
         type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
         version: LOCAL_MODEL_OFFSCREEN_VERSION,
@@ -450,8 +429,6 @@ export function createLocalModelHost(
         consumeTransfers(request.audioTracks.flatMap(track =>
           track.originalAudioTransferId ? [track.audioTransferId, track.originalAudioTransferId] : [track.audioTransferId]));
       }
-      if (request.operation === 'segment') consumeTransfers(request.tracks.flatMap(({ audio }) =>
-        audio.originalAudioTransferId ? [audio.audioTransferId, audio.originalAudioTransferId] : [audio.audioTransferId]));
       if (request.operation === 'sampleTest') consumeTransfers([request.audioTrack.audioTransferId]);
     }
   }

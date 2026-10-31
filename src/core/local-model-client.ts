@@ -1,5 +1,4 @@
 import type { AudioEnhancementChunk, AudioEnhancementProgress, AudioEnhancementResult } from '@nominy/babel-babel-runtime';
-import type { PreparedL0Track } from './l0-client';
 import type { L0TimingRequestCallbacks, L0TimingQueueStatus } from './l0-timing-client';
 import { buildCanonicalTaskIdentity } from './transcript';
 import {
@@ -24,8 +23,7 @@ import {
   type LocalModelTimingRequest,
   type LocalModelUploadRequest,
   type LocalModelUploadResult,
-  type WireCapturedAudioTrack,
-  type WirePreparedL0Track
+  type WireCapturedAudioTrack
 } from './local-model-offscreen-protocol';
 import type {
   CapturedAudioTrack,
@@ -193,7 +191,7 @@ export function createLocalModelClient(
   async function uploadCapturedAudioTracks(
     tracks: CapturedAudioTrack[],
     operation: LocalModelOperation,
-    transferIds?: string[]
+    transferIds: string[]
   ): Promise<WireCapturedAudioTrack[]> {
     const wireTracks: WireCapturedAudioTrack[] = [];
     for (const track of tracks) {
@@ -215,17 +213,6 @@ export function createLocalModelClient(
           originalSource: track.originalSource ?? `original:${track.trackId}`
         })
       });
-    }
-    return wireTracks;
-  }
-
-  async function uploadPreparedTracks(
-    tracks: PreparedL0Track[]
-  ): Promise<WirePreparedL0Track[]> {
-    const wireTracks: WirePreparedL0Track[] = [];
-    for (const track of tracks) {
-      const [audio] = await uploadCapturedAudioTracks([track.audio], 'segment');
-      wireTracks.push({ lane: track.lane, fieldName: track.fieldName, audio });
     }
     return wireTracks;
   }
@@ -399,8 +386,7 @@ export function createLocalModelClient(
     async generateLocalL0SegmentDraft(
       settings: ExtensionSettings,
       taskId: string,
-      row: TranscriptRow,
-      tracks: PreparedL0Track[]
+      row: TranscriptRow
     ): Promise<string> {
       const message: LocalModelSegmentRequest = {
         type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
@@ -410,8 +396,7 @@ export function createLocalModelClient(
         operation: 'segment',
         settings,
         taskId,
-        row,
-        tracks: await uploadPreparedTracks(tracks)
+        row
       };
       return request<string>(message);
     }

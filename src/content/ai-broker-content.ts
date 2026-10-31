@@ -168,13 +168,13 @@ export async function generateConfiguredL0SegmentText(
   if (settings.mode === 'simple') return generators.mai(settings, taskId, targetRow);
   if (!isBrowserLocalMode(settings)) return generators.remote(settings, taskId, targetRow);
   try {
-    return await generators.local(settings, taskId, targetRow, []);
+    return await generators.local(settings, taskId, targetRow);
   } catch (error) {
     if (!(error instanceof LocalModelBridgeError) || error.code !== 'timing-unavailable') throw error;
     const job = captureTranscriptJob();
     if (buildCanonicalTaskIdentity(job) !== taskId) throw new Error('The task changed before its local acoustic cache could be recovered.');
     await recoverCurrentLocalL0Timing(settings, job);
-    return generators.local(settings, taskId, targetRow, []);
+    return generators.local(settings, taskId, targetRow);
   }
 }
 

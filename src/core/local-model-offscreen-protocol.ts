@@ -43,12 +43,6 @@ export interface WireCapturedAudioTrack {
   originalSource?: string;
 }
 
-export interface WirePreparedL0Track {
-  lane: string;
-  fieldName: 'audio:1' | 'audio:2';
-  audio: WireCapturedAudioTrack;
-}
-
 const BASE64_STRING_CHUNK_BYTES = 0x8000;
 const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
@@ -144,7 +138,6 @@ export interface LocalModelSegmentRequest extends LocalModelRequestBase {
   settings: ExtensionSettings;
   taskId: string;
   row: TranscriptRow;
-  tracks: WirePreparedL0Track[];
 }
 
 /** Options-only hardware proof. The host admits the verified, not-yet-tested bundle. */
@@ -355,15 +348,6 @@ function isWireCapturedAudioTrack(value: unknown): value is WireCapturedAudioTra
   );
 }
 
-function isWirePreparedTrack(value: unknown): value is WirePreparedL0Track {
-  return (
-    isRecord(value) &&
-    typeof value.lane === 'string' &&
-    (value.fieldName === 'audio:1' || value.fieldName === 'audio:2') &&
-    isWireCapturedAudioTrack(value.audio)
-  );
-}
-
 function isSettings(value: unknown): value is ExtensionSettings {
   return isRecord(value) && typeof value.localModelsEnabled === 'boolean';
 }
@@ -441,9 +425,7 @@ export function isLocalModelOffscreenRequest(
     return (
       typeof value.taskId === 'string' &&
       value.taskId.length > 0 &&
-      isTranscriptRow(value.row) &&
-      Array.isArray(value.tracks) &&
-      value.tracks.every(isWirePreparedTrack)
+      isTranscriptRow(value.row)
     );
   }
   if (value.operation === 'draft') {

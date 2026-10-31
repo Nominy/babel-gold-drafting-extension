@@ -28,7 +28,6 @@ import {
 } from '../src/core/local-model-offscreen-protocol';
 import { DEFAULT_SETTINGS } from '../src/core/settings';
 import { buildCanonicalTaskIdentity } from '../src/core/transcript';
-import type { PreparedL0Track } from '../src/core/l0-client';
 import type {
   CapturedAudioTrack,
   L0DraftResponse,
@@ -59,9 +58,6 @@ const audioTracks: CapturedAudioTrack[] = [
     blob: new Blob([audioBytes], { type: 'audio/x-babel' }),
     mimeType: 'audio/wav'
   }
-];
-const preparedTracks: PreparedL0Track[] = [
-  { lane: 'Speaker 1', fieldName: 'audio:1', audio: audioTracks[0] }
 ];
 const timingResult: L0TimingResponse = {
   taskId: buildCanonicalTaskIdentity(job),
@@ -366,7 +362,7 @@ test('all operations JSON-roundtrip bounded chunks and restore exact Blob bytes,
   const received: LocalModelOffscreenRequest[] = [];
   const runtimeTimingTracks: CapturedAudioTrack[][] = [];
   const runtimeDraftTimings: L0TimingResponse[] = [];
-  const runtimeSegmentTracks: PreparedL0Track[][] = [];
+  const runtimeSegments: Array<[string, string]> = [];
   const host = createLocalModelHost(async () => ({
     isLocalTimingCurrent: async () => true,
     generateLocalL0Timing: async (_settings, _job, tracks) => {
@@ -377,8 +373,8 @@ test('all operations JSON-roundtrip bounded chunks and restore exact Blob bytes,
       runtimeDraftTimings.push(timing);
       return draftResult;
     },
-    generateLocalL0SegmentDraft: async (_settings, _taskId, _row, tracks) => {
-      runtimeSegmentTracks.push(tracks);
+    generateLocalL0SegmentDraft: async (taskId, segmentRow) => {
+      runtimeSegments.push([taskId, segmentRow.rowId]);
       return 'Exact cropped text.';
     }
   }));
@@ -410,7 +406,7 @@ test('all operations JSON-roundtrip bounded chunks and restore exact Blob bytes,
   );
   assert.equal(await client.generateLocalL0Draft(DEFAULT_SETTINGS, job), draftResult);
   assert.equal(
-    await client.generateLocalL0SegmentDraft(DEFAULT_SETTINGS, 'task-1', row, preparedTracks),
+    await client.generateLocalL0SegmentDraft(DEFAULT_SETTINGS, 'task-1', row),
     'Exact cropped text.'
   );
 
@@ -419,8 +415,6 @@ test('all operations JSON-roundtrip bounded chunks and restore exact Blob bytes,
     'upload',
     'timing',
     'draft',
-    'upload',
-    'upload',
     'segment'
   ]);
   assert.ok(received.every((request) => request.target === 'background'));
@@ -428,7 +422,7 @@ test('all operations JSON-roundtrip bounded chunks and restore exact Blob bytes,
   const uploads = received.filter(
     (request): request is LocalModelUploadRequest => request.operation === 'upload'
   );
-  assert.equal(uploads.length, 4);
+  assert.equal(uploads.length, 2);
   assert.ok(uploads.every((request) => decodeAudioChunk(request.dataBase64).byteLength <= LOCAL_MODEL_AUDIO_CHUNK_BYTES));
   assert.ok(uploads.every((request) => decodeAudioChunk(request.dataBase64).byteLength < audioTracks[0].blob.size));
   assert.ok(
@@ -458,11 +452,8 @@ test('all operations JSON-roundtrip bounded chunks and restore exact Blob bytes,
       mimeType: 'audio/wav'
     }
   );
-  assert.equal(runtimeSegmentTracks[0][0].lane, 'Speaker 1');
-  assert.equal(runtimeSegmentTracks[0][0].fieldName, 'audio:1');
-  assert.equal(runtimeSegmentTracks[0][0].audio.blob.type, 'audio/x-babel');
-  assert.deepEqual(new Uint8Array(await runtimeSegmentTracks[0][0].audio.blob.arrayBuffer()), audioBytes);
-  assert.equal(runtimeSegmentTracks[0][0].audio.trackLabel, 'Left microphone');
+  // Segment drafting renders the host's cached lane decisions; it never re-uploads audio.
+  assert.deepEqual(runtimeSegments, [['task-1', row.rowId]]);
 
   const consumedTiming = received.find(
     (request): request is Extract<LocalModelOffscreenRequest, { operation: 'timing' }> =>
@@ -684,7 +675,7 @@ test('client rejects mismatched responses and propagates host errors through the
     createLocalModelFailure(request, 'inference-failed', new Error('WASM backend initialization failed'))
   );
   await assert.rejects(
-    failureClient.generateLocalL0SegmentDraft(DEFAULT_SETTINGS, 'task-1', row, preparedTracks),
+    failureClient.generateLocalL0SegmentDraft(DEFAULT_SETTINGS, 'task-1', row),
     (error: unknown) =>
       error instanceof LocalModelBridgeError &&
       error.operation === 'segment' &&
@@ -759,7 +750,7 @@ test('model replacement invalidates private timing before draft reuse and segmen
     isLocalTimingCurrent: async () => current,
     generateLocalL0Timing: async () => timingResult,
     generateLocalL0DraftFromTiming: async () => draftResult,
-    generateLocalL0SegmentDraft: async (_settings, taskId) => { throw new LocalTimingUnavailableError(taskId); }
+    generateLocalL0SegmentDraft: async (taskId) => { throw new LocalTimingUnavailableError(taskId); }
   }));
   const uploaded = await uploadBlob(host, 'versioned-audio', audioTracks[0].blob);
   assert.equal((await host.handleRequest({ ...timingRequest('before-update', uploaded.audioTransferId), target: 'offscreen' })).ok, true);
@@ -770,11 +761,9 @@ test('model replacement invalidates private timing before draft reuse and segmen
   });
   assert.equal(draft.ok, false);
   if (!draft.ok) assert.equal(draft.error.code, 'timing-unavailable');
-  const segmentAudio = await uploadBlob(host, 'segment-versioned-audio', audioTracks[0].blob);
   const segment = await host.handleRequest({
     type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION, target: 'offscreen',
-    operation: 'segment', requestId: 'after-private-eviction', settings: DEFAULT_SETTINGS, taskId: timingResult.taskId, row,
-    tracks: [{ lane: 'Speaker 1', fieldName: 'audio:1', audio: segmentAudio }]
+    operation: 'segment', requestId: 'after-private-eviction', settings: DEFAULT_SETTINGS, taskId: timingResult.taskId, row
   });
   assert.equal(segment.ok, false);
   if (!segment.ok) assert.equal(segment.error.code, 'timing-unavailable');
