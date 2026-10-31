@@ -16,6 +16,12 @@ import { isBlobUrl } from './audio-url';
 import { buildCanonicalTaskIdentity, readTranscriptTaskIdentity } from './transcript';
 import type { TranscriptTaskIdentity } from './transcript-protocol';
 
+/**
+ * Helper owns the selected audio but hasn't captured it yet (e.g. Babel's streaming download is
+ * still finishing). A readiness wait, not a failure: the next audio state change can satisfy it.
+ */
+export class HelperAudioNotReadyError extends Error {}
+
 interface InterceptedAudioTrack {
   url: string;
   trackId?: string;
@@ -488,7 +494,9 @@ function captureHelperSelectedAudio(root: ParentNode, selection: 'active' | 'ori
       return;
     }
     if (data.available !== true) {
-      finish(new Error('The selected native audio buffers are not ready. No original-source substitution was used.'));
+      const message = 'The selected native audio buffers are not ready. No original-source substitution was used.';
+      // Helper's own failure is final; anything else is Helper still preparing this task's audio.
+      finish(current.status === 'error' ? new Error(message) : new HelperAudioNotReadyError(message));
       return;
     }
     if (!Array.isArray(data.tracks) || data.tracks.length !== 2) {

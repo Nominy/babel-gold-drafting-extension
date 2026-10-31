@@ -3,7 +3,7 @@ import {
   L0_TIMING_REPLAY_REQUEST, L0_TIMING_STATUS_ATTRIBUTE, L0_TIMING_STATUS_VERSION, readAudioEnhancementState,
   type L0TimingStatus, type L0TimingStatusProgress
 } from '@nominy/babel-babel-runtime';
-import { captureAudioTracksForDrafting, captureOriginalAudioTracksForEnhancement, isAudioSelectionReady, subscribeAudioArrival } from '../core/audio-cues';
+import { captureAudioTracksForDrafting, captureOriginalAudioTracksForEnhancement, HelperAudioNotReadyError, isAudioSelectionReady, subscribeAudioArrival } from '../core/audio-cues';
 import { AUDIO_ENABLE_CAPTURE_MESSAGE_TYPE } from '../core/audio-intercept-protocol';
 import { generateL0Timing, lookupL0Timing, prepareL0TimingTracks, type L0TimingQueueStatus, type L0TimingRequestCallbacks } from '../core/l0-timing-client';
 import { generateLocalL0Draft, generateLocalL0Timing, lookupLocalL0Timing, LocalModelBridgeError } from '../core/local-model-client';
@@ -322,6 +322,13 @@ export class L0TimingService {
       this.publishTiming(taskId, response, state);
     } catch (error) {
       if (!(await this.verifyOwner(taskId, state))) return;
+      if (error instanceof HelperAudioNotReadyError) {
+        // Helper is still capturing this task's audio; its next state change retries.
+        state.audioWaitCount += 1;
+        publishL0TimingAvailability({ taskId, status: 'preparing' });
+        this.scheduleAudioWait(taskId, state);
+        return;
+      }
       state.error = error instanceof Error ? error : new Error(String(error));
       if (isBrowserLocalMode(settings) || job.audioVariantKey) {
         state.failureCount = MAX_AUTOMATIC_RETRIES + 1;
@@ -678,6 +685,8 @@ export function registerL0TimingService(): L0TimingService {
     if (selection === lastAudioSelection) return;
     lastAudioSelection = selection;
     service.onLifecycleOpportunity();
+    // Helper publishing new audio state is also the moment its captured audio may be ready.
+    service.onAudioArrival();
   };
   const audioObserver = new MutationObserver(onAudioSelection);
   audioObserver.observe(document.documentElement, { attributes: true, attributeFilter: [AUDIO_ENHANCEMENT_STATE_ATTRIBUTE] });

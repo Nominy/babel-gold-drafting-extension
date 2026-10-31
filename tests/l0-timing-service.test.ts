@@ -6,6 +6,7 @@ import {
   L0TimingService,
   type L0TimingServiceDependencies
 } from '../src/content/l0-timing-service';
+import { HelperAudioNotReadyError } from '../src/core/audio-cues';
 import { getL0TimingAvailability, publishL0TimingAvailability } from '../src/content/l0-timing-availability';
 import { DEFAULT_SETTINGS } from '../src/core/settings';
 import { buildCanonicalTaskIdentity } from '../src/core/transcript';
@@ -467,6 +468,29 @@ test('audio arrival wakes readiness immediately and the bounded fallback cannot 
   await flushAsyncWork();
   assert.equal(captures, 2);
   assert.equal(requests, 1);
+});
+
+test('Local timing waits while Helper is still capturing the audio instead of failing for good', async () => {
+  const scheduled: Array<() => void> = [];
+  let ready = false, requests = 0;
+  const service = new L0TimingService(dependencies({
+    getSettings: async () => ({ ...DEFAULT_SETTINGS }),
+    captureAudio: async () => {
+      if (!ready) throw new HelperAudioNotReadyError('The selected native audio buffers are not ready.');
+      return tracks;
+    },
+    requestTiming: async () => { requests++; return response; },
+    schedule: callback => scheduled.push(callback)
+  }));
+  service.onLifecycleOpportunity();
+  await flushAsyncWork();
+  assert.equal(getL0TimingAvailability()?.status, 'preparing', 'not ready yet is a wait, not "unavailable"');
+  assert.equal(requests, 0);
+  ready = true;
+  service.onAudioArrival();
+  await flushAsyncWork();
+  assert.equal(requests, 1, 'Helper becoming ready resumes timing without a timer');
+  assert.equal(getL0TimingAvailability()?.status, 'available');
 });
 
 test('timing lifecycle deduplicates in-flight and successful tasks and publishes only the exact contract', async () => {
