@@ -297,17 +297,15 @@ function waitForNextPoll(delayMs: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted || delayMs <= 0) {
     return Promise.resolve();
   }
-  return new Promise((resolve) => {
-    const timeoutId = setTimeout(resolve, delayMs);
-    signal.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(timeoutId);
-        resolve();
-      },
-      { once: true }
-    );
-  });
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const finish = () => {
+    clearTimeout(timeoutId);
+    signal.removeEventListener('abort', finish);
+    resolve();
+  };
+  const timeoutId = setTimeout(finish, delayMs);
+  signal.addEventListener('abort', finish, { once: true });
+  return promise;
 }
 
 async function pollQueueStatus(
