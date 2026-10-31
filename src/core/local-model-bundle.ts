@@ -462,6 +462,11 @@ function bundleMetadataJson(value: unknown): string {
       : item);
 }
 
+/** The same released content: an identical file list and model source. */
+function sameBundleContent(a: Pick<ModelManifest, 'files' | 'source'>, b: Pick<ModelManifest, 'files' | 'source'>): boolean {
+  return bundleMetadataJson(a.files) === bundleMetadataJson(b.files) && bundleMetadataJson(a.source) === bundleMetadataJson(b.source);
+}
+
 async function cacheIsComplete(pointer: ActiveBundlePointer): Promise<boolean> {
   const cacheStorage = getCacheStorage();
   if (!(await cacheStorage.has(pointer.cacheName))) {
@@ -472,10 +477,8 @@ async function cacheIsComplete(pointer: ActiveBundlePointer): Promise<boolean> {
   if (!manifestResponse?.ok) return false;
   try {
     const { manifest } = await readManifestResponse(manifestResponse);
-    if (manifest.totalBytes !== pointer.totalBytes ||
-        manifest.manifestBytes !== pointer.manifestBytes ||
-        bundleMetadataJson(manifest.source) !== bundleMetadataJson(pointer.source) ||
-        bundleMetadataJson(manifest.files) !== bundleMetadataJson(pointer.files)) return false;
+    if (manifest.totalBytes !== pointer.totalBytes || manifest.manifestBytes !== pointer.manifestBytes ||
+        !sameBundleContent(manifest, pointer)) return false;
   } catch {
     return false;
   }
@@ -533,9 +536,7 @@ async function cacheHasWebGpuTest(pointer: ActiveBundlePointer): Promise<boolean
     const metadata: unknown = await response.json();
     return isActiveBundlePointer(metadata) && typeof metadata.webgpuTestedAt === 'number' &&
       metadata.cacheName === pointer.cacheName && metadata.baseUrl === pointer.baseUrl &&
-      metadata.totalBytes === pointer.totalBytes &&
-      bundleMetadataJson(metadata.files) === bundleMetadataJson(pointer.files) &&
-      bundleMetadataJson(metadata.source) === bundleMetadataJson(pointer.source);
+      metadata.totalBytes === pointer.totalBytes && sameBundleContent(metadata, pointer);
   } catch {
     return false;
   }
@@ -751,8 +752,7 @@ export async function setupLocalModels(
     // An explicit install always rescans the active bundle; it never trusts this realm's memo.
     validatedGenerations.clear();
     const active = await readPointer();
-    if (active?.baseUrl === normalizedBaseUrl && bundleMetadataJson(active.files) === bundleMetadataJson(manifest.files) &&
-        bundleMetadataJson(active.source) === bundleMetadataJson(manifest.source) && await cacheIsComplete(active)) {
+    if (active?.baseUrl === normalizedBaseUrl && sameBundleContent(active, manifest) && await cacheIsComplete(active)) {
       // Key presence is not byte integrity: re-hash every installed file so an explicit
       // Download repairs a corrupted chunk instead of reporting the damaged bundle verified.
       const activeCache = await cacheStorage.open(active.cacheName);
@@ -786,8 +786,7 @@ export async function setupLocalModels(
       if (!response?.ok) continue;
       try {
         const { manifest: previous } = await readManifestResponse(response);
-        if (bundleMetadataJson(previous.files) === bundleMetadataJson(manifest.files) &&
-            bundleMetadataJson(previous.source) === bundleMetadataJson(manifest.source)) { cacheName = name; break; }
+        if (sameBundleContent(previous, manifest)) { cacheName = name; break; }
       } catch { /* A different release is only a possible source of SHA-matching files. */ }
     }
     const stageCache = await cacheStorage.open(cacheName);
