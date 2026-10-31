@@ -6,7 +6,7 @@
   "minimumExtensionVersion": "0.4.0",
   "distribution": "http-download",
   "bundleTargetBytes": 2800000000,
-  "modelBaseUrl": "http://127.0.0.1:8798/local-model",
+  "modelBaseUrl": "https://reviewgen.ovh/browser-model/local-lfm3-llm-text-2026-10-31-r1",
   "e2e": {
     "checkpointSha256": "e61f719d804c6d2b7e9618d146c3bfdefba61026a6a668aeeb7de5aa85990181",
     "checkpointConfigSha256": "05fd17655b93e1d949f699f67ba16617b49aafc2840de9b5ee32333713948db6",
