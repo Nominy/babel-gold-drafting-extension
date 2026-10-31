@@ -337,7 +337,6 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
       } finally { clearInterval(heartbeat); }
     }
     publish('adapting');
-    if (!record || record.status !== 'completed') throw new ErrorTaskError('cache-unavailable', 'No durable provider result is available.');
     // Safety rejection is durable too: a cache hit must never release an echoed credential.
     if (record.unsafeOutput) throw new ErrorTaskError('invalid-provider-response', 'Provider output contains unsafe metadata and cannot be forwarded.');
     const payload = record.payload;

@@ -112,7 +112,7 @@ function forwardPortToTab(
   port: chrome.runtime.Port
 ): void {
   let settled = false;
-  let tabPort: chrome.runtime.Port | null = null;
+  let tabPort: chrome.runtime.Port;
 
   try {
     tabPort = chrome.tabs.connect(tabId, { name: AI_BROKER_INTERNAL_PORT_NAME });
@@ -131,25 +131,25 @@ function forwardPortToTab(
     return;
   }
 
+  const disconnectTab = (): void => {
+    try {
+      tabPort.disconnect();
+    } catch {
+      // Chrome already closed the tab port.
+    }
+  };
+
   tabPort.onMessage.addListener((message: AiBrokerPortMessage) => {
     try {
       port.postMessage(message);
-    } catch (_error) {
+    } catch {
       settled = true;
-      try {
-        tabPort?.disconnect();
-      } catch (_disconnectError) {
-        // Chrome already closed the tab port.
-      }
+      disconnectTab();
       return;
     }
     if (message.type === 'result' || message.type === 'error') {
       settled = true;
-      try {
-        tabPort?.disconnect();
-      } catch (_error) {
-        // Chrome already closed the tab port.
-      }
+      disconnectTab();
     }
   });
 
@@ -173,11 +173,7 @@ function forwardPortToTab(
 
   port.onDisconnect.addListener(() => {
     settled = true;
-    try {
-      tabPort?.disconnect();
-    } catch (_error) {
-      // Chrome already closed the tab port.
-    }
+    disconnectTab();
   });
 
   try {
