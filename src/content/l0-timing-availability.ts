@@ -1,3 +1,4 @@
+import type { OverallProgress } from '../core/overall-progress';
 import type { LocalInferenceProgress } from '../core/types';
 
 export type L0TimingAvailability = { validationOnly?: boolean; strictNumericPass?: boolean; productionApproved?: boolean } & (
@@ -5,7 +6,8 @@ export type L0TimingAvailability = { validationOnly?: boolean; strictNumericPass
   | { taskId: string; status: 'unavailable'; error?: string }
   | { taskId: string; status: 'preparing' }
   | { taskId: string; status: 'queued'; position: number }
-  | { taskId: string; status: 'running'; progress?: LocalInferenceProgress }
+  /** `progress` is the latest pipeline event; `overall` the whole run's monotonic progress and current sub-step. */
+  | { taskId: string; status: 'running'; progress?: LocalInferenceProgress; overall?: OverallProgress }
   | { taskId: string; status: 'retrying' });
 
 const listeners = new Set<(availability: L0TimingAvailability) => void>();
@@ -17,6 +19,10 @@ function sameProgress(left: LocalInferenceProgress | undefined, right: LocalInfe
     left?.total === right?.total && left?.lane === right?.lane &&
     left?.model === right?.model && left?.unit === right?.unit &&
     left?.validationOnly === right?.validationOnly && left?.strictNumericPass === right?.strictNumericPass;
+}
+
+function sameOverall(left: OverallProgress | undefined, right: OverallProgress | undefined): boolean {
+  return left?.fraction === right?.fraction && left?.step === right?.step;
 }
 
 export function getL0TimingAvailability(): L0TimingAvailability | null {
@@ -37,7 +43,8 @@ export function publishL0TimingAvailability(availability: L0TimingAvailability):
     )
     && (
       availability.status !== 'running'
-      || (currentAvailability.status === 'running' && sameProgress(currentAvailability.progress, availability.progress))
+      || (currentAvailability.status === 'running' && sameProgress(currentAvailability.progress, availability.progress)
+        && sameOverall(currentAvailability.overall, availability.overall))
     )
   ) {
     return;

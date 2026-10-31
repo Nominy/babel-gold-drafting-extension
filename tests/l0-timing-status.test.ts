@@ -73,7 +73,7 @@ function harness(job: TranscriptJob, overrides: Partial<L0TimingServiceDependenc
   };
 }
 
-test('startup timing mirrors validated progress through availability with monotonic revisions', async (t) => {
+test('startup timing mirrors overall progress through availability with monotonic revisions', async (t) => {
   const job = jobFor('review-status-progress');
   const taskId = buildCanonicalTaskIdentity(job);
   let callbacks!: L0TimingRequestCallbacks;
@@ -88,8 +88,10 @@ test('startup timing mirrors validated progress through availability with monoto
   h.service.onLifecycleOpportunity();
   await flushAsyncWork();
   callbacks.onQueueStatus?.({ status: 'queued', position: 2 } as never);
-  const progress: LocalInferenceProgress = { phase: 'asr', completed: 3, total: 9, lane: 'Speaker 1', model: 'ctc', unit: 'windows', window: 4, batch: 1 };
+  const progress: LocalInferenceProgress = { phase: 'shared-encoder', completed: 3, total: 9, lane: 'Speaker 1', model: 'ctc', unit: 'owned windows', window: 4, batch: 1 };
   callbacks.onInferenceProgress?.(progress);
+  // A later remote queue poll must not reset the determinate bar to an indeterminate "running".
+  callbacks.onQueueStatus?.({ status: 'running', position: 0, queuedCount: 0 } as never);
   finish();
   await flushAsyncWork();
 
@@ -99,7 +101,8 @@ test('startup timing mirrors validated progress through availability with monoto
   assert.deepEqual(statuses.map((status) => status.revision), [1, 2, 3, 4]);
   assert.ok(statuses.every((status) => status.reviewActionId === 'review-status-progress' && status.taskId === taskId && status.mode === 'advanced'));
   assert.equal(statuses[1]!.position, 2);
-  assert.deepEqual(statuses[2]!.progress, { phase: 'asr', completed: 3, total: 9, lane: 'Speaker 1', model: 'ctc', unit: 'windows' });
+  // Overall percent of the whole two-lane run (remote = CTC), the sub-step in plain words, the raw lane/model.
+  assert.deepEqual(statuses[2]!.progress, { phase: 'encoding speaker 1', completed: 13, total: 100, unit: '%', lane: 'Speaker 1', model: 'ctc' });
   assert.equal(statuses[3]!.error, undefined);
 });
 

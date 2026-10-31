@@ -14,6 +14,7 @@ import { getCachedBundleDescriptor } from '../core/local-model-bundle';
 import { generateLocalL0Timing, generateLocalL0DraftFromTiming } from '../core/local-model-runtime';
 import { parseL0TimingResponse } from '../core/l0-timing-client';
 import { enhancementSha256 } from '../core/audio-enhancement-cache';
+import { advanceL0TimingOverall, formatOverallLabel, type L0TimingOverall } from '../core/overall-progress';
 
 // The transport retains the coordinator protocol; shared E2E has distinct operations
 // and an explicit model descriptor, never the legacy ensemble's transcribe/draft lease.
@@ -190,13 +191,17 @@ async function executeE2ELease(lease: E2ESwarmLease, readiness: VolunteerReadine
   const failedProgress = new AbortController();
   const signal = AbortSignal.any([ownerSignal, failedProgress.signal]);
   let progressTail = Promise.resolve(), lastProgressAt = -Infinity, lastPhase = '';
+  // Swarm leases are CTC-only (the shared remote protocol); one overall value per lease.
+  const plan = { laneCount: lease.payload.tracks.length, textDecoder: 'ctc' as const };
+  let overall: L0TimingOverall | undefined;
   const publish = (progress: LocalInferenceProgress) => {
     if (signal.aborted) return;
+    overall = advanceL0TimingOverall(overall, progress, plan);
     const now = performance.now();
     if (progress.phase === lastPhase && progress.completed !== progress.total && now - lastProgressAt < 500) return;
     lastProgressAt = now; lastPhase = progress.phase;
     updateStatus({ state: 'busy', jobId: lease.jobId, totalTracks: lease.payload.tracks.length,
-      detail: `Drafting ${progress.completed}/${progress.total || '?'}`,
+      detail: formatOverallLabel('Drafting', overall.fraction, overall.step),
       lastActivityAt: new Date().toISOString() });
     const snapshot = { phase: progress.phase, completed: progress.completed, total: progress.total,
       ...(progress.lane ? { lane: progress.lane } : {}), ...(progress.model ? { model: progress.model } : {}) };

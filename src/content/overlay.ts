@@ -6,6 +6,7 @@ import { joinL0CreatedRows } from '../core/l0-created-row-matcher';
 import { assessAudioCaptureForDrafting, type AudioCaptureIssue } from '../core/audio-capture-guard';
 import { captureAudioTracksForDrafting, isAudioSelectionReady, waitForAudioSelection } from '../core/audio-cues';
 import { isBrowserLocalMode, loadSettings, PRIVATE_LOCAL_VALIDATION_NOTICE } from '../core/settings';
+import { draftOverallFraction, formatOverallLabel, holdOverall, overallPercent, type DraftStage } from '../core/overall-progress';
 import { applyDraftRows, buildCanonicalTaskIdentity, buildDiffPreviewItems, captureTranscriptJob, readTranscriptTaskIdentity, removeWordFinalEllipsis, restoreCapturedRows } from '../core/transcript';
 import { generateCurrentLocalL0Draft, getCurrentL0TimingGeneration, waitForCurrentL0Timing } from './l0-timing-service';
 import {
@@ -99,6 +100,27 @@ function createElement<K extends keyof HTMLElementTagNameMap>(
   return element;
 }
 
+/** One determinate bar (`fraction` of the whole operation) or an indeterminate one until the first value. */
+function renderProgressBar(activity: HTMLElement, fraction: number | undefined, label: string): void {
+  activity.dataset.indeterminate = String(fraction === undefined);
+  activity.setAttribute('role', 'progressbar');
+  activity.setAttribute('aria-label', label);
+  activity.removeAttribute('aria-hidden');
+  const fill = activity.querySelector<HTMLElement>('.bui-progress-fill');
+  if (fraction !== undefined) {
+    const percent = overallPercent(fraction);
+    activity.setAttribute('aria-valuemin', '0');
+    activity.setAttribute('aria-valuemax', '100');
+    activity.setAttribute('aria-valuenow', String(percent));
+    if (fill) fill.style.width = `${percent}%`;
+  } else {
+    activity.removeAttribute('aria-valuemin');
+    activity.removeAttribute('aria-valuemax');
+    activity.removeAttribute('aria-valuenow');
+    if (fill) fill.style.removeProperty('width');
+  }
+}
+
 function ensureStyles(): void {
   ensureUiStyles();
   if (document.getElementById(STYLE_ID)) return;
@@ -153,6 +175,8 @@ export class DraftingOverlayController {
   private streamedSummary: DraftSummary | null = null;
   private streamedCompletedRows = 0;
   private streamedTotalRows = 0;
+  /** The current draft operation's stages and its monotonic overall value (undefined while indeterminate). */
+  private draftProgress: { stages: readonly DraftStage[]; fraction?: number; timingTaskId?: string; timingAction?: string } | null = null;
   private activeDraftLabel = 'Draft';
   private busy = false;
   private draftAbort: AbortController | null = null;
@@ -171,6 +195,7 @@ export class DraftingOverlayController {
       this.timingAvailabilityDispose = subscribeL0TimingAvailability((availability) => {
         this.timingAvailability = availability;
         this.renderTimingPanel();
+        this.renderDraftTiming();
       });
     }
     this.errorTaskDispose ??= subscribeErrorTaskState(() => this.syncErrorTaskButton());
@@ -340,10 +365,7 @@ export class DraftingOverlayController {
     if (!this.timingPanel) return;
     const availability = this.timingAvailability;
     const status = availability?.status ?? 'unavailable';
-    const progress = availability?.status === 'running' ? availability.progress : undefined;
-    const progressLabel = progress
-      ? `Timestamps… ${progress.completed}/${progress.total > 0 ? progress.total : '?'}`
-      : '';
+    const running = availability?.status === 'running' ? availability : undefined;
     const copyByStatus: Record<L0TimingAvailability['status'], string> = {
       available: 'Timestamps ready',
       unavailable: availability?.status === 'unavailable' && availability.error
@@ -354,11 +376,11 @@ export class DraftingOverlayController {
         availability?.status === 'queued'
           ? `Timestamps queued · #${availability.position}`
           : 'Timestamps queued',
-      running: progressLabel || 'Timestamps…',
+      running: formatOverallLabel('Timestamps', running?.overall?.fraction, running?.overall?.step),
       retrying: 'Timestamps… trying again'
     };
     const statusLabel = [
-      (availability?.validationOnly ?? progress?.validationOnly) ? PRIVATE_LOCAL_VALIDATION_NOTICE : '',
+      (availability?.validationOnly ?? running?.progress?.validationOnly) ? PRIVATE_LOCAL_VALIDATION_NOTICE : '',
       copyByStatus[status]
     ].filter(Boolean).join(' ');
     this.timingPanel.dataset.status = status;
@@ -370,27 +392,50 @@ export class DraftingOverlayController {
     const activity = this.timingPanel.querySelector<HTMLElement>('.bgd-timing-activity');
     if (activity) {
       activity.hidden = !loading;
-      const determinate = progress !== undefined && progress.total > 0;
-      activity.dataset.indeterminate = String(!determinate);
-      activity.setAttribute('role', 'progressbar');
-      activity.setAttribute('aria-label', statusLabel);
-      activity.removeAttribute('aria-hidden');
-      const fill = activity.querySelector<HTMLElement>('.bui-progress-fill');
-      if (determinate) {
-        const completed = Math.max(0, Math.min(progress.completed, progress.total));
-        activity.setAttribute('aria-valuemin', '0');
-        activity.setAttribute('aria-valuemax', String(progress.total));
-        activity.setAttribute('aria-valuenow', String(completed));
-        if (fill) fill.style.width = `${100 * completed / progress.total}%`;
-      } else {
-        activity.removeAttribute('aria-valuemin');
-        activity.removeAttribute('aria-valuemax');
-        activity.removeAttribute('aria-valuenow');
-        if (fill) fill.style.removeProperty('width');
-      }
+      renderProgressBar(activity, running?.overall?.fraction, statusLabel);
     }
     const retry = this.timingPanel.querySelector<HTMLButtonElement>('.bgd-timing-retry');
     if (retry) retry.hidden = status !== 'unavailable';
+  }
+
+  /** Starts a new draft operation: its bar is indeterminate until the first stage reports a value. */
+  private beginDraftProgress(stages: readonly DraftStage[]): void {
+    this.draftProgress = { stages };
+    const activity = this.overlay?.querySelector<HTMLElement>('.bgd-activity');
+    if (activity) renderProgressBar(activity, undefined, this.statusEl?.textContent ?? '');
+  }
+
+  /** Moves the draft bar to `stageFraction` of `stage` (held when undefined) and shows "action… N% · step". */
+  private advanceDraft(stage: DraftStage, stageFraction: number | undefined, action: string, step = ''): void {
+    const draft = this.draftProgress;
+    if (draft) {
+      const next = stageFraction === undefined ? undefined : draftOverallFraction(draft.stages, stage, stageFraction);
+      draft.fraction = holdOverall(draft.fraction, next);
+      if (stage !== 'timestamps') {
+        draft.timingTaskId = undefined;
+        draft.timingAction = undefined;
+      }
+    }
+    this.setDraftStatus(action, step);
+  }
+
+  /** Draft status text with the current overall percent; the draft bar shows the same value. */
+  private setDraftStatus(action: string, step = ''): void {
+    const label = formatOverallLabel(action, this.draftProgress?.fraction, step);
+    this.setStatus(label);
+    const activity = this.overlay?.querySelector<HTMLElement>('.bgd-activity');
+    if (activity) renderProgressBar(activity, this.draftProgress?.fraction, label);
+  }
+
+  /** While a draft waits for its timestamps, the timing run's overall progress drives the draft bar. */
+  private renderDraftTiming(): void {
+    const draft = this.draftProgress, availability = this.timingAvailability;
+    if (!draft?.timingAction || !availability || availability.taskId !== draft.timingTaskId) return;
+    const step = availability.status === 'running' ? availability.overall?.step
+      : availability.status === 'queued' ? `queued #${availability.position}`
+        : availability.status === 'retrying' ? 'trying again' : '';
+    this.advanceDraft('timestamps', availability.status === 'running' ? availability.overall?.fraction : undefined,
+      draft.timingAction, step);
   }
 
 
@@ -507,6 +552,7 @@ export class DraftingOverlayController {
     this.draftAbort?.abort(new DOMException('Draft cancelled', 'AbortError'));
     this.refinementPending = false;
     this.state = { capturedJob: null, draftResponse: null };
+    this.draftProgress = null;
     this.streamedRows = [];
     this.streamedSummary = null;
     this.clearAudioGuard();
@@ -637,7 +683,7 @@ export class DraftingOverlayController {
   }
 
   private async captureAudioTracksWithStatus(): Promise<CapturedAudioTrack[]> {
-    this.setStatus('Capturing audio…');
+    this.setDraftStatus('Capturing audio');
     const tracks = await captureAudioTracksForDrafting();
     this.logCapturedAudioTracks(tracks);
     return tracks;
@@ -814,12 +860,13 @@ export class DraftingOverlayController {
     this.streamedSummary = null;
     this.streamedCompletedRows = 0;
     this.streamedTotalRows = 0;
+    this.draftProgress = null;
     this.render();
 
     try {
       this.setBusy(true);
       this.setButtonState('loading', 'Drafting…');
-      this.setStatus('Reading transcript…');
+      this.setDraftStatus('Reading transcript');
 
       let capturedJob: TranscriptJob = { ...captureTranscriptJob(), audioDependent: false };
       if (capturedJob.readOnly) throw new Error('This transcript is read-only or still loading.');
@@ -828,6 +875,9 @@ export class DraftingOverlayController {
       this.state.capturedJob = capturedJob;
       if (capturedJob.taskScoped) this.dialogTask = { pathname: window.location.pathname, reviewActionId: capturedJob.jobId };
       this.streamedTotalRows = capturedJob.rows.length;
+      this.beginDraftProgress(shouldRunGoldLlmAfterL0(settings)
+        ? ['timestamps', 'drafting', 'writing', 'refining']
+        : ['timestamps', 'drafting', 'writing']);
       this.render();
 
       this.activeDraftLabel = isBrowserLocalMode(settings)
@@ -874,7 +924,7 @@ export class DraftingOverlayController {
     const pendingJob = { ...capturedJob, audioDependent: false };
     this.state.capturedJob = pendingJob;
     this.requireCurrentTask(pendingJob);
-    this.setStatus('Waiting for audio…');
+    this.setDraftStatus('Waiting for audio');
     const ready = await waitForAudioSelection(pendingJob, {
       signal: this.draftAbort?.signal,
       isCurrent: () => this.state.capturedJob === pendingJob
@@ -904,7 +954,7 @@ export class DraftingOverlayController {
     capturedJob: TranscriptJob,
     settings: ExtensionSettings
   ): Promise<TranscriptJob> {
-    this.setStatus('Checking Babel Helper…');
+    this.setDraftStatus('Checking Babel Helper');
     const helperConfirmed = await requireL0ReplacementConsumer(this.draftAbort?.signal);
     this.requireCurrentTask(capturedJob);
     if (!helperConfirmed) {
@@ -912,13 +962,19 @@ export class DraftingOverlayController {
     }
     capturedJob = await this.prepareSelectedAudio(capturedJob);
     await this.requireCurrentDraft(capturedJob, settings);
-    this.setStatus(isBrowserLocalMode(settings)
-      ? 'Preparing the model on this PC…'
-      : 'Preparing the model on the remote GPU…');
+    const timingAction = isBrowserLocalMode(settings)
+      ? 'Creating timestamps on this PC'
+      : 'Creating timestamps on the remote GPU';
+    if (this.draftProgress) {
+      this.draftProgress.timingTaskId = buildCanonicalTaskIdentity(capturedJob);
+      this.draftProgress.timingAction = timingAction;
+    }
+    this.setDraftStatus(timingAction);
+    this.renderDraftTiming();
     await waitForCurrentL0Timing(capturedJob, settings, this.draftAbort?.signal);
     const timingGeneration = getCurrentL0TimingGeneration();
     await this.requireCurrentDraft(capturedJob, settings, timingGeneration);
-    this.setStatus('Drafting…');
+    this.advanceDraft('drafting', 0, 'Drafting');
     const generated = await generateConfiguredL0Draft(settings, capturedJob);
     // LLM rows stay verbatim (the A/B that chose the LLM judged its raw output); CTC rows keep the ellipsis rule.
     const textModel = generated.models.e2e;
@@ -927,7 +983,7 @@ export class DraftingOverlayController {
       : { ...generated, rows: generated.rows.map((row) => ({ ...row, text: removeWordFinalEllipsis(row.text) })) };
     await this.requireCurrentDraft(capturedJob, settings, timingGeneration);
 
-    this.setStatus(`Writing ${response.rows.length} segments…`);
+    this.advanceDraft('writing', 0, `Writing ${response.rows.length} segments`);
     this.mutationBusy = true;
     this.setBusy(true);
     let created;
@@ -998,6 +1054,7 @@ export class DraftingOverlayController {
     if (this.busy || !this.refinementPending || !this.state.capturedJob) return;
     try {
       this.setBusy(true);
+      this.beginDraftProgress(['refining']);
       const settings = await loadSettings();
       await this.runRefinement(this.state.capturedJob, settings);
     } catch (error) {
@@ -1023,8 +1080,7 @@ export class DraftingOverlayController {
     }
     await this.requireCurrentDraft(capturedJob, settings);
     this.clearAudioGuard();
-    const streamStatusLabel = 'Refining';
-    this.setStatus(`Refining ${capturedJob.rows.length} segments…`);
+    this.advanceDraft('refining', 0, 'Refining', `${capturedJob.rows.length} segments`);
 
     const draftResponse = await generateDraftStream(settings.backendBaseUrl, {
       projectPreset: settings.projectPreset,
@@ -1039,7 +1095,7 @@ export class DraftingOverlayController {
       onStarted: ({ totalRows }) => {
         this.requireCurrentTask(capturedJob);
         this.streamedTotalRows = totalRows;
-        this.setStatus(`${streamStatusLabel}… 0/${totalRows}`);
+        this.advanceDraft('refining', 0, 'Refining', `0/${totalRows} segments`);
         this.render();
       },
       onRow: ({ row, completedRows, totalRows, summary }) => {
@@ -1053,7 +1109,8 @@ export class DraftingOverlayController {
         this.streamedCompletedRows = completedRows;
         this.streamedTotalRows = totalRows;
         this.streamedSummary = summary;
-        this.setStatus(`${streamStatusLabel}… ${completedRows}/${totalRows}`);
+        this.advanceDraft('refining', totalRows > 0 ? completedRows / totalRows : undefined, 'Refining',
+          `${completedRows}/${totalRows} segments`);
         this.render();
       },
       onDone: (response) => {
@@ -1065,7 +1122,7 @@ export class DraftingOverlayController {
       },
       onReconnect: () => {
         this.requireCurrentTask(capturedJob);
-        this.setStatus('Connection lost. Reconnecting…');
+        this.setDraftStatus('Refining', 'connection lost, reconnecting');
         this.render();
       }
     }, audioTracks, this.draftAbort?.signal);
@@ -1092,6 +1149,7 @@ export class DraftingOverlayController {
 
     try {
       this.setBusy(true);
+      this.beginDraftProgress(['refining']);
       this.setButtonState('loading', 'Retrying audio…');
       pending.capturedJob = await this.prepareSelectedAudio(pending.capturedJob);
       const audioTracks = await this.captureAudioTracksWithStatus();
@@ -1129,6 +1187,7 @@ export class DraftingOverlayController {
 
     try {
       this.setBusy(true);
+      this.beginDraftProgress(['refining']);
       this.setButtonState('loading', 'Drafting…');
       await this.generateDraftFromCapture(
         pending.capturedJob,

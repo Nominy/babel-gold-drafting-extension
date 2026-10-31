@@ -259,12 +259,22 @@ an event or interceptor is unavailable.
 
 Gold publishes its installed version on `<html data-babel-gold-drafting-version>` and
 the current task's startup word-timestamp status on `data-babel-gold-l0-timing`
-(shared `L0TimingStatus`: preparing, queued with position, running with real
-inference progress, retrying, available, or unavailable with an actionable reason).
+(shared `L0TimingStatus`: preparing, queued with position, running with progress,
+retrying, available, or unavailable with an actionable reason). Running progress is
+the whole run's overall value — `completed`/`total` are its percent of 100 (`unit: '%'`),
+`phase` the current sub-step in plain words (e.g. "decoding speaker 2"), `lane`/`model`
+the raw unit — so Helper's bar shows the same value as Gold's timestamp bar.
 Only the Original startup identity, or an enhanced identity that actually owns
 playback, is mirrored. A same-window `babel-gold-drafting:l0-timing-replay-request`
 reposts an already completed playback timing update from memory; it never looks up
 caches, captures audio or starts inference. Helper's startup check reads these.
+
+Every Gold progress bar (timestamps, draft, model download) and the volunteering status
+shows one value for the whole operation: it never decreases within the operation and, once
+determinate, never returns to indeterminate; only a new operation (new task, new
+download, retry) starts it again. Weighted phases, speaker lanes, rows and files are
+combined by `src/core/overall-progress.ts`; the text shows that percent and the current
+sub-step.
 
 ## Packaged ZipEnhancer runtime
 

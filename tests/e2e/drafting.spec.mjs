@@ -52,7 +52,7 @@ for (const extensions of [['gold'], ['helper', 'gold', 'review']]) {
       const original = await values(page);
       await babel.control({ routes: { [STREAM]: { eventDelayMs: 500 } } });
       await page.locator(WAND).click();
-      await expect(page.locator(`${OVERLAY} .bgd-status`)).toContainText(/Refining… \d+\/\d+/);
+      await expect(page.locator(`${OVERLAY} .bgd-status`)).toContainText(/Refining… \d+% · \d+\/\d+ segments/);
       await expect(page.getByRole('button', { name: 'Apply draft', exact: true })).toBeDisabled();
       expect(await values(page)).toEqual(original);
       await ready(page);
@@ -165,7 +165,7 @@ for (const extensions of [['gold'], ['helper', 'gold', 'review']]) {
       const original = await values(page);
       await babel.control({ routes: { [STREAM]: { eventDelayMs: 1500, times: 1 } } });
       await page.locator(WAND).click();
-      await expect(page.locator(`${OVERLAY} .bgd-status`)).toContainText(/Refining… \d+\/\d+/);
+      await expect(page.locator(`${OVERLAY} .bgd-status`)).toContainText(/Refining… \d+% · \d+\/\d+ segments/);
       await page.getByRole('button', { name: 'Close', exact: true }).click();
       await expect(page.locator(OVERLAY)).toBeHidden();
       await expect(page.locator(WAND)).toBeEnabled();

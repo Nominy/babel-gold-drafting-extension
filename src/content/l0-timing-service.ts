@@ -10,7 +10,8 @@ import { generateLocalL0Draft, generateLocalL0Timing, lookupLocalL0Timing, Local
 import type { L0TimingReceipt } from '../core/local-model-offscreen-protocol';
 import { isBrowserLocalMode, loadSettings, normalizeSettings, SETTINGS_STORAGE_KEY } from '../core/settings';
 import { buildCanonicalTaskIdentity, captureTranscriptJob, readTranscriptTaskIdentity } from '../core/transcript';
-import type { CapturedAudioTrack, ExtensionSettings, TranscriptJob } from '../core/types';
+import { advanceL0TimingOverall, overallPercent, type L0TimingOverall } from '../core/overall-progress';
+import type { CapturedAudioTrack, ExtensionSettings, LocalInferenceProgress, TranscriptJob } from '../core/types';
 import {
   getL0TimingAvailability,
   publishL0TimingAvailability,
@@ -295,8 +296,9 @@ export class L0TimingService {
         track.originalSource = track.source;
       }
       if (!(await this.verifyOwner(taskId, state))) return;
+      let laneCount: number;
       try {
-        prepareL0TimingTracks(job, audioTracks, { allowMissingPeer: true });
+        laneCount = prepareL0TimingTracks(job, audioTracks, { allowMissingPeer: true }).length;
       } catch (error) {
         if (job.audioVariantKey) throw error;
         state.audioWaitCount += 1;
@@ -305,17 +307,34 @@ export class L0TimingService {
         return;
       }
       state.audioWaitCount = 0;
+      // One overall bar per attempt; a retry is a new attempt and starts again from indeterminate.
+      const plan = {
+        laneCount,
+        // Remote servers always serve CTC text; This PC runs LFM3 unless CTC is forced (the 0.4.0 bundle default).
+        textDecoder: isBrowserLocalMode(settings) && settings.localTextDecoder !== 'ctc' ? 'llm' as const : 'ctc' as const
+      };
+      let overall: L0TimingOverall | undefined;
+      let latest: LocalInferenceProgress | undefined;
+      const publishRunning = (): void => {
+        publishL0TimingAvailability({ taskId, status: 'running', progress: latest,
+          overall: overall && { ...(overall.fraction === undefined ? {} : { fraction: overall.fraction }), step: overall.step } });
+      };
       const response = await this.dependencies.requestTiming(settings, job, audioTracks, {
         onQueueStatus: (status: L0TimingQueueStatus) => {
           if (!this.isOwnerCurrent(taskId, state)) return;
-          if (status.status === 'queued') {
+          // Once the bar is determinate it holds its value: queue polls never reset it to indeterminate.
+          if (overall?.fraction !== undefined) {
+            if (status.status !== 'completed') publishRunning();
+          } else if (status.status === 'queued') {
             publishL0TimingAvailability({ taskId, status: 'queued', position: status.position });
           } else if (status.status === 'running' || status.status === 'preparing') {
             publishL0TimingAvailability({ taskId, status: status.status });
           }
         },
         onInferenceProgress: progress => {
-          if (this.isOwnerCurrent(taskId, state)) publishL0TimingAvailability({ taskId, status: 'running', progress });
+          overall = advanceL0TimingOverall(overall, progress, plan);
+          latest = progress;
+          if (this.isOwnerCurrent(taskId, state)) publishRunning();
         }
       });
       if (!(await this.verifyOwner(taskId, state)) || response.taskId !== taskId) return;
@@ -574,13 +593,18 @@ export class L0TimingService {
     };
     if (availability.status === 'queued') status.position = availability.position;
     if (availability.status === 'running' && availability.progress) {
-      const { phase, completed, total, lane, model, unit } = availability.progress;
-      const progress: L0TimingStatusProgress = { phase };
-      if (completed !== undefined) progress.completed = completed;
-      if (total !== undefined) progress.total = total;
+      // Helper's task-setup dialog shows this as its bar: completed/total is the whole run's overall percent (the
+      // same value as Gold's own bar) and phase the current sub-step in plain words; lane/model name the raw unit.
+      const { phase, lane, model } = availability.progress;
+      const overall = availability.overall;
+      const progress: L0TimingStatusProgress = { phase: overall?.step || phase };
+      if (overall?.fraction !== undefined) {
+        progress.completed = overallPercent(overall.fraction);
+        progress.total = 100;
+        progress.unit = '%';
+      }
       if (lane !== undefined) progress.lane = lane;
       if (model !== undefined) progress.model = model;
-      if (unit !== undefined) progress.unit = unit;
       if (isL0TimingStatusProgress(progress)) status.progress = progress;
     }
     if (availability.status === 'unavailable') {

@@ -21,6 +21,7 @@ import {
   type CachedBundleDescriptor
 } from '../core/local-model-bundle';
 import { testLocalModelSample } from '../core/local-model-client';
+import { formatOverallLabel, holdOverall, modelDownloadFraction, overallPercent } from '../core/overall-progress';
 import type { LocalModelSampleTestResult } from '../core/local-model-offscreen-protocol';
 import type { ExtensionSettings } from '../core/types';
 import type { VolunteerStatus } from '../core/volunteer-protocol';
@@ -151,7 +152,8 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
   };
   let localModelOperationRunning = false;
   let localModelDownloadController: AbortController | undefined;
-  let localModelPhase: LocalModelProgress['phase'];
+  /** Overall value shown for the current install; reset only when a new install starts. */
+  let localModelDownloadFraction: number | undefined;
   let localModelNotice = '';
   let localModelNoticeIsError = false;
   let localModelTestSucceeded = false;
@@ -168,10 +170,17 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     localModelSuppliedTestButton.disabled = localModelOperationRunning || localModelStatus.state !== 'ready';
     saveButton.disabled = localModelOperationRunning;
     executionLocationSelect.disabled = localModelOperationRunning;
-    const showProgress = localModelStatus.state === 'downloading' && localModelStatus.totalBytes > 0;
-    localModelProgress.hidden = !showProgress;
-    localModelProgress.max = Math.max(localModelStatus.totalBytes, 1);
-    localModelProgress.value = Math.min(localModelStatus.completedBytes, localModelProgress.max);
+    const downloading = localModelStatus.state === 'downloading';
+    if (downloading) {
+      localModelDownloadFraction = holdOverall(localModelDownloadFraction, modelDownloadFraction(localModelStatus));
+    }
+    localModelProgress.hidden = !downloading;
+    localModelProgress.max = 100;
+    if (downloading && localModelDownloadFraction !== undefined) {
+      localModelProgress.value = overallPercent(localModelDownloadFraction);
+    } else {
+      localModelProgress.removeAttribute('value');
+    }
     const statusIsError = localModelNoticeIsError || localModelStatus.state === 'error';
     localModelStatusElement.setAttribute('role', statusIsError ? 'alert' : 'status');
     localModelStatusElement.setAttribute('aria-live', statusIsError ? 'assertive' : 'polite');
@@ -181,10 +190,11 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
       localModelStatusElement.textContent =
         `Models ready (${formatByteCount(localModelStatus.totalBytes)}). ` +
         (localModelStatus.tested ? 'Test passed.' : 'Run a test before use.');
-    } else if (localModelStatus.state === 'downloading') {
-      localModelStatusElement.textContent =
-        `${localModelPhase === 'verifying' ? 'Verifying' : localModelPhase === 'saving' ? 'Saving' : 'Downloading'} ${formatByteCount(localModelStatus.completedBytes)} of ` +
-        `${formatByteCount(localModelStatus.totalBytes)}…`;
+    } else if (downloading) {
+      const { completedBytes, totalBytes } = localModelStatus;
+      localModelStatusElement.textContent = formatOverallLabel('Downloading models', localModelDownloadFraction,
+        totalBytes <= 0 ? '' : completedBytes >= totalBytes ? 'finishing'
+          : `${formatByteCount(completedBytes)} of ${formatByteCount(totalBytes)}`);
     } else if (localModelStatus.state === 'stopped') {
       localModelStatusElement.textContent =
         'Download stopped. Click Download to resume.';
@@ -329,7 +339,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     localModelOperationRunning = true;
     const controller = new AbortController();
     localModelDownloadController = controller;
-    localModelPhase = 'downloading';
+    localModelDownloadFraction = undefined;
     localModelNotice = '';
     localModelNoticeIsError = false;
     localModelStatus = { state: 'downloading', completedBytes: 0, totalBytes: 0 };
@@ -343,7 +353,6 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
         void refreshVolunteerStatus();
         return setupLocalModels(LOCAL_MODEL_BASE_URL, (progress: LocalModelProgress) => {
           localModelStatus = { state: 'downloading', ...progress };
-          localModelPhase = progress.phase;
           renderLocalModelControls();
         }, controller.signal);
       })
