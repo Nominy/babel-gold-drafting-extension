@@ -619,6 +619,27 @@ test('uploads do not initialize runtime and reject duplicates, malformed chunks,
   assert.equal(runtimeLoads, 0);
 });
 
+test('a request queued behind long inference keeps its uploaded audio past the stale-transfer window', async () => {
+  let timestamp = 0;
+  const host = createLocalModelHost(async () => ({
+    isLocalTimingCurrent: async () => true,
+    generateLocalL0Timing: async () => timingResult,
+    generateLocalL0DraftFromTiming: async () => draftResult,
+    generateLocalL0SegmentDraft: async () => 'segment'
+  }), { now: () => timestamp, staleTransferMs: 100 });
+  const uploaded = await uploadBlob(host, 'queued-audio', audioTracks[0].blob);
+  const { promise: blocker, resolve: unblock } = Promise.withResolvers<void>();
+  const running = host.runExclusive(() => blocker);
+  const queued = host.handleRequest({ ...timingRequest('queued-timing', uploaded.audioTransferId), target: 'offscreen' });
+  timestamp = 1_000;
+  // A newer upload sweeps stale transfers while the timing request still waits for the queue.
+  await uploadBlob(host, 'later-audio', new Blob([new Uint8Array([1])]));
+  unblock();
+  await running;
+  const response = await queued;
+  assert.equal(response.ok, true, response.ok ? '' : response.error.message);
+});
+
 test('protocol rejects legacy whole-Blob/data-URL requests and audio chunks above 512 KiB', () => {
   const oldBlobRequest = {
     type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,

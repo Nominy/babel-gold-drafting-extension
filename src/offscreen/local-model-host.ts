@@ -96,6 +96,8 @@ type CompleteAudioTransfer = {
 
 type AudioTransfer = PendingAudioTransfer | CompleteAudioTransfer;
 
+type ExecutableRequest = Exclude<LocalModelOffscreenRequest, LocalModelUploadRequest | LocalModelDownloadRequest | LocalModelReleaseRequest>;
+
 type OutputAudioTransfer = {
   bytes: Uint8Array<ArrayBuffer>;
   trackId: string;
@@ -126,6 +128,8 @@ export function createLocalModelHost(
   const outputs = new Map<string, OutputAudioTransfer>();
   const timings = new Map<string, L0TimingResponse>();
   let bufferedBytes = 0;
+  // Uploaded inputs owned by queued or in-flight requests; stale cleanup must never take them.
+  const admittedTransfers = new Map<string, number>();
   let inferenceTail: Promise<void> = Promise.resolve();
 
   function discardOutput(transferId: string): void {
@@ -165,7 +169,7 @@ export function createLocalModelHost(
 
   function cleanStaleTransfers(timestamp: number): void {
     for (const [transferId, transfer] of transfers) {
-      if (timestamp - transfer.updatedAt >= staleTransferMs) {
+      if (!admittedTransfers.has(transferId) && timestamp - transfer.updatedAt >= staleTransferMs) {
         discardTransfer(transferId, transfer);
       }
     }
@@ -282,8 +286,16 @@ export function createLocalModelHost(
     }
   }
 
+  function requestTransferIds(request: ExecutableRequest): string[] {
+    if (request.operation === 'timing' || request.operation === 'enhanceAudio') {
+      return request.audioTracks.flatMap(track =>
+        track.originalAudioTransferId ? [track.audioTransferId, track.originalAudioTransferId] : [track.audioTransferId]);
+    }
+    return request.operation === 'sampleTest' ? [request.audioTrack.audioTransferId] : [];
+  }
+
   async function execute(
-    request: Exclude<LocalModelOffscreenRequest, LocalModelUploadRequest | LocalModelDownloadRequest | LocalModelReleaseRequest>,
+    request: ExecutableRequest,
     enhancementOptions?: AudioEnhancementRunOptions
   ): Promise<LocalModelOffscreenResponse> {
     cleanStaleTransfers(now());
@@ -425,11 +437,7 @@ export function createLocalModelHost(
         error instanceof LocalTimingUnavailableError ? 'timing-unavailable' : 'inference-failed';
       return createLocalModelFailure(request, code, error);
     } finally {
-      if (request.operation === 'timing' || request.operation === 'enhanceAudio') {
-        consumeTransfers(request.audioTracks.flatMap(track =>
-          track.originalAudioTransferId ? [track.audioTransferId, track.originalAudioTransferId] : [track.audioTransferId]));
-      }
-      if (request.operation === 'sampleTest') consumeTransfers([request.audioTrack.audioTransferId]);
+      consumeTransfers(requestTransferIds(request));
     }
   }
 
@@ -457,10 +465,14 @@ export function createLocalModelHost(
         return Promise.resolve(createLocalModelFailure(request, 'invalid-request', error));
       }
     }
-    if (request.operation === 'enhanceAudio') {
+    const transferIds = requestTransferIds(request);
+    for (const transferId of transferIds) admittedTransfers.set(transferId, (admittedTransfers.get(transferId) ?? 0) + 1);
+    try {
+      if (request.operation !== 'enhanceAudio') return await runExclusive(() => execute(request));
+      let enhancementOptions: AudioEnhancementRunOptions;
       try {
         const settings = await (options.loadSettings ?? loadVolunteerSettings)();
-        const enhancementOptions: AudioEnhancementRunOptions = {
+        enhancementOptions = {
           backend: settings.audioEnhancementBackend, allowRemote: settings.mode !== 'local',
           swarmBaseUrl: settings.l0CustomBaseUrl, runLocal: runExclusive
         };
@@ -471,14 +483,19 @@ export function createLocalModelHost(
           progress: { phase: 'queued', trackId: request.audioTracks[0].trackId,
             trackIndex: 0, trackCount: request.audioTracks.length, completedChunks: 0, totalChunks: 0 }
         });
-        // The runtime acquires host admission only on a local cache miss.
-        return execute(request, enhancementOptions);
       } catch (error) {
-        consumeTransfers(request.audioTracks.map((track) => track.audioTransferId));
+        consumeTransfers(transferIds);
         return createLocalModelFailure(request, 'offscreen-unavailable', error);
       }
+      // The runtime acquires host admission only on a local cache miss.
+      return await execute(request, enhancementOptions);
+    } finally {
+      for (const transferId of transferIds) {
+        const owners = admittedTransfers.get(transferId)! - 1;
+        if (owners) admittedTransfers.set(transferId, owners);
+        else admittedTransfers.delete(transferId);
+      }
     }
-    return runExclusive(() => execute(request));
   }
 
   return { handleRequest, runExclusive };
