@@ -344,7 +344,14 @@ async function handleBrokerRequest(
       index: 0
     };
     await waitForCurrentL0Timing(captureTranscriptJob(), settings);
-    if (!isConnected() || !isCurrentAudioTask(message.taskId)) {
+    const timingGeneration = getCurrentL0TimingGeneration();
+    // Same ownership rule as Simple/Local: a mode, engine or timing change discards the pending result.
+    const isCurrent = async () => {
+      if (!isConnected() || !isCurrentAudioTask(message.taskId) || getCurrentL0TimingGeneration() !== timingGeneration) return false;
+      const saved = await loadSettings();
+      return saved.mode === settings.mode && saved.localModelsEnabled === settings.localModelsEnabled;
+    };
+    if (!(await isCurrent())) {
       return brokerError('stale-task', 'The selected audio task changed while preparing L0 transcription.', false);
     }
     if (emit) {
@@ -363,8 +370,8 @@ async function handleBrokerRequest(
       () => generateConfiguredL0SegmentText(settings, message.taskId, targetRow),
       isBrowserLocalMode(settings) ? 'local WebGPU C-denoise' : 'Gold Drafting backend'
     );
-    if (!isConnected() || !isCurrentAudioTask(message.taskId)) {
-      return brokerError('stale-task', 'The transcript task changed before L0 drafting completed.', false);
+    if (!(await isCurrent())) {
+      return brokerError('stale-task', 'The transcript task or drafting mode changed before L0 drafting completed.', false);
     }
     return {
       ok: true,
