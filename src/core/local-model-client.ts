@@ -50,6 +50,11 @@ function nextRequestId(operation: LocalModelOperation): string {
   return `local-model:${operation}:${randomId || `${Date.now()}:${requestSequence}`}`;
 }
 
+function envelope<O extends LocalModelOperation>(operation: O, requestId = nextRequestId(operation)) {
+  return { type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
+    target: 'background', requestId, operation } as const;
+}
+
 export class LocalModelBridgeError extends Error {
   readonly code: string;
   readonly operation: LocalModelOperation;
@@ -124,6 +129,11 @@ export function createLocalModelClient(
     return response.result as T;
   }
 
+  // Best-effort: the host also expires retained transfers when a context disappears.
+  async function releaseTransfers(transferIds: string[]): Promise<void> {
+    if (transferIds.length) await request({ ...envelope('release'), transferIds }).catch(() => undefined);
+  }
+
   /**
    * Streams a Blob as index-addressed chunks with at most
    * LOCAL_MODEL_UPLOAD_MAX_IN_FLIGHT_CHUNKS unacknowledged at once; the host
@@ -147,11 +157,7 @@ export function createLocalModelClient(
           const bytes = new Uint8Array(await blob.slice(start, Math.min(start + LOCAL_MODEL_AUDIO_CHUNK_BYTES, blob.size)).arrayBuffer());
           if (failure) return;
           const message: LocalModelUploadRequest = {
-            type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
-            version: LOCAL_MODEL_OFFSCREEN_VERSION,
-            target: 'background',
-            requestId: nextRequestId('upload'),
-            operation: 'upload',
+            ...envelope('upload'),
             transferId,
             chunkIndex,
             chunkCount,
@@ -230,21 +236,14 @@ export function createLocalModelClient(
       try {
         const audioTransferId = await uploadAudioBlob(audio, 'sampleTest', transferIds);
         const message: LocalModelSampleTestRequest = {
-          type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
-          version: LOCAL_MODEL_OFFSCREEN_VERSION,
-          target: 'background',
-          requestId: nextRequestId('sampleTest'),
-          operation: 'sampleTest',
+          ...envelope('sampleTest'),
           audioTrack: { trackId: 'test', source: 'selected-test', audioTransferId, mimeType: audio.type },
           maxDurationSeconds: options.maxDurationSeconds,
           ...(options.requireTestedBundle ? { requireTestedBundle: true } : {})
         };
         return await request<LocalModelSampleTestResult>(message);
       } finally {
-        if (transferIds.length) await request({
-          type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
-          target: 'background', requestId: nextRequestId('release'), operation: 'release', transferIds
-        }).catch(() => undefined);
+        await releaseTransfers(transferIds);
       }
     },
 
@@ -260,8 +259,7 @@ export function createLocalModelClient(
       try {
         assertCurrent();
         const message: LocalModelEnhanceAudioRequest = {
-          type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
-          target: 'background', requestId: nextRequestId('enhanceAudio'), operation: 'enhanceAudio',
+          ...envelope('enhanceAudio'),
           taskId, audioTracks: await uploadCapturedAudioTracks(audioTracks, 'enhanceAudio', transferIds)
         };
         assertCurrent();
@@ -293,9 +291,7 @@ export function createLocalModelClient(
           for (let chunkIndex = 0; chunkIndex < track.chunkCount; chunkIndex++) {
             assertCurrent();
             const chunk = await request<AudioEnhancementChunk>({
-              type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
-              target: 'background', requestId: nextRequestId('download'), operation: 'download',
-              transferId: track.audioTransferId, chunkIndex
+              ...envelope('download'), transferId: track.audioTransferId, chunkIndex
             });
             assertCurrent();
             if (chunk.trackId !== track.trackId || chunk.chunkCount !== track.chunkCount ||
@@ -306,10 +302,7 @@ export function createLocalModelClient(
         assertCurrent();
         return { ...enhanced, tracks: enhanced.tracks.map(({ audioTransferId: _transferId, ...metadata }) => metadata) };
       } finally {
-        if (transferIds.length) await request({
-          type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
-          target: 'background', requestId: nextRequestId('release'), operation: 'release', transferIds
-        }).catch(() => undefined); // The host also expires retained transfers when a context disappears.
+        await releaseTransfers(transferIds);
       }
     },
 
@@ -329,11 +322,7 @@ export function createLocalModelClient(
       });
       try {
         const message: LocalModelTimingRequest = {
-          type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
-          version: LOCAL_MODEL_OFFSCREEN_VERSION,
-          target: 'background',
-          requestId,
-          operation: 'timing',
+          ...envelope('timing', requestId),
           settings,
           job,
           audioTracks: await uploadCapturedAudioTracks(audioTracks, 'timing', transferIds)
@@ -344,10 +333,7 @@ export function createLocalModelClient(
         return result;
       } catch (error) {
         // A failure halfway through paired selected/original upload must not retain large orphaned buffers.
-        if (transferIds.length) await request({
-          type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION, target: 'background',
-          requestId: nextRequestId('release'), operation: 'release', transferIds
-        }).catch(() => undefined);
+        await releaseTransfers(transferIds);
         throw error;
       } finally {
         disposeProgress();
@@ -357,11 +343,7 @@ export function createLocalModelClient(
     /** Validated host cache read for this exact task identity; never captures or uploads audio. */
     async lookupLocalL0Timing(taskId: string): Promise<L0TimingReceipt | null> {
       const message: LocalModelLookupRequest = {
-        type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
-        version: LOCAL_MODEL_OFFSCREEN_VERSION,
-        target: 'background',
-        requestId: nextRequestId('lookup'),
-        operation: 'lookup',
+        ...envelope('lookup'),
         taskId
       };
       return request<L0TimingReceipt | null>(message);
@@ -372,11 +354,7 @@ export function createLocalModelClient(
       job: TranscriptJob
     ): Promise<L0DraftResponse> {
       const message: LocalModelDraftRequest = {
-        type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
-        version: LOCAL_MODEL_OFFSCREEN_VERSION,
-        target: 'background',
-        requestId: nextRequestId('draft'),
-        operation: 'draft',
+        ...envelope('draft'),
         settings,
         taskId: buildCanonicalTaskIdentity(job)
       };
@@ -389,11 +367,7 @@ export function createLocalModelClient(
       row: TranscriptRow
     ): Promise<string> {
       const message: LocalModelSegmentRequest = {
-        type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
-        version: LOCAL_MODEL_OFFSCREEN_VERSION,
-        target: 'background',
-        requestId: nextRequestId('segment'),
-        operation: 'segment',
+        ...envelope('segment'),
         settings,
         taskId,
         row

@@ -18,7 +18,8 @@ export const LOCAL_MODEL_UPLOAD_MAX_IN_FLIGHT_CHUNKS = 4;
 export const LOCAL_MODEL_MAX_BUFFERED_AUDIO_BYTES = 512 * 1024 * 1024;
 export const LOCAL_MODEL_AUDIO_TRANSFER_STALE_MS = 10 * 60 * 1000;
 
-export type LocalModelOperation = 'upload' | 'timing' | 'lookup' | 'draft' | 'segment' | 'sampleTest' | 'enhanceAudio' | 'download' | 'release';
+const LOCAL_MODEL_OPERATIONS = ['upload', 'timing', 'lookup', 'draft', 'segment', 'sampleTest', 'enhanceAudio', 'download', 'release'] as const;
+export type LocalModelOperation = typeof LOCAL_MODEL_OPERATIONS[number];
 
 /**
  * The content-facing result of Local timing: ownership identity and the lane
@@ -305,6 +306,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
 function isFiniteNumberOrNull(value: unknown): value is number | null {
   return value === null || (typeof value === 'number' && Number.isFinite(value));
 }
@@ -335,16 +340,15 @@ function isWireCapturedAudioTrack(value: unknown): value is WireCapturedAudioTra
     isRecord(value) &&
     !('blob' in value) &&
     !('audioDataUrl' in value) &&
-    typeof value.trackId === 'string' && value.trackId.length > 0 &&
+    isNonEmptyString(value.trackId) &&
     (value.speakerKey === undefined || typeof value.speakerKey === 'string') &&
     (value.trackLabel === undefined || typeof value.trackLabel === 'string') &&
     typeof value.source === 'string' &&
-    typeof value.audioTransferId === 'string' &&
-    value.audioTransferId.length > 0 &&
+    isNonEmptyString(value.audioTransferId) &&
     typeof value.mimeType === 'string' &&
     (value.originalAudioTransferId === undefined
       ? value.originalMimeType === undefined && value.originalSource === undefined
-      : typeof value.originalAudioTransferId === 'string' && value.originalAudioTransferId.length > 0 &&
+      : isNonEmptyString(value.originalAudioTransferId) &&
         typeof value.originalMimeType === 'string' && typeof value.originalSource === 'string')
   );
 }
@@ -358,17 +362,8 @@ function hasValidEnvelope(value: Record<string, unknown>): boolean {
     value.type === LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE &&
     value.version === LOCAL_MODEL_OFFSCREEN_VERSION &&
     (value.target === 'background' || value.target === 'offscreen') &&
-    typeof value.requestId === 'string' &&
-    value.requestId.length > 0 &&
-    (value.operation === 'upload' ||
-      value.operation === 'timing' ||
-      value.operation === 'lookup' ||
-      value.operation === 'draft' ||
-      value.operation === 'segment' ||
-      value.operation === 'sampleTest' ||
-      value.operation === 'enhanceAudio' ||
-      value.operation === 'download' ||
-      value.operation === 'release')
+    isNonEmptyString(value.requestId) &&
+    (LOCAL_MODEL_OPERATIONS as readonly unknown[]).includes(value.operation)
   );
 }
 
@@ -408,30 +403,22 @@ export function isLocalModelOffscreenRequest(
   }
   if (value.operation === 'upload') return isUploadRequest(value);
   if (value.operation === 'release') return Array.isArray(value.transferIds) &&
-    value.transferIds.length <= 64 && value.transferIds.every((id) => typeof id === 'string' && id.length > 0);
-  if (value.operation === 'download') return typeof value.transferId === 'string' && value.transferId.length > 0 &&
+    value.transferIds.length <= 64 && value.transferIds.every(isNonEmptyString);
+  if (value.operation === 'download') return isNonEmptyString(value.transferId) &&
     Number.isSafeInteger(value.chunkIndex) && (value.chunkIndex as number) >= 0;
-  if (value.operation === 'enhanceAudio') return typeof value.taskId === 'string' && value.taskId.length > 0 &&
+  if (value.operation === 'enhanceAudio') return isNonEmptyString(value.taskId) &&
     Array.isArray(value.audioTracks) && value.audioTracks.length > 0 && value.audioTracks.length <= 2 &&
     value.audioTracks.every(isWireCapturedAudioTrack) &&
     new Set(value.audioTracks.map((track) => track.trackId)).size === value.audioTracks.length;
-  if (value.operation === 'lookup') return typeof value.taskId === 'string' && value.taskId.length > 0;
+  if (value.operation === 'lookup') return isNonEmptyString(value.taskId);
   if (value.operation === 'sampleTest') return isWireCapturedAudioTrack(value.audioTrack) &&
     value.audioTrack.originalAudioTransferId === undefined &&
     typeof value.maxDurationSeconds === 'number' && Number.isFinite(value.maxDurationSeconds) &&
     value.maxDurationSeconds > 0 && value.maxDurationSeconds <= 15 &&
     (value.requireTestedBundle === undefined || typeof value.requireTestedBundle === 'boolean');
   if (!isSettings(value.settings)) return false;
-  if (value.operation === 'segment') {
-    return (
-      typeof value.taskId === 'string' &&
-      value.taskId.length > 0 &&
-      isTranscriptRow(value.row)
-    );
-  }
-  if (value.operation === 'draft') {
-    return typeof value.taskId === 'string' && value.taskId.length > 0 && !('audioTracks' in value);
-  }
+  if (value.operation === 'segment') return isNonEmptyString(value.taskId) && isTranscriptRow(value.row);
+  if (value.operation === 'draft') return isNonEmptyString(value.taskId) && !('audioTracks' in value);
   return (
     isTranscriptJob(value.job) &&
     Array.isArray(value.audioTracks) &&
@@ -439,19 +426,22 @@ export function isLocalModelOffscreenRequest(
   );
 }
 
+/** Shared progress-event envelope: offscreen → background → content. */
+function isProgressEnvelope(value: unknown, event: string, operation: LocalModelOperation, target?: 'background' | 'content'): value is Record<string, unknown> {
+  return isRecord(value) && value.type === LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE &&
+    value.version === LOCAL_MODEL_OFFSCREEN_VERSION && value.event === event && value.operation === operation &&
+    (value.target === 'background' || value.target === 'content') && (target === undefined || value.target === target) &&
+    isNonEmptyString(value.requestId) && isNonEmptyString(value.taskId);
+}
+
 export function isLocalModelTimingProgress(
   value: unknown,
   target?: LocalModelTimingProgressMessage['target'],
   request?: LocalModelTimingRequest
 ): value is LocalModelTimingProgressMessage {
-  if (!isRecord(value) || value.type !== LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE ||
-      value.version !== LOCAL_MODEL_OFFSCREEN_VERSION || value.event !== 'timing-progress' ||
-      value.operation !== 'timing' || (value.target !== 'background' && value.target !== 'content') ||
-      target !== undefined && value.target !== target ||
-      typeof value.requestId !== 'string' || !value.requestId || typeof value.taskId !== 'string' || !value.taskId ||
-      !isRecord(value.progress)) return false;
+  if (!isProgressEnvelope(value, 'timing-progress', 'timing', target) || !isRecord(value.progress)) return false;
   const progress = value.progress;
-  if (typeof progress.phase !== 'string' || !progress.phase ||
+  if (!isNonEmptyString(progress.phase) ||
       !Number.isSafeInteger(progress.completed) || (progress.completed as number) < 0 ||
       !Number.isSafeInteger(progress.total) || (progress.total as number) < 0 ||
       (progress.total as number) > 0 && (progress.completed as number) > (progress.total as number) ||
@@ -466,12 +456,7 @@ export function isLocalModelEnhancementProgress(
   target?: LocalModelEnhancementProgressMessage['target'],
   request?: LocalModelEnhanceAudioRequest
 ): value is LocalModelEnhancementProgressMessage {
-  if (!isRecord(value) || value.type !== LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE ||
-    value.version !== LOCAL_MODEL_OFFSCREEN_VERSION || value.event !== 'enhancement-progress' ||
-    value.operation !== 'enhanceAudio' || (value.target !== 'background' && value.target !== 'content') ||
-    (target !== undefined && value.target !== target) ||
-    typeof value.requestId !== 'string' || !value.requestId ||
-    typeof value.taskId !== 'string' || !value.taskId ||
+  if (!isProgressEnvelope(value, 'enhancement-progress', 'enhanceAudio', target) ||
     Object.keys(value).some((key) => !['type', 'version', 'target', 'event', 'operation', 'requestId', 'taskId', 'progress'].includes(key)) ||
     !isAudioEnhancementProgress(value.progress) ||
     Object.keys(value.progress).some((key) => !['phase', 'trackId', 'trackIndex', 'trackCount', 'completedChunks', 'totalChunks', 'backend', 'backendReason'].includes(key))) {
@@ -554,8 +539,7 @@ export function isLocalModelOffscreenResponse(
         value.error.code === 'timing-unavailable' ||
         value.error.code === 'inference-failed') &&
       typeof value.error.name === 'string' &&
-      typeof value.error.message === 'string' &&
-      value.error.message.length > 0
+      isNonEmptyString(value.error.message)
     );
   }
   if (request.operation === 'upload') {
@@ -583,7 +567,7 @@ export function isLocalModelOffscreenResponse(
     const result = value.result;
     return isRecord(result) && result.ok === true && (result.provider === 'browser-local' || result.provider === 'swarm') &&
       Object.keys(value).every((key) => ['type', 'version', 'requestId', 'operation', 'ok', 'result'].includes(key)) &&
-      result.taskId === request.taskId && typeof result.model === 'string' && result.model.length > 0 &&
+      result.taskId === request.taskId && isNonEmptyString(result.model) &&
       typeof result.modelSha256 === 'string' && /^[a-f0-9]{64}$/.test(result.modelSha256) &&
       Object.keys(result).every((key) => ['ok', 'provider', 'taskId', 'model', 'modelSha256', 'tracks', 'cacheStatus', 'cacheMessage'].includes(key)) &&
       (result.cacheStatus === undefined || result.cacheStatus === 'hit' || result.cacheStatus === 'stored' || result.cacheStatus === 'unavailable') &&
@@ -600,7 +584,7 @@ export function isLocalModelOffscreenResponse(
         typeof track.wavSha256 === 'string' && /^[a-f0-9]{64}$/.test(track.wavSha256) &&
         track.totalBytes === 44 + (track.frameCount as number) * 2 &&
         track.chunkCount === Math.ceil((track.totalBytes as number) / LOCAL_MODEL_AUDIO_CHUNK_BYTES) &&
-        typeof track.audioTransferId === 'string' && track.audioTransferId.length > 0);
+        isNonEmptyString(track.audioTransferId));
   }
   if (request.operation === 'sampleTest') {
     const result = value.result;
