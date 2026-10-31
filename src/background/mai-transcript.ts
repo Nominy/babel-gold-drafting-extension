@@ -1,5 +1,6 @@
 import { MaiError } from '../core/mai-protocol';
 import type { L0DraftRow, L0TimingTrack } from '../core/types';
+import { sha256Hex } from '../core/sha256';
 import type { MaiPcmAudio } from './mai-audio';
 
 export interface MaiNativeWord { word: string; start: number; end: number }
@@ -152,8 +153,7 @@ export async function buildMaiLaneResult(
     const endSeconds = words[last - 1].endSeconds;
     const startSample = Math.round(startSeconds * audio.sampleRate);
     const endSample = Math.round(endSeconds * audio.sampleRate);
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([taskId, lane, audio.pcmSha256, startSample, endSample])));
-    const id = `mai:${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+    const id = `mai:${await sha256Hex(new TextEncoder().encode(JSON.stringify([taskId, lane, audio.pcmSha256, startSample, endSample])))}`;
     rows.push({ id, lane, startSeconds, endSeconds, text: words.slice(first, last).map((word) => word.nativeText).join('') });
     first = last;
   }

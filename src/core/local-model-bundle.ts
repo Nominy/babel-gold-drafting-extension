@@ -4,6 +4,7 @@ import {
   openCachedModelFile, storeModelFileChunks, verifyModelResponse,
   type ModelCacheProgress
 } from './local-model-file-cache';
+import { sha256Hex } from './sha256';
 export const LOCAL_MODEL_CACHE_NAME = 'babel-gold-local-models';
 declare const __BABEL_PRIVATE_BUNDLE_EVALUATION__: boolean;
 const PRIVATE_BUNDLE_EVALUATION = typeof __BABEL_PRIVATE_BUNDLE_EVALUATION__ !== 'undefined' && __BABEL_PRIVATE_BUNDLE_EVALUATION__;
@@ -608,14 +609,6 @@ async function clearStatus(operationId?: string): Promise<void> {
 async function clearStaleDownload(status: StoredStatus): Promise<void> {
   // Keep verified files for an explicitly requested retry; never activate a partial cache.
   await clearStatus(status.operationId);
-}
-
-async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
-  if (!globalThis.crypto?.subtle) {
-    throw new Error('Web Crypto SHA-256 is unavailable');
-  }
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 function throwIfInstallStopped(signal?: AbortSignal): void {

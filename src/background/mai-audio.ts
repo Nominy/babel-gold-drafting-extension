@@ -1,4 +1,5 @@
 import { MaiError } from '../core/mai-protocol';
+import { sha256Hex } from '../core/sha256';
 
 export const MAI_PROVIDER_AUDIO_BYTES = 24 * 1024 * 1024;
 const MAI_CHUNK_SECONDS = 180;
@@ -63,8 +64,7 @@ export async function parseMaiPcmWav(bytes: Uint8Array<ArrayBuffer>): Promise<Ma
     throw new MaiError('invalid-audio', 'WAV has no complete PCM frames.');
   }
   const pcm = bytes.subarray(dataOffset, dataOffset + dataLength);
-  const digest = await crypto.subtle.digest('SHA-256', pcm);
-  const pcmSha256 = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  const pcmSha256 = await sha256Hex(pcm);
   const frameCount = dataLength / blockAlign;
   return { bytes, pcm, sampleRate, channels, blockAlign, frameCount, durationSeconds: frameCount / sampleRate, pcmSha256 };
 }

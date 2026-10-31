@@ -1,4 +1,5 @@
 import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex as hex } from './sha256';
 
 export const MODEL_CACHE_CHUNK_BYTES = 16 * 1024 * 1024;
 const STORAGE_HEADER = 'x-babel-model-storage';
@@ -20,10 +21,6 @@ export interface ModelCacheProgress {
   phase: 'downloading' | 'verifying' | 'saving';
   fileBytes: number;
   fileTotalBytes: number;
-}
-
-function hex(bytes: Uint8Array): string {
-  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 function chunkUrl(file: ModelCacheFile, index: number): string {
   // Content-addressed local CacheStorage keys, never network requests.

@@ -10,6 +10,7 @@ import { createLocalModelClient } from '../core/local-model-client';
 import type { LocalTranscriptResult } from '../core/local-model-runtime';
 import { sendLocalModelFromBackground } from './local-model-offscreen';
 import { createMaiResultStore, type MaiStore } from './mai-store';
+import { sha256Hex } from '../core/sha256';
 
 export const ERROR_TASK_LOCAL_MODEL = 'gigaam-v3';
 export const ERROR_TASK_CLEF_MODEL = 'cloudflare/clef-omni';
@@ -366,8 +367,7 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
           request.comparison.machineText, request.comparison.machineSpanStart, request.comparison.machineSpanEnd,
           ...(request.operation === 'draft' ? [request.comparison.styleGuide!.projectId, request.comparison.styleGuide!.id,
             request.comparison.styleGuide!.version, request.comparison.styleGuide!.createdAt] : [])] : null]);
-      const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(signature));
-      const key = `${SCHEMA_VERSION}:${Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+      const key = `${SCHEMA_VERSION}:${await sha256Hex(new TextEncoder().encode(signature))}`;
       if (options.signal?.aborted) throw new ErrorTaskError('cancelled', 'Request cancelled before provider dispatch.');
       let flight = flights.get(key);
       if (!flight) {
