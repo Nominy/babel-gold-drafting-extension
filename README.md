@@ -115,7 +115,7 @@ The 0.2.45 cold/warm WAVs were identical, with relative waveform RMSE 0.0853% / 
 Optional `--capture` also passed distinct-input replay and full-wave checks, but measured only 7.03–7.07 s warm. It remains off in production: that small sample does not justify the extra replay state. **Native CUDA's 1.971 s is not the browser result.** The tested browser exposes FP16/subgroups/timestamps but no matrix/tensor-core API; the portable WGSL attention implementation does not execute CUDA WMMA.
 
 ```powershell
-python scripts/export-zipenhancer-webgpu.py --precision mixed-float16 --out-dir models
+python scripts/export-zipenhancer-webgpu.py --precision float32 --out-dir models
 node scripts/benchmark-zipenhancer-webgpu.mjs --plan models/zipenhancer-webgpu.plan.json --out PRIVATE_NEW_DIR --runs 3 --executable PATH_TO_CHROME
 ```
 
