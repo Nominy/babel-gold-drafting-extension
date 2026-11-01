@@ -330,3 +330,61 @@ test('a reused XHR captures its completed audio response once, despite earlier a
   assert.equal(captures, 1);
   dom.window.close();
 });
+
+test('a 206 fragment is not captured as the lane recording, while a full-range 206 still is', async () => {
+  const dom = new JSDOM('<main></main>', { url: 'https://dashboard.babel.audio/transcription/RU-transcription' });
+  const ranges: Record<string, string | null> = {
+    'https://audio.example.com/job-9/fragment.wav': 'bytes 0-2/10',
+    'https://audio.example.com/job-9/tail.wav': 'bytes 7-9/10',
+    'https://audio.example.com/job-9/full-range.wav': 'bytes 0-2/3',
+    'https://audio.example.com/job-9/hidden-range.wav': null
+  };
+  dom.window.fetch = (async (input: string) => new Response(new Uint8Array([1, 2, 3]), {
+    status: 206,
+    headers: { 'content-type': 'audio/wav', ...(ranges[input] ? { 'content-range': ranges[input] } : {}) }
+  })) as typeof fetch;
+  const xhrUrls = { fragment: 'https://audio.example.com/job-9/xhr-fragment.wav', full: 'https://audio.example.com/job-9/xhr-full.wav' };
+  class FakeXhr extends EventTarget {
+    status = 206;
+    responseURL = '';
+    response: unknown = new Uint8Array([4, 5, 6]).buffer;
+    open(): void {}
+    send(): void {}
+    getResponseHeader(name: string): string | null {
+      if (name === 'content-type') return 'audio/wav';
+      return name === 'content-range' ? (this.responseURL === xhrUrls.full ? 'bytes 0-2/3' : 'bytes 0-2/64') : null;
+    }
+  }
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, XMLHttpRequest: FakeXhr });
+  // A fresh side-effect entrypoint must patch this test's window and fake XHR.
+  const moduleUrl = new URL('../src/content/audio-request-interceptor.ts', import.meta.url);
+  moduleUrl.search = '?case=partial-content';
+  await import(moduleUrl.href);
+  const captured = new Set<string>();
+  const { promise: completed, resolve } = Promise.withResolvers<void>();
+  dom.window.addEventListener('message', (event) => {
+    if (event.data?.type === AUDIO_RESPONSE_MESSAGE_TYPE) captured.add(event.data.url);
+    if (event.data?.type === AUDIO_FLUSH_COMPLETE_MESSAGE_TYPE && event.data.requestId === 'flush-partial') resolve();
+  });
+  const post = (data: Record<string, unknown>) => dom.window.dispatchEvent(new dom.window.MessageEvent('message', {
+    source: dom.window as unknown as MessageEventSource, data
+  }));
+  post({ type: AUDIO_ENABLE_CAPTURE_MESSAGE_TYPE });
+  for (const url of Object.keys(ranges)) await dom.window.fetch(url);
+  for (const url of Object.values(xhrUrls)) {
+    const fake = new FakeXhr();
+    const xhr = fake as unknown as XMLHttpRequest;
+    xhr.open('GET', url);
+    xhr.send();
+    fake.responseURL = url;
+    fake.dispatchEvent(new Event('load'));
+  }
+  post({ type: AUDIO_FLUSH_REQUEST_MESSAGE_TYPE, requestId: 'flush-partial' });
+  await completed;
+  assert.deepEqual([...captured].sort(), [
+    'https://audio.example.com/job-9/full-range.wav',
+    'https://audio.example.com/job-9/hidden-range.wav',
+    xhrUrls.full
+  ].sort());
+  dom.window.close();
+});

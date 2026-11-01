@@ -136,10 +136,24 @@ function trackCapture(read: Promise<void>): void {
   pendingCaptures.add(pending);
 }
 
+/**
+ * A 206 body is a whole lane recording only when its Content-Range spans the
+ * entire resource; a fragment would otherwise displace the lane's full source.
+ * A CORS-hidden Content-Range cannot be judged, so such a response is kept.
+ */
+function isPartialContent(status: number, contentRange: string | null, byteLength?: number): boolean {
+  if (status !== 206 || contentRange === null) return false;
+  const match = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(contentRange.trim());
+  if (!match) return true;
+  const [start, end, total] = match.slice(1).map(Number);
+  return start !== 0 || end !== total - 1 || (byteLength !== undefined && byteLength < total);
+}
+
 function captureFetchResponse(response: Response, requestUrl: string): void {
   const url = response.url || requestUrl;
   const mimeType = response.headers.get('content-type') || '';
-  if (!response.ok || !isLikelyAudioSource(url, mimeType)) {
+  const contentRange = response.headers.get('content-range');
+  if (!response.ok || !isLikelyAudioSource(url, mimeType) || isPartialContent(response.status, contentRange)) {
     return;
   }
 
@@ -151,7 +165,9 @@ function captureFetchResponse(response: Response, requestUrl: string): void {
   trackCapture(response
     .clone()
     .arrayBuffer()
-    .then((bytes) => captureArrayBuffer({ url, mimeType, bytes })));
+    .then((bytes) => {
+      if (!isPartialContent(response.status, contentRange, bytes.byteLength)) captureArrayBuffer({ url, mimeType, bytes });
+    }));
 }
 
 function installFetchInterceptor(): void {
@@ -194,15 +210,21 @@ function installXhrInterceptor(): void {
       this.addEventListener('load', () => {
         const url = this.responseURL || requestUrls.get(this) || '';
         const mimeType = this.getResponseHeader('content-type') || '';
-        if (this.status < 200 || this.status >= 300 || !isLikelyAudioSource(url, mimeType)) {
+        const contentRange = this.getResponseHeader('content-range');
+        if (this.status < 200 || this.status >= 300 || !isLikelyAudioSource(url, mimeType) ||
+            isPartialContent(this.status, contentRange)) {
           return;
         }
 
         if (this.response instanceof Blob) {
+          const status = this.status;
           trackCapture(this.response
             .arrayBuffer()
-            .then((bytes) => captureArrayBuffer({ url, mimeType, bytes })));
+            .then((bytes) => {
+              if (!isPartialContent(status, contentRange, bytes.byteLength)) captureArrayBuffer({ url, mimeType, bytes });
+            }));
         } else if (this.response instanceof ArrayBuffer) {
+          if (isPartialContent(this.status, contentRange, this.response.byteLength)) return;
           captureArrayBuffer({ url, mimeType, bytes: this.response, pageOwned: true });
         }
       });
