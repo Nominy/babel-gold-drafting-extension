@@ -143,6 +143,24 @@ test('resident graph sessions share creation, survive task boundaries and releas
   assert.equal(released, 3);
 });
 
+test('a creation rejected after eviction does not untrack the replacement resident session', async () => {
+  let created = 0, released = 0;
+  const evicted = Promise.withResolvers<ort.InferenceSession>();
+  const create = async () => { created++; return { release: async () => { released++; } } as unknown as ort.InferenceSession; };
+  try {
+    const stale = runtime.getResidentEnsembleSession('fixture-stale-creation', () => evicted.promise);
+    const eviction = runtime.releaseResidentEnsembleSessions();
+    const replacement = runtime.getResidentEnsembleSession('fixture-stale-creation', create);
+    evicted.reject(new Error('device lost during creation'));
+    await assert.rejects(stale, /device lost/);
+    await assert.rejects(eviction, /device lost/);
+    assert.equal(runtime.getResidentEnsembleSession('fixture-stale-creation', create), replacement);
+    await replacement;
+    assert.equal(created, 1);
+  } finally { await runtime.releaseResidentEnsembleSessions(); }
+  assert.equal(released, 1, 'eviction releases the tracked replacement');
+});
+
 test('a failed sibling session or validation releases every GPU session already created', async () => {
   let released = 0;
   const session = () => Promise.resolve({ release: async () => { released++; } } as unknown as ort.InferenceSession);
