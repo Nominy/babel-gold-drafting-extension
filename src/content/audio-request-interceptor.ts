@@ -7,11 +7,11 @@ import {
   AUDIO_FLUSH_REQUEST_MESSAGE_TYPE,
   AUDIO_RESPONSE_MESSAGE_TYPE,
   AUDIO_SOURCE_MESSAGE_TYPE,
+  MAX_AUDIO_CAPTURE_BYTES,
   PAGE_TASK_ID_ATTRIBUTE,
   PAGE_RECORDING_LANES_ATTRIBUTE,
   PAGE_TASK_ID_REQUEST_MESSAGE_TYPE,
   PAGE_TASK_ID_RESPONSE_MESSAGE_TYPE,
-  type AudioEnableCaptureMessage,
   type AudioSourceMessage,
   type AudioInterceptSource,
   type AudioResponseMessage,
@@ -28,7 +28,6 @@ declare global {
   }
 }
 
-const MAX_CAPTURE_BYTES = 220 * 1024 * 1024;
 const MAX_STORED_RESPONSES = 8;
 
 type StoredAudioResponse = Omit<AudioResponseMessage, 'type'>;
@@ -37,14 +36,6 @@ type TrackMapping = Pick<AudioResponseMessage, 'trackId' | 'speakerKey' | 'track
 const storedResponses: StoredAudioResponse[] = [];
 // Response bodies still being read; a flush completes only after they post.
 const pendingCaptures = new Set<Promise<void>>();
-
-function isAudioResponse(url: string, mimeType: string): boolean {
-  return isLikelyAudioSource(url, mimeType);
-}
-
-function isAudioEnableCaptureMessage(value: unknown): value is AudioEnableCaptureMessage {
-  return Boolean(value && typeof value === 'object' && (value as { type?: unknown }).type === AUDIO_ENABLE_CAPTURE_MESSAGE_TYPE);
-}
 
 function toAbsoluteUrl(url: string): string {
   try {
@@ -114,18 +105,12 @@ function enrichAudioRecord(record: StoredAudioResponse, mappings = collectEditor
   return mapping ? { ...record, ...mapping } : record;
 }
 
-// Stored buffers are owned by this script and never mutated. postMessage's
-// structured clone already isolates every receiver, so no pre-copy is needed.
-function rememberAndPost(record: StoredAudioResponse): void {
-  const enriched = enrichAudioRecord(record);
-  storedResponses.push(enriched);
-  while (storedResponses.length > MAX_STORED_RESPONSES) {
-    storedResponses.shift();
-  }
-
-  window.postMessage({ type: AUDIO_RESPONSE_MESSAGE_TYPE, ...enriched } satisfies AudioResponseMessage, '*');
+function postAudioResponse(record: StoredAudioResponse): void {
+  window.postMessage({ type: AUDIO_RESPONSE_MESSAGE_TYPE, ...record } satisfies AudioResponseMessage, '*');
 }
 
+// Stored buffers are owned by this script and never mutated. postMessage's
+// structured clone already isolates every receiver, so no pre-copy is needed.
 function captureArrayBuffer(args: {
   url: string;
   mimeType: string;
@@ -134,17 +119,22 @@ function captureArrayBuffer(args: {
   /** The page owns and may mutate or transfer this buffer, so keep a private copy. */
   pageOwned?: boolean;
 }): void {
-  if (!args.bytes.byteLength || args.bytes.byteLength > MAX_CAPTURE_BYTES) {
+  if (!args.bytes.byteLength || args.bytes.byteLength > MAX_AUDIO_CAPTURE_BYTES) {
     return;
   }
 
-  rememberAndPost({
+  const record = enrichAudioRecord({
     url: args.url,
     mimeType: args.mimeType || 'application/octet-stream',
     source: args.source,
     capturedAt: Date.now(),
     bytes: args.pageOwned ? args.bytes.slice(0) : args.bytes
   });
+  storedResponses.push(record);
+  while (storedResponses.length > MAX_STORED_RESPONSES) {
+    storedResponses.shift();
+  }
+  postAudioResponse(record);
 }
 
 function trackCapture(read: Promise<void>): void {
@@ -155,12 +145,12 @@ function trackCapture(read: Promise<void>): void {
 function captureFetchResponse(response: Response, requestUrl: string): void {
   const url = response.url || requestUrl;
   const mimeType = response.headers.get('content-type') || '';
-  if (!response.ok || !isAudioResponse(url, mimeType)) {
+  if (!response.ok || !isLikelyAudioSource(url, mimeType)) {
     return;
   }
 
   const contentLength = Number(response.headers.get('content-length') || 0);
-  if (Number.isFinite(contentLength) && contentLength > MAX_CAPTURE_BYTES) {
+  if (Number.isFinite(contentLength) && contentLength > MAX_AUDIO_CAPTURE_BYTES) {
     return;
   }
 
@@ -185,16 +175,6 @@ function installFetchInterceptor(): void {
   };
 }
 
-function responseToArrayBuffer(response: XMLHttpRequest['response']): ArrayBuffer | null {
-  if (response instanceof ArrayBuffer) {
-    return response;
-  }
-  if (response instanceof Blob) {
-    return null;
-  }
-  return null;
-}
-
 function installXhrInterceptor(): void {
   const originalOpen = XMLHttpRequest.prototype.open;
   const originalSend = XMLHttpRequest.prototype.send;
@@ -217,7 +197,7 @@ function installXhrInterceptor(): void {
       () => {
         const url = this.responseURL || requestUrls.get(this) || '';
         const mimeType = this.getResponseHeader('content-type') || '';
-        if (this.status < 200 || this.status >= 300 || !isAudioResponse(url, mimeType)) {
+        if (this.status < 200 || this.status >= 300 || !isLikelyAudioSource(url, mimeType)) {
           return;
         }
 
@@ -225,12 +205,8 @@ function installXhrInterceptor(): void {
           trackCapture(this.response
             .arrayBuffer()
             .then((bytes) => captureArrayBuffer({ url, mimeType, source: 'xhr', bytes })));
-          return;
-        }
-
-        const bytes = responseToArrayBuffer(this.response);
-        if (bytes) {
-          captureArrayBuffer({ url, mimeType, source: 'xhr', bytes, pageOwned: true });
+        } else if (this.response instanceof ArrayBuffer) {
+          captureArrayBuffer({ url, mimeType, source: 'xhr', bytes: this.response, pageOwned: true });
         }
       },
       { once: true }
@@ -253,7 +229,7 @@ function installFlushHandler(): void {
       } satisfies PageTaskIdResponseMessage, '*');
       return;
     }
-    if (!event.data || typeof event.data !== 'object' || event.data.type !== AUDIO_FLUSH_REQUEST_MESSAGE_TYPE) {
+    if (event.data?.type !== AUDIO_FLUSH_REQUEST_MESSAGE_TYPE) {
       return;
     }
     const mappings = collectEditorAudioMappings();
@@ -261,7 +237,7 @@ function installFlushHandler(): void {
     for (let index = 0; index < storedResponses.length; index += 1) {
       const record = enrichAudioRecord(storedResponses[index]!, mappings);
       storedResponses[index] = record;
-      window.postMessage({ type: AUDIO_RESPONSE_MESSAGE_TYPE, ...record } satisfies AudioResponseMessage, '*');
+      postAudioResponse(record);
     }
     const requestId = event.data.requestId;
     if (typeof requestId !== 'string') return;
@@ -284,11 +260,7 @@ function installAudioInterceptor(): void {
 }
 
 window.addEventListener('message', (event) => {
-  if (event.source !== window) {
-    return;
+  if (event.source === window && event.data?.type === AUDIO_ENABLE_CAPTURE_MESSAGE_TYPE) {
+    installAudioInterceptor();
   }
-  if (!isAudioEnableCaptureMessage(event.data)) {
-    return;
-  }
-  installAudioInterceptor();
 });

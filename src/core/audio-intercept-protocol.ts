@@ -8,6 +8,8 @@ export const PAGE_TASK_ID_ATTRIBUTE = 'data-babel-review-action-id';
 export const PAGE_RECORDING_LANES_ATTRIBUTE = 'data-babel-recording-lanes';
 export const PAGE_TASK_ID_REQUEST_MESSAGE_TYPE = 'babel-gold-drafting:page-task-id-request';
 export const PAGE_TASK_ID_RESPONSE_MESSAGE_TYPE = 'babel-gold-drafting:page-task-id-response';
+/** Byte cap for captured page audio, enforced on both sides of the intercept bridge. */
+export const MAX_AUDIO_CAPTURE_BYTES = 220 * 1024 * 1024;
 
 export type AudioInterceptSource = 'fetch' | 'xhr';
 
@@ -33,10 +35,6 @@ export interface AudioSourceMessage {
   mappingSource?: string;
   mimeType?: string;
   discoveredAt: number;
-}
-
-export interface AudioEnableCaptureMessage {
-  type: typeof AUDIO_ENABLE_CAPTURE_MESSAGE_TYPE;
 }
 
 export interface PageTaskIdRequestMessage {
