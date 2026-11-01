@@ -11,17 +11,13 @@ export const PAGE_TASK_ID_RESPONSE_MESSAGE_TYPE = 'babel-gold-drafting:page-task
 /** Byte cap for captured page audio, enforced on both sides of the intercept bridge. */
 export const MAX_AUDIO_CAPTURE_BYTES = 220 * 1024 * 1024;
 
-export type AudioInterceptSource = 'fetch' | 'xhr';
-
 export interface AudioResponseMessage {
   type: typeof AUDIO_RESPONSE_MESSAGE_TYPE;
   url: string;
   trackId?: string;
   speakerKey?: string;
   trackLabel?: string;
-  mappingSource?: string;
   mimeType: string;
-  source: AudioInterceptSource;
   capturedAt: number;
   bytes: ArrayBuffer;
 }
@@ -32,7 +28,6 @@ export interface AudioSourceMessage {
   trackId?: string;
   speakerKey?: string;
   trackLabel?: string;
-  mappingSource?: string;
   mimeType?: string;
   discoveredAt: number;
 }

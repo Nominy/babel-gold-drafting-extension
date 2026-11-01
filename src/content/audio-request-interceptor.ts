@@ -13,7 +13,6 @@ import {
   PAGE_TASK_ID_REQUEST_MESSAGE_TYPE,
   PAGE_TASK_ID_RESPONSE_MESSAGE_TYPE,
   type AudioSourceMessage,
-  type AudioInterceptSource,
   type AudioResponseMessage,
   type PageTaskIdResponseMessage
 } from '../core/audio-intercept-protocol';
@@ -31,7 +30,7 @@ declare global {
 const MAX_STORED_RESPONSES = 8;
 
 type StoredAudioResponse = Omit<AudioResponseMessage, 'type'>;
-type TrackMapping = Pick<AudioResponseMessage, 'trackId' | 'speakerKey' | 'trackLabel' | 'mappingSource'>;
+type TrackMapping = Pick<AudioResponseMessage, 'trackId' | 'speakerKey' | 'trackLabel'>;
 
 const storedResponses: StoredAudioResponse[] = [];
 // Response bodies still being read; a flush completes only after they post.
@@ -73,10 +72,7 @@ function collectEditorAudioMappings(): Map<string, TrackMapping> {
   const mappings = new Map<string, TrackMapping>();
   for (const track of readBabelEditorState()?.tracks || []) {
     if (!track.audioUrl) continue;
-    mappings.set(toAbsoluteUrl(track.audioUrl), {
-      trackId: track.id, speakerKey: track.id, trackLabel: track.label,
-      mappingSource: 'react-editor-recordings'
-    });
+    mappings.set(toAbsoluteUrl(track.audioUrl), { trackId: track.id, speakerKey: track.id, trackLabel: track.label });
   }
   return mappings;
 }
@@ -114,7 +110,6 @@ function postAudioResponse(record: StoredAudioResponse): void {
 function captureArrayBuffer(args: {
   url: string;
   mimeType: string;
-  source: AudioInterceptSource;
   bytes: ArrayBuffer;
   /** The page owns and may mutate or transfer this buffer, so keep a private copy. */
   pageOwned?: boolean;
@@ -126,7 +121,6 @@ function captureArrayBuffer(args: {
   const record = enrichAudioRecord({
     url: args.url,
     mimeType: args.mimeType || 'application/octet-stream',
-    source: args.source,
     capturedAt: Date.now(),
     bytes: args.pageOwned ? args.bytes.slice(0) : args.bytes
   });
@@ -157,7 +151,7 @@ function captureFetchResponse(response: Response, requestUrl: string): void {
   trackCapture(response
     .clone()
     .arrayBuffer()
-    .then((bytes) => captureArrayBuffer({ url, mimeType, source: 'fetch', bytes })));
+    .then((bytes) => captureArrayBuffer({ url, mimeType, bytes })));
 }
 
 function installFetchInterceptor(): void {
@@ -204,9 +198,9 @@ function installXhrInterceptor(): void {
         if (this.response instanceof Blob) {
           trackCapture(this.response
             .arrayBuffer()
-            .then((bytes) => captureArrayBuffer({ url, mimeType, source: 'xhr', bytes })));
+            .then((bytes) => captureArrayBuffer({ url, mimeType, bytes })));
         } else if (this.response instanceof ArrayBuffer) {
-          captureArrayBuffer({ url, mimeType, source: 'xhr', bytes: this.response, pageOwned: true });
+          captureArrayBuffer({ url, mimeType, bytes: this.response, pageOwned: true });
         }
       },
       { once: true }

@@ -140,7 +140,6 @@ test('captureAudioTracksForDrafting includes audio bytes intercepted from page r
         trackId: 'track-a',
         speakerKey: 'speaker-1',
         trackLabel: 'Speaker 1',
-        source: 'fetch',
         capturedAt: 123,
         bytes: new Uint8Array([1, 2, 3, 4]).buffer
       }
@@ -170,7 +169,7 @@ test('network capture finishes on the interceptor flush completion, not a fixed 
     window.postMessage({
       type: AUDIO_RESPONSE_MESSAGE_TYPE, url: 'https://dashboard.babel.audio/api/recordings/r9/audio',
       mimeType: 'audio/wav', trackId: 'track-z', speakerKey: 'speaker-9', trackLabel: 'Speaker 9',
-      source: 'fetch', capturedAt: 9, bytes: new Uint8Array([9, 9]).buffer
+      capturedAt: 9, bytes: new Uint8Array([9, 9]).buffer
     }, '*');
     window.postMessage({ type: AUDIO_FLUSH_COMPLETE_MESSAGE_TYPE, requestId: event.data.requestId }, '*');
   });
@@ -303,7 +302,6 @@ test('captureAudioTracksForDrafting ignores stale intercepted audio once current
           trackId: 'task-a-speaker-1',
           speakerKey: 'task-a-speaker-1',
           trackLabel: 'Speaker 1',
-          source: 'fetch',
           capturedAt: 100,
           bytes: new Uint8Array([1, 1, 1]).buffer
         }
@@ -410,7 +408,6 @@ test('captureAudioTracksForDrafting drops unmapped captures and keeps one source
         source: window,
         data: {
           type: AUDIO_RESPONSE_MESSAGE_TYPE,
-          source: 'fetch',
           ...message,
           bytes: new Uint8Array(message.bytes).buffer
         }
@@ -476,7 +473,6 @@ test('captureAudioTracksForDrafting treats speaker lane as the duplicate key whe
         source: window,
         data: {
           type: AUDIO_RESPONSE_MESSAGE_TYPE,
-          source: 'fetch',
           ...message,
           bytes: new Uint8Array(message.bytes).buffer
         }
@@ -580,7 +576,6 @@ test('concurrent audio consumers cannot clear each other’s pending capture', a
       mimeType: 'audio/wav',
       trackId: 'speaker-1',
       speakerKey: 'speaker-1',
-      source: 'fetch',
       capturedAt: 1,
       bytes: new Uint8Array([1, 2, 3, 4]).buffer
     }
@@ -640,7 +635,6 @@ test('rejected source requests and body reads preserve valid lanes and working a
       url: 'https://dashboard.babel.audio/audio/speaker-1.wav',
       mimeType: 'audio/wav',
       speakerKey: 'speaker-1',
-      source: 'fetch',
       capturedAt: 1,
       bytes: new Uint8Array([1, 2, 3, 4]).buffer
     }
@@ -865,7 +859,6 @@ function installSelectedAudioFixture(strength = 35) {
       mimeType: 'audio/wav',
       trackId: 'raw-network',
       speakerKey: 'speaker-1',
-      source: 'fetch',
       capturedAt: 1,
       bytes: new Uint8Array([1, 2, 3]).buffer
     }
