@@ -47,13 +47,13 @@ export function adaptMaiChunk(
   audio: Pick<MaiPcmAudio, 'sampleRate'>,
   startSample: number,
   endSample: number
-): { words: MaiCachedWord[]; timingRepairs: number; nativeText: string } {
+): { words: MaiCachedWord[]; timingRepairs: number } {
   const nativeLexemes = Array.from(response.text.matchAll(LEXICAL));
   if (!nativeLexemes.length) {
     if (response.text.trim() || response.words?.some((word) => Array.from(word.word.matchAll(LEXICAL)).length)) {
       throw new MaiError('word-timestamps-unavailable', 'MAI returned text that cannot be aligned to lexical word timestamps. Native output is retained; no automatic paid retry.');
     }
-    return { words: [], timingRepairs: 0, nativeText: response.text };
+    return { words: [], timingRepairs: 0 };
   }
   if (!response.words?.length) {
     throw new MaiError('word-timestamps-unavailable', 'MAI returned speech without word timestamps. Native output is retained; no automatic paid retry.');
@@ -111,7 +111,7 @@ export function adaptMaiChunk(
       endSeconds: (startSample + end) / audio.sampleRate
     };
   });
-  return { words, timingRepairs, nativeText: response.text };
+  return { words, timingRepairs };
 }
 export async function buildMaiLaneResult(
   taskId: string,
@@ -125,17 +125,19 @@ export async function buildMaiLaneResult(
   let chunkBoundarySeparators = 0;
   for (const chunk of chunks) {
     const adapted = adaptMaiChunk(chunk.response, audio, chunk.startSample, chunk.endSample);
-    const separator = nativeText.length > 0 && adapted.nativeText.length > 0 &&
-      !/\s$/u.test(nativeText) && !/^\s/u.test(adapted.nativeText) ? '\n' : '';
+    const chunkText = chunk.response.text;
+    const separator = nativeText.length > 0 && chunkText.length > 0 &&
+      !/\s$/u.test(nativeText) && !/^\s/u.test(chunkText) ? '\n' : '';
     if (separator && adapted.words.length) {
       adapted.words[0].nativeText = separator + adapted.words[0].nativeText;
       chunkBoundarySeparators += 1;
     }
     words.push(...adapted.words);
-    nativeText += separator + adapted.nativeText;
+    nativeText += separator + chunkText;
     timingRepairs += adapted.timingRepairs;
   }
   const rows: L0DraftRow[] = [];
+  const segments: L0TimingTrack['segments'] = [];
   for (let first = 0; first < words.length;) {
     let last = first + 1;
     while (last < words.length && last - first < MAI_MAX_ROW_WORDS &&
@@ -155,21 +157,21 @@ export async function buildMaiLaneResult(
     const endSample = Math.round(endSeconds * audio.sampleRate);
     const id = `mai:${await sha256Hex(new TextEncoder().encode(JSON.stringify([taskId, lane, audio.pcmSha256, startSample, endSample])))}`;
     rows.push({ id, lane, startSeconds, endSeconds, text: words.slice(first, last).map((word) => word.nativeText).join('') });
+    segments.push({ id, startSeconds, endSeconds, startSample, endSample, sampleRate: audio.sampleRate });
     first = last;
   }
   return {
     track: {
       lane, pcmSha256: audio.pcmSha256, sampleRate: audio.sampleRate,
       tokens: words.map(({ text, startSeconds, endSeconds }, index) => ({ id: `${taskId}:${lane}:${index}`, text, startSeconds, endSeconds })),
-      segments: rows.map((row) => ({ id: row.id, startSeconds: row.startSeconds, endSeconds: row.endSeconds,
-        startSample: Math.round(row.startSeconds * audio.sampleRate), endSample: Math.round(row.endSeconds * audio.sampleRate), sampleRate: audio.sampleRate }))
+      segments
     },
     rows, words, nativeText, durationSeconds: audio.durationSeconds, timingRepairs, chunkBoundarySeparators
   };
 }
 export function clipMaiNativeText(result: MaiLaneResult, startSeconds: number, endSeconds: number): string {
-  if (!Number.isFinite(startSeconds) || !Number.isFinite(endSeconds) || startSeconds < 0 || endSeconds <= startSeconds ||
-      startSeconds >= result.durationSeconds) throw new MaiError('invalid-request', 'Segment interval is outside the source audio.');
+  // Admission (isMaiRequest) already guarantees finite, ordered, non-negative bounds.
+  if (startSeconds >= result.durationSeconds) throw new MaiError('invalid-request', 'Segment interval is outside the source audio.');
   const end = Math.min(endSeconds, result.durationSeconds);
   return result.words.filter((word) => {
     const midpoint = (word.startSeconds + word.endSeconds) / 2;
