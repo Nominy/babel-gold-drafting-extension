@@ -57,16 +57,32 @@ function base64DecodedLength(base64: string): number {
 function isBoundedBase64Chunk(value: unknown): value is string {
   return (
     typeof value === 'string' &&
+    // Bound the string before the pattern scans it.
+    value.length <= Math.ceil(LOCAL_MODEL_AUDIO_CHUNK_BYTES / 3) * 4 &&
     value.length % 4 === 0 &&
     BASE64_PATTERN.test(value) &&
     base64DecodedLength(value) <= LOCAL_MODEL_AUDIO_CHUNK_BYTES
   );
 }
 
-/** Chunk `chunkIndex` of a `totalBytes` transfer: every chunk but the last carries LOCAL_MODEL_AUDIO_CHUNK_BYTES. */
-function isChunkPayload(value: unknown, chunkIndex: number, totalBytes: number): value is string {
-  return isBoundedBase64Chunk(value) &&
-    base64DecodedLength(value) === Math.min(LOCAL_MODEL_AUDIO_CHUNK_BYTES, totalBytes - chunkIndex * LOCAL_MODEL_AUDIO_CHUNK_BYTES);
+/**
+ * Decoded size of chunk `chunkIndex` of a `totalBytes` transfer, or null for impossible geometry:
+ * `chunkCount` covers every byte (an empty transfer is one empty chunk) and every chunk but the last
+ * carries LOCAL_MODEL_AUDIO_CHUNK_BYTES. Shared by local-model and MAI uploads and enhanced downloads.
+ */
+export function audioChunkBytes(chunkIndex: unknown, chunkCount: unknown, totalBytes: unknown): number | null {
+  if (!Number.isSafeInteger(chunkIndex) || !Number.isSafeInteger(totalBytes)) return null;
+  const index = chunkIndex as number, total = totalBytes as number;
+  return total >= 0 && chunkCount === Math.max(1, Math.ceil(total / LOCAL_MODEL_AUDIO_CHUNK_BYTES)) &&
+    index >= 0 && index < chunkCount
+    ? Math.min(LOCAL_MODEL_AUDIO_CHUNK_BYTES, total - index * LOCAL_MODEL_AUDIO_CHUNK_BYTES)
+    : null;
+}
+
+/** A canonical base64 chunk whose decoded size matches its transfer geometry. */
+export function isAudioChunk(value: { chunkIndex?: unknown; chunkCount?: unknown; totalBytes?: unknown; dataBase64?: unknown }): boolean {
+  const expected = audioChunkBytes(value.chunkIndex, value.chunkCount, value.totalBytes);
+  return expected !== null && isBoundedBase64Chunk(value.dataBase64) && base64DecodedLength(value.dataBase64) === expected;
 }
 
 export function encodeAudioChunk(bytes: Uint8Array): string {
@@ -390,20 +406,8 @@ function hasValidEnvelope(value: Record<string, unknown>): boolean {
 }
 
 function isUploadRequest(value: Record<string, unknown>): value is Record<string, unknown> & LocalModelUploadRequest {
-  if (!isNonEmptyString(value.transferId) || !Number.isInteger(value.chunkIndex) ||
-      !Number.isSafeInteger(value.totalBytes) || typeof value.mimeType !== 'string') {
-    return false;
-  }
-  const chunkIndex = value.chunkIndex as number;
-  const totalBytes = value.totalBytes as number;
   // Chunks are index-addressed so the host can assemble pipelined uploads in order.
-  return (
-    chunkIndex >= 0 &&
-    chunkIndex < (value.chunkCount as number) &&
-    totalBytes >= 0 &&
-    value.chunkCount === Math.max(1, Math.ceil(totalBytes / LOCAL_MODEL_AUDIO_CHUNK_BYTES)) &&
-    isChunkPayload(value.dataBase64, chunkIndex, totalBytes)
-  );
+  return isNonEmptyString(value.transferId) && typeof value.mimeType === 'string' && isAudioChunk(value);
 }
 
 export function isLocalModelOffscreenRequest(
@@ -542,11 +546,7 @@ export function isLocalModelOffscreenResponse(
   if (request.operation === 'download') {
     const chunk = value.result;
     return isRecord(chunk) && chunk.type === 'audio-chunk' && typeof chunk.trackId === 'string' &&
-      chunk.chunkIndex === request.chunkIndex &&
-      Number.isSafeInteger(chunk.totalBytes) && (chunk.totalBytes as number) > 0 &&
-      chunk.chunkCount === Math.ceil((chunk.totalBytes as number) / LOCAL_MODEL_AUDIO_CHUNK_BYTES) &&
-      (chunk.chunkCount as number) > request.chunkIndex &&
-      isChunkPayload(chunk.dataBase64, request.chunkIndex, chunk.totalBytes as number);
+      chunk.chunkIndex === request.chunkIndex && (chunk.totalBytes as number) > 0 && isAudioChunk(chunk);
   }
   if (request.operation === 'enhanceAudio') {
     const result = value.result;

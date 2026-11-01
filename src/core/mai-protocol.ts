@@ -1,5 +1,5 @@
 import type { BrokerRedistributionGroup } from './types';
-import { LOCAL_MODEL_AUDIO_CHUNK_BYTES } from './local-model-offscreen-protocol';
+import { isAudioChunk } from './local-model-offscreen-protocol';
 
 export const MAI_MESSAGE_TYPE = 'babel-gold-drafting:mai';
 export const MAI_PROTOCOL_VERSION = 1 as const;
@@ -87,18 +87,9 @@ export function isMaiRequest(input: unknown): input is MaiRequest {
       !text(value.requestId, 256)) return false;
   const base = ['type', 'version', 'requestId', 'operation'];
   if (value.operation === 'upload') {
-    if (!only(value, [...base, 'transferId', 'chunkIndex', 'chunkCount', 'totalBytes', 'dataBase64']) ||
-        !text(value.transferId, 256) || !Number.isSafeInteger(value.totalBytes) ||
-        !Number.isSafeInteger(value.chunkCount) || !Number.isSafeInteger(value.chunkIndex) ||
-        typeof value.dataBase64 !== 'string' || value.dataBase64.length > Math.ceil(LOCAL_MODEL_AUDIO_CHUNK_BYTES / 3) * 4 ||
-        !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value.dataBase64)) return false;
-    const total = value.totalBytes as number;
-    const count = value.chunkCount as number;
-    const index = value.chunkIndex as number;
-    const padding = value.dataBase64.endsWith('==') ? 2 : value.dataBase64.endsWith('=') ? 1 : 0;
-    const bytes = value.dataBase64.length / 4 * 3 - padding;
-    return total >= 44 && total <= MAI_MAX_AUDIO_BYTES && count === Math.ceil(total / LOCAL_MODEL_AUDIO_CHUNK_BYTES) &&
-      index >= 0 && index < count && bytes === Math.min(LOCAL_MODEL_AUDIO_CHUNK_BYTES, total - index * LOCAL_MODEL_AUDIO_CHUNK_BYTES);
+    return only(value, [...base, 'transferId', 'chunkIndex', 'chunkCount', 'totalBytes', 'dataBase64']) &&
+      text(value.transferId, 256) && isAudioChunk(value) &&
+      (value.totalBytes as number) >= 44 && (value.totalBytes as number) <= MAI_MAX_AUDIO_BYTES;
   }
   if (value.operation === 'redistribute') return only(value, [...base, 'groups']) && validGroups(value.groups);
   if (!text(value.taskId, 8192)) return false;

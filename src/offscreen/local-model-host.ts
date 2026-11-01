@@ -18,6 +18,7 @@ import {
   LOCAL_MODEL_MAX_BUFFERED_AUDIO_BYTES,
   LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
   LOCAL_MODEL_OFFSCREEN_VERSION,
+  audioChunkBytes,
   createLocalModelFailure,
   decodeAudioChunk,
   encodeAudioChunk,
@@ -223,10 +224,7 @@ export function createLocalModelHost(
 
     const chunk = decodeAudioChunk(request.dataBase64);
     const receivedBytes = transfer.receivedBytes + chunk.byteLength;
-    const expectedBytes = Math.min(LOCAL_MODEL_AUDIO_CHUNK_BYTES,
-      request.totalBytes - request.chunkIndex * LOCAL_MODEL_AUDIO_CHUNK_BYTES);
-    if (request.chunkCount !== Math.max(1, Math.ceil(request.totalBytes / LOCAL_MODEL_AUDIO_CHUNK_BYTES)) ||
-        request.chunkIndex < 0 || request.chunkIndex >= request.chunkCount || chunk.byteLength !== expectedBytes) {
+    if (chunk.byteLength !== audioChunkBytes(request.chunkIndex, request.chunkCount, request.totalBytes)) {
       throw new InvalidAudioTransferError(`Audio transfer ${request.transferId} has an invalid chunk size or index.`);
     }
     if (bufferedBytes + chunk.byteLength > maxBufferedBytes) {
