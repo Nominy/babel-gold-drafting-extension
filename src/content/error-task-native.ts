@@ -4,7 +4,7 @@ import {
   ERROR_TASK_NATIVE_REQUEST, ERROR_TASK_NATIVE_RESPONSE,
   type ErrorDiffAlignment, type ErrorDiffAudioInterval, type ErrorDiffNormalizedFields, type BabelNativePlaybackBindings
 } from '@nominy/babel-babel-runtime';
-import { parseErrorLabelDraft, validErrorTaskCategories, type ErrorTaskIdentity, type ErrorTaskAudio } from '../core/error-task-protocol';
+import { isRecord, parseErrorLabelDraft, validErrorTaskCategories, type ErrorTaskIdentity, type ErrorTaskAudio } from '../core/error-task-protocol';
 
 type NativeHook = { memoizedState?: unknown; next?: NativeHook; queue?: { dispatch?: unknown } };
 type NativeFiber = { child?: NativeFiber; sibling?: NativeFiber; memoizedProps?: Record<string, unknown>; memoizedState?: NativeHook };
@@ -24,12 +24,8 @@ type NativeRequest = { version: 1; requestId: string; identity?: unknown } & (
   { operation: 'snapshot' } | { operation: 'capture'; purpose: 'align' | 'draft'; audioRange?: ErrorDiffAudioInterval } |
   { operation: 'alignment'; captureId: string; alignment: unknown } |
   { operation: 'apply'; captureId: string; draft: unknown });
-
-function record(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
 function errorDiff(value: unknown): value is NativeErrorDiff {
-  if (!record(value) || !['id', 'segmentId', 'language', 'diffType'].every(key => typeof value[key] === 'string' && value[key]) ||
+  if (!isRecord(value) || !['id', 'segmentId', 'language', 'diffType'].every(key => typeof value[key] === 'string' && value[key]) ||
       value.source !== 'real') return false;
   return ['human', 'machine'].every(side => {
     const text = value[`${side}NormalizedText`], start = value[`${side}NormalizedSpanStart`], end = value[`${side}NormalizedSpanEnd`];
@@ -38,19 +34,19 @@ function errorDiff(value: unknown): value is NativeErrorDiff {
   });
 }
 function choicesState(value: unknown): value is NativeChoices {
-  return record(value) && ['capturesWholeError', 'meaningChanged', 'humanTranscriptWrong'].every(key =>
+  return isRecord(value) && ['capturesWholeError', 'meaningChanged', 'humanTranscriptWrong'].every(key =>
     value[key] === null || typeof value[key] === 'boolean') && Array.isArray(value.categoryKeys) &&
     value.categoryKeys.every(key => typeof key === 'string') && typeof value.notes === 'string' && typeof value.otherIssues === 'string';
 }
 function parseNativeRequest(value: unknown): NativeRequest | null {
-  if (!record(value) || value.version !== 1 || typeof value.requestId !== 'string' || !value.requestId || value.requestId.length > 128) return null;
+  if (!isRecord(value) || value.version !== 1 || typeof value.requestId !== 'string' || !value.requestId || value.requestId.length > 128) return null;
   const base = { version: 1 as const, requestId: value.requestId, identity: value.identity };
   if (value.operation === 'snapshot') return { ...base, operation: 'snapshot' };
   if (value.operation === 'capture' && (value.purpose === 'align' || value.purpose === 'draft')) {
     let audioRange: ErrorDiffAudioInterval | undefined;
     if (value.audioRange !== undefined) {
       const range = value.audioRange;
-      if (value.purpose !== 'align' || !record(range) ||
+      if (value.purpose !== 'align' || !isRecord(range) ||
           typeof range.startSeconds !== 'number' || !Number.isFinite(range.startSeconds) ||
           typeof range.endSeconds !== 'number' || !Number.isFinite(range.endSeconds) ||
           range.startSeconds < 0 || range.endSeconds <= range.startSeconds || range.endSeconds - range.startSeconds > 10.001) return null;
@@ -72,12 +68,12 @@ function currentTask(documentRef: Document): NativeErrorTask | null {
   const editor = findBabelEditorFiber(documentRef) as NativeFiber | null;
   const props = editor?.memoizedProps;
   if (!props || props.projectCategory !== 'error-categorization') return null;
-  const bar = record(props.playerBar) && record(props.playerBar.props) ? props.playerBar.props : null;
+  const bar = isRecord(props.playerBar) && isRecord(props.playerBar.props) ? props.playerBar.props : null;
   const diff = bar?.diff;
-  if (!record(diff) || diff.source !== 'real') return null;
-  const annotation = Array.isArray(props.annotations) ? props.annotations.find((turn: unknown) => record(turn) && turn.id === props.focusSegmentId) as unknown : null;
+  if (!isRecord(diff) || diff.source !== 'real') return null;
+  const annotation = Array.isArray(props.annotations) ? props.annotations.find((turn: unknown) => isRecord(turn) && turn.id === props.focusSegmentId) as unknown : null;
   if (!errorDiff(diff) || typeof props.reviewActionId !== 'string' || !props.reviewActionId ||
-      typeof props.projectId !== 'string' || !props.projectId || !record(annotation) ||
+      typeof props.projectId !== 'string' || !props.projectId || !isRecord(annotation) ||
       typeof annotation.id !== 'string' || typeof annotation.processedRecordingId !== 'string' ||
       typeof annotation.startTimeInSeconds !== 'number' || typeof annotation.endTimeInSeconds !== 'number' ||
       diff.segmentId !== annotation.id) {
@@ -187,7 +183,7 @@ export function registerErrorTaskNativeBridge(documentRef: Document = document):
         owned(aligned.captureId);
         range = { startSeconds: aligned.alignment.contextStartSeconds, endSeconds: aligned.alignment.contextEndSeconds };
         baseline = questionnaire(task).state;
-      } else if (request.purpose !== 'align') throw new NativeErrorTaskError('invalid-request', 'Unknown error-task capture purpose.');
+      }
       const audio = encodeErrorTaskWav(buffer, range), captureId = crypto.randomUUID();
       if (leases.size >= 8) leases.delete(leases.keys().next().value!);
       leases.set(captureId, { task, binding, wave: wave!, buffer, audio, baseline });
@@ -207,7 +203,7 @@ export function registerErrorTaskNativeBridge(documentRef: Document = document):
       const form = questionnaire(current), baseline = lease.baseline;
       if (!baseline || form.state !== baseline) throw new NativeErrorTaskError('answers-changed', 'You changed the questionnaire while Initial fill was running. Nothing was overwritten.');
       const whole = baseline.capturesWholeError ?? draft.capturesWholeError;
-      const categories = baseline.categoryKeys.length ? baseline.categoryKeys : whole ? draft.categoryKeys : baseline.categoryKeys;
+      const categories = baseline.categoryKeys.length || !whole ? baseline.categoryKeys : draft.categoryKeys;
       if (whole && !validErrorTaskCategories(categories)) throw new NativeErrorTaskError('incompatible-draft', 'The model’s categories do not fit your existing first answer. Your choices were left unchanged.');
       const next: NativeChoices = { ...baseline, capturesWholeError: whole,
         meaningChanged: whole ? baseline.meaningChanged ?? draft.meaningChanged : baseline.meaningChanged,

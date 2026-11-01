@@ -1,10 +1,11 @@
 import { loadSettings } from '../core/settings';
 import {
   ERROR_TASK_PORT_NAME, ERROR_TASK_MAX_AUDIO_BYTES, ERROR_TASK_PROVIDER_TIMEOUT_MS, ERROR_TASK_CATEGORY_KEYS, ERROR_TASK_CATEGORY_GROUPS,
-  ErrorTaskError, isErrorTaskRequest, isErrorTaskRequestEnvelope, isErrorLabelDraft, isErrorTaskStyleGuide,
+  ErrorTaskError, isErrorTaskRequest, isErrorTaskRequestEnvelope, isErrorLabelDraft, isErrorTaskStyleGuide, isRecord,
   type ErrorTaskRequest, type ErrorTaskAudio, type ErrorTaskComparison, type ErrorTaskProgress,
   type ErrorTaskReceipt, type ErrorTaskResult, type ErrorLabelDraft, type ErrorTaskResponseEnvelope
 } from '../core/error-task-protocol';
+import type { ErrorTaskClientOptions } from '../core/error-task-client';
 import { parseMaiPcmWav, type MaiPcmAudio } from './mai-audio';
 import { createLocalModelClient } from '../core/local-model-client';
 import type { LocalTranscriptResult } from '../core/local-model-runtime';
@@ -14,6 +15,8 @@ import { sha256Hex } from '../core/sha256';
 
 export const ERROR_TASK_LOCAL_MODEL = 'gigaam-v3';
 export const ERROR_TASK_CLEF_MODEL = 'cloudflare/clef-omni';
+const isClefModel = (value: unknown): value is string =>
+  typeof value === 'string' && (value === ERROR_TASK_CLEF_MODEL || value.startsWith(`${ERROR_TASK_CLEF_MODEL}-`));
 const SCHEMA_VERSION = 'error-task-choices-v1';
 const CATEGORY_CRITERIA: Record<string, string> = {
   hard_to_hear: 'Audio is too unclear to determine what was said.',
@@ -129,15 +132,14 @@ export function buildErrorTaskDraftBody(comparison: ErrorTaskComparison, audio: 
   };
 }
 export function parseErrorTaskDraftResponse(value: unknown): ErrorLabelDraft {
-  const object = (item: unknown): item is Record<string, unknown> => !!item && typeof item === 'object' && !Array.isArray(item);
-  const answers = object(value) ? value.answers : null;
-  if (!object(answers) || Object.keys(answers).length !== Object.keys(CLEF_QUESTIONS).length ||
+  const answers = isRecord(value) ? value.answers : null;
+  if (!isRecord(answers) || Object.keys(answers).length !== Object.keys(CLEF_QUESTIONS).length ||
       Object.keys(answers).some(key => !Object.hasOwn(CLEF_QUESTIONS, key))) {
     throw new ErrorTaskError('invalid-provider-response', 'Clef returned an incomplete or unexpected questionnaire. Paid output is retained; no choices were applied.');
   }
   for (const [key, question] of Object.entries(CLEF_QUESTIONS)) {
     const answer = answers[key];
-    if (!object(answer) || answer.type !== 'choice' || typeof answer.choice !== 'string' || !Object.hasOwn(question.criteria, answer.choice)) {
+    if (!isRecord(answer) || answer.type !== 'choice' || typeof answer.choice !== 'string' || !Object.hasOwn(question.criteria, answer.choice)) {
       throw new ErrorTaskError('invalid-provider-response', 'Clef returned an unsupported typed choice. Paid output is retained; no choices were applied.');
     }
   }
@@ -218,17 +220,15 @@ interface Flight {
   startedAt: number;
 }
 function providerReceipt(payload: unknown, secret: string): ErrorTaskReceipt {
-  const raw = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {};
-  const model = ERROR_TASK_CLEF_MODEL;
-  const receipt: ErrorTaskReceipt = { provider: 'openrouter', model };
-  if (typeof raw.model === 'string' && (raw.model === model || raw.model.startsWith(`${model}-`)) &&
-      /^[A-Za-z0-9_./:-]{1,256}$/u.test(raw.model) && !raw.model.includes(secret)) receipt.model = raw.model;
+  const raw: Record<string, unknown> = isRecord(payload) ? payload : {};
+  const receipt: ErrorTaskReceipt = { provider: 'openrouter', model: ERROR_TASK_CLEF_MODEL };
+  if (isClefModel(raw.model) && /^[A-Za-z0-9_./:-]{1,256}$/u.test(raw.model) && !raw.model.includes(secret)) receipt.model = raw.model;
   if (typeof raw.id === 'string' && raw.id.length <= 256 && /^[A-Za-z0-9_.:-]+$/u.test(raw.id) && !raw.id.includes(secret) && !raw.id.startsWith('sk-')) receipt.id = raw.id;
   const usage = raw.usage;
-  if (usage && typeof usage === 'object' && !Array.isArray(usage)) {
+  if (isRecord(usage)) {
     const safe: Record<string, number> = {};
     for (const key of ['input_tokens', 'output_tokens', 'prompt_tokens', 'completion_tokens', 'total_tokens', 'cost', 'total_cost']) {
-      const number = (usage as Record<string, unknown>)[key];
+      const number = usage[key];
       if (typeof number === 'number' && Number.isFinite(number) && number >= 0) safe[key] = number;
     }
     if (Object.keys(safe).length) receipt.usage = safe;
@@ -341,15 +341,13 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
     // Safety rejection is durable too: a cache hit must never release an echoed credential.
     if (record.unsafeOutput) throw new ErrorTaskError('invalid-provider-response', 'Provider output contains unsafe metadata and cannot be forwarded.');
     const payload = record.payload;
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload) || 'error' in payload ||
-        ('model' in payload && payload.model !== ERROR_TASK_CLEF_MODEL &&
-          !(typeof payload.model === 'string' && payload.model.startsWith(`${ERROR_TASK_CLEF_MODEL}-`)))) {
+    if (!isRecord(payload) || 'error' in payload || ('model' in payload && !isClefModel(payload.model))) {
       throw new ErrorTaskError('invalid-provider-response', 'The provider returned an invalid response or an unexpected model. Paid output is retained.');
     }
     return { draft: parseErrorTaskDraftResponse(payload), receipt: record.receipt };
   }
   async function handle(request: ErrorTaskRequest, sender: chrome.runtime.MessageSender | undefined,
-    options: { signal?: AbortSignal; onProgress?: (progress: ErrorTaskProgress) => void } = {}): Promise<ErrorTaskResult> {
+    options: ErrorTaskClientOptions = {}): Promise<ErrorTaskResult> {
     try {
       assertErrorTaskSender(sender, deps.extensionId, deps.contentMatches);
       if (!isErrorTaskRequest(request)) throw new ErrorTaskError('invalid-request', 'Invalid error-task identity, audio, or comparison.');

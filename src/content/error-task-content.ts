@@ -5,7 +5,7 @@ import {
   type ErrorDiffAlignment, type ErrorDiffAudioInterval, type ErrorDiffNormalizedFields
 } from '@nominy/babel-babel-runtime';
 import { requestErrorTask } from '../core/error-task-client';
-import { isErrorTaskRequest, type ErrorTaskAudio, type ErrorTaskComparison, type ErrorTaskReceipt, type ErrorTaskProgress } from '../core/error-task-protocol';
+import { isErrorTaskRequest, isRecord, type ErrorTaskAudio, type ErrorTaskComparison, type ErrorTaskReceipt, type ErrorTaskProgress } from '../core/error-task-protocol';
 import type { ErrorTaskSnapshot } from './error-task-native';
 import { fetchErrorTaskStyleGuide } from './error-task-style-guide';
 
@@ -17,9 +17,6 @@ interface TaskScope {
   alignFlight?: Promise<ErrorDiffAlignment | null>; draftFlight?: Promise<void>; failed: boolean;
 }
 let active: TaskScope | null = null, installed = false, revision = 0;
-function record(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
 
 function requestNativeErrorTask(payload: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
   const { promise, resolve, reject } = Promise.withResolvers<unknown>();
@@ -37,9 +34,9 @@ function requestNativeErrorTask(payload: Record<string, unknown>, signal?: Abort
     if (!(event instanceof CustomEvent) || typeof event.detail !== 'string') return;
     let value: unknown;
     try { value = JSON.parse(event.detail); } catch { return; }
-    if (!record(value) || value.version !== 1 || value.requestId !== requestId) return;
+    if (!isRecord(value) || value.version !== 1 || value.requestId !== requestId) return;
     if (value.ok === true) finish(undefined, value.result);
-    else if (record(value.error) && typeof value.error.message === 'string') {
+    else if (isRecord(value.error) && typeof value.error.message === 'string') {
       finish(new Error(value.error.message));
     } else finish(new Error('The native error-task bridge returned an invalid response.'));
   };
@@ -53,8 +50,8 @@ function requestNativeErrorTask(payload: Record<string, unknown>, signal?: Abort
 
 function parseSnapshot(value: unknown): ErrorTaskSnapshot | null {
   if (value === null) return null;
-  if (!record(value) || !record(value.identity) || !sameErrorTaskIdentity(value.identity, value.identity) ||
-      !record(value.diff) || !record(value.segment) || typeof value.readOnly !== 'boolean' ||
+  if (!isRecord(value) || !isRecord(value.identity) || !sameErrorTaskIdentity(value.identity, value.identity) ||
+      !isRecord(value.diff) || !isRecord(value.segment) || typeof value.readOnly !== 'boolean' ||
       typeof value.projectId !== 'string' || !value.projectId) throw new Error('Invalid native error-task snapshot.');
   const d = value.diff, segment = value.segment;
   if (typeof d.id !== 'string' || typeof d.language !== 'string' || d.source !== 'real' || typeof d.diffType !== 'string' ||
@@ -76,11 +73,11 @@ function parseSnapshot(value: unknown): ErrorTaskSnapshot | null {
 }
 
 function parseCapture(value: unknown): NativeCapture | PendingCapture {
-  if (!record(value)) throw new Error('Invalid native audio capture.');
+  if (!isRecord(value)) throw new Error('Invalid native audio capture.');
   const snapshot = parseSnapshot(value.snapshot);
   if (!snapshot) throw new Error('The native error task disappeared.');
   if (value.pending === true) return { pending: true, snapshot };
-  if (typeof value.captureId !== 'string' || !record(value.audio)) throw new Error('Invalid native audio capture receipt.');
+  if (typeof value.captureId !== 'string' || !isRecord(value.audio)) throw new Error('Invalid native audio capture receipt.');
   const request = { operation: 'align', identity: snapshot.identity, audio: value.audio };
   if (!isErrorTaskRequest(request)) throw new Error('Native audio capture exceeded the bounded clip contract.');
   return { captureId: value.captureId, snapshot, audio: request.audio };
@@ -128,77 +125,71 @@ function ensureAlignment(scope: TaskScope, explicit = false): Promise<ErrorDiffA
   if (scope.failed && !explicit) return Promise.resolve(null);
   scope.failed = false;
   const flight = (async () => {
-    let audioRange: ErrorDiffAudioInterval | undefined;
-    const comparison = comparisonFor(scope.snapshot.diff);
-    for (let window = 1; window <= 3; window++) {
-      const capture = parseCapture(await requestNativeErrorTask({ operation: 'capture', purpose: 'align',
-        identity: scope.snapshot.identity, ...(audioRange ? { audioRange } : {}) }, scope.controller.signal));
+    const { identity, diff, segment } = scope.snapshot, signal = scope.controller.signal;
+    const comparison = comparisonFor(diff);
+    /** Captures native audio for alignment; null while the target speaker's audio is still loading. */
+    const capture = async (changed: string, audioRange?: ErrorDiffAudioInterval): Promise<NativeCapture | null> => {
+      const captured = parseCapture(await requestNativeErrorTask({ operation: 'capture', purpose: 'align',
+        identity, ...(audioRange ? { audioRange } : {}) }, signal));
       requireScope(scope);
-      if (JSON.stringify(capture.snapshot) !== scope.signature) throw new Error('The diff changed before audio capture.');
-      if ('pending' in capture) { publish(scope, 'waiting-audio', 'Waiting for the target speaker’s native audio.'); return null; }
-      const label = `Local ASR alignment window ${window}/3`;
-      publish(scope, 'aligning', `${label}: locating the smallest shared context…`);
-      const result = await requestErrorTask({ operation: 'align', identity: scope.snapshot.identity, audio: capture.audio, comparison }, {
-        signal: scope.controller.signal,
-        onProgress: progress => publish(scope, 'aligning', progressMessage(label, progress))
+      if (JSON.stringify(captured.snapshot) !== scope.signature) throw new Error(changed);
+      if (!('pending' in captured)) return captured;
+      publish(scope, 'waiting-audio', 'Waiting for the target speaker’s native audio.');
+      return null;
+    };
+    const transcribe = async (captured: NativeCapture, label: string) => {
+      const result = await requestErrorTask({ operation: 'align', identity, audio: captured.audio, comparison }, {
+        signal, onProgress: progress => publish(scope, 'aligning', progressMessage(label, progress))
       });
       requireScope(scope);
+      return result;
+    };
+    const accept = async (captured: NativeCapture, alignment: ErrorDiffAlignment, receipt: ErrorTaskReceipt, rejection: string) => {
+      const ack = await requestNativeErrorTask({ operation: 'alignment', identity, captureId: captured.captureId, alignment }, signal);
+      if (!isRecord(ack) || ack.aligned !== true) throw new Error(rejection);
+      requireScope(scope);
+      scope.alignment = alignment; scope.alignmentReceipt = receipt;
+      publish(scope, 'aligned', alignment.boundaryNote === 'segment-only'
+        ? 'Using the whole native segment, not a localized diff. Review the audio context and all Clef Omni choices before Submit.'
+        : alignment.boundaryNote === 'overlapping-asr-words'
+          ? 'Overlapping ASR timings require a wider neighboring-word interval. Review the bounded audio context and all Clef Omni choices before Submit.'
+          : 'Audio context was bounded from ASR evidence. Review the context and all Clef Omni choices before Submit.');
+      return alignment;
+    };
+    let audioRange: ErrorDiffAudioInterval | undefined;
+    for (let window = 1; window <= 3; window++) {
+      const captured = await capture('The diff changed before audio capture.', audioRange);
+      if (!captured) return null;
+      const label = `Local ASR alignment window ${window}/3`;
+      publish(scope, 'aligning', `${label}: locating the smallest shared context…`);
+      const result = await transcribe(captured, label);
       let alignment: ErrorDiffAlignment;
-      try { alignment = alignErrorDiffContext(scope.snapshot.diff, result.words, capture.audio); }
+      try { alignment = alignErrorDiffContext(diff, result.words, captured.audio); }
       catch (error) {
-        const segment = scope.snapshot.segment;
-        const matchingFailure = error instanceof ErrorDiffAlignmentMiss;
-        if (matchingFailure && segment.endSeconds - segment.startSeconds <= 10) {
-          let fullCapture = capture, fullResult = result;
-          if (Math.abs(capture.audio.startSeconds - segment.startSeconds) > 0.000125 ||
-              Math.abs(capture.audio.endSeconds - segment.endSeconds) > 0.000125) {
-            const captured = parseCapture(await requestNativeErrorTask({ operation: 'capture', purpose: 'align',
-              identity: scope.snapshot.identity, audioRange: segment }, scope.controller.signal));
-            requireScope(scope);
-            if (JSON.stringify(captured.snapshot) !== scope.signature) throw new Error('The diff changed before full-segment capture.');
-            if ('pending' in captured) { publish(scope, 'waiting-audio', 'Waiting for the target speaker’s native audio.'); return null; }
-            fullCapture = captured;
-            fullResult = await requestErrorTask({ operation: 'align', identity: scope.snapshot.identity, audio: captured.audio, comparison }, {
-              signal: scope.controller.signal,
-              onProgress: progress => publish(scope, 'aligning', progressMessage('Local ASR full segment', progress))
-            });
-            requireScope(scope);
+        if (error instanceof ErrorDiffAlignmentMiss && segment.endSeconds - segment.startSeconds <= 10) {
+          const segmentContext = 'The current native audio did not accept the segment context.';
+          if (Math.abs(captured.audio.startSeconds - segment.startSeconds) <= 0.000125 &&
+              Math.abs(captured.audio.endSeconds - segment.endSeconds) <= 0.000125) {
+            return accept(captured, segmentErrorDiffContext(diff, result.words, captured.audio, segment), result.receipt, segmentContext);
           }
-          if (fullCapture === capture) {
-            alignment = segmentErrorDiffContext(scope.snapshot.diff, fullResult.words, fullCapture.audio, segment);
-          } else {
-            try { alignment = alignErrorDiffContext(scope.snapshot.diff, fullResult.words, fullCapture.audio); }
-            catch (fullError) {
-              if (!(fullError instanceof ErrorDiffAlignmentMiss)) throw fullError;
-              alignment = segmentErrorDiffContext(scope.snapshot.diff, fullResult.words, fullCapture.audio, segment);
-            }
+          const full = await capture('The diff changed before full-segment capture.', segment);
+          if (!full) return null;
+          const fullResult = await transcribe(full, 'Local ASR full segment');
+          let fullAlignment: ErrorDiffAlignment;
+          try { fullAlignment = alignErrorDiffContext(diff, fullResult.words, full.audio); }
+          catch (fullError) {
+            if (!(fullError instanceof ErrorDiffAlignmentMiss)) throw fullError;
+            fullAlignment = segmentErrorDiffContext(diff, fullResult.words, full.audio, segment);
           }
-          const ack = await requestNativeErrorTask({ operation: 'alignment', identity: scope.snapshot.identity,
-            captureId: fullCapture.captureId, alignment }, scope.controller.signal);
-          if (!record(ack) || ack.aligned !== true) throw new Error('The current native audio did not accept the segment context.');
-          requireScope(scope);
-          scope.alignment = alignment; scope.alignmentReceipt = fullResult.receipt;
-          publish(scope, 'aligned', alignment.boundaryNote === 'segment-only'
-            ? 'Using the whole native segment, not a localized diff. Review the audio context and all Clef Omni choices before Submit.'
-            : alignment.boundaryNote === 'overlapping-asr-words'
-              ? 'Overlapping ASR timings require a wider neighboring-word interval. Review the bounded audio context and all Clef Omni choices before Submit.'
-              : 'Audio context was bounded from ASR evidence. Review the context and all Clef Omni choices before Submit.');
-          return alignment;
+          return accept(full, fullAlignment, fullResult.receipt, segmentContext);
         }
         if (!(error instanceof ErrorDiffClipMiss)) throw error;
         if (window === 3) throw new Error('The required diff context was not found in three bounded ASR windows. No estimated timing was applied.');
-        audioRange = nextErrorDiffClip(error, capture.audio, scope.snapshot.segment);
+        audioRange = nextErrorDiffClip(error, captured.audio, segment);
         publish(scope, 'aligning', `Locating ${error.direction === 'after' ? 'later' : 'earlier'} context from confirmed ASR words…`, result.receipt);
         continue;
       }
-      const ack = await requestNativeErrorTask({ operation: 'alignment', identity: scope.snapshot.identity, captureId: capture.captureId, alignment }, scope.controller.signal);
-      if (!record(ack) || ack.aligned !== true) throw new Error('The current native audio did not accept the alignment.');
-      requireScope(scope);
-      scope.alignment = alignment; scope.alignmentReceipt = result.receipt;
-      publish(scope, 'aligned', alignment.boundaryNote === 'overlapping-asr-words'
-        ? 'Overlapping ASR timings require a wider neighboring-word interval. Review the bounded audio context and all Clef Omni choices before Submit.'
-        : 'Audio context was bounded from ASR evidence. Review the context and all Clef Omni choices before Submit.');
-      return alignment;
+      return accept(captured, alignment, result.receipt, 'The current native audio did not accept the alignment.');
     }
     throw new Error('The bounded alignment search did not produce a window.');
   })().catch(error => {
@@ -240,7 +231,7 @@ export async function runErrorTaskInitialFill(signal?: AbortSignal): Promise<boo
     });
     taskSignal.throwIfAborted(); requireScope(scope);
     const applied = await requestNativeErrorTask({ operation: 'apply', identity: snapshot.identity, captureId: capture.captureId, draft: result.draft }, taskSignal);
-    if (!record(applied) || typeof applied.applied !== 'boolean') throw new Error('Native Initial fill did not confirm its result.');
+    if (!isRecord(applied) || typeof applied.applied !== 'boolean') throw new Error('Native Initial fill did not confirm its result.');
     publish(scope, 'filled', applied.applied ? 'Choices filled. Review them, then Submit. Notes were not touched.' : 'Your existing choices were preserved; nothing needed filling.', result.receipt);
   })().catch(error => {
     if (!scope.controller.signal.aborted) publish(scope, taskSignal.aborted ? 'cancelled' : 'error', error instanceof Error ? error.message : 'Initial fill failed.');
