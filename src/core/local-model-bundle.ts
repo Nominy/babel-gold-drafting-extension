@@ -788,6 +788,8 @@ export async function setupLocalModels(
     const pointer: ActiveBundlePointer = { version: POINTER_VERSION, releaseId: INFERENCE_RELEASE.id, cacheName,
       baseUrl: normalizedBaseUrl, totalBytes, manifestBytes: manifest.manifestBytes, files: manifest.files, source: manifest.source };
     if (!(await cacheIsComplete(pointer))) throw new Error('Verified model cache is incomplete; no partial bundle was activated');
+    // The completeness scan awaits cache I/O; Stop pressed during it still wins.
+    throwIfDownloadStopped(signal);
     // Offscreen documents accept only a unique cache holding a pointer copy, and
     // deleting a superseded cache below is best-effort: retire every other
     // cache's copy first so a surviving old cache can never make the new one ambiguous.

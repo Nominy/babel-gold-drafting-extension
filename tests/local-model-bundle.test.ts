@@ -1018,3 +1018,20 @@ test('a repair whose old-cache deletion fails still leaves exactly one usable bu
   assert.ok(repaired);
   assert.deepEqual(new Uint8Array(await repaired.arrayBuffer()), bundle.contents[path]);
 });
+
+test('Stop pressed during the final completeness check does not activate the bundle', async () => {
+  const harness = installHarness();
+  const baseUrl = 'https://models.example.test/stop-at-final-check';
+  const bundle = await createBundle('stop-at-final-check');
+  harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
+  const controller = new AbortController();
+  const has = harness.cacheStorage.has.bind(harness.cacheStorage);
+  // A fresh install has no active bundle, so the first has() is the final completeness check.
+  harness.cacheStorage.has = async (name: string) => { controller.abort(); return has(name); };
+  await assert.rejects(setupLocalModels(baseUrl, undefined, controller.signal), { name: 'AbortError' });
+  harness.cacheStorage.has = has;
+  assert.equal(harness.storageArea.values['babel_gold_local_model_bundle_pointer'], undefined);
+  assert.equal((await getLocalModelStatus(baseUrl)).state, 'stopped');
+  enterOffscreenEnvironment();
+  assert.equal(await getCachedBundleDescriptor(baseUrl), null);
+});
