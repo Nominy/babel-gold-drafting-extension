@@ -76,9 +76,10 @@ export function joinL0CreatedRows(
     claimedAnnotations.add(mapping.annotationId);
   }
   const unmapped = engineRows.filter((row) => !annotationByEngineId.has(row.id));
-  if (unmapped.length || created.length !== engineRows.length) {
+  // Receipts are unique known engine IDs, so a count mismatch is exactly an unmapped row.
+  if (unmapped.length) {
     fail([`Helper returned ${created.length} receipt(s) for ${engineRows.length} L0 row(s).`,
-      ...(unmapped.length ? [`Unmapped: ${unmapped.map(describeEngineRow).join(', ')}.`] : [])]);
+      `Unmapped: ${unmapped.map(describeEngineRow).join(', ')}.`]);
   }
 
   const capturedById = new Map<string, TranscriptRow>();
