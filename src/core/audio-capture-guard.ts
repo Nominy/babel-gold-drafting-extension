@@ -1,9 +1,7 @@
 import type { CapturedAudioTrack, TranscriptJob } from './types';
 
-export type AudioCaptureIssueKind = 'missing' | 'partial';
-
 export interface AudioCaptureIssue {
-  kind: AudioCaptureIssueKind;
+  kind: 'missing' | 'partial';
   expectedSpeakerLanes: number;
   capturedSpeakerLanes: number;
   capturedTracks: number;
@@ -13,43 +11,19 @@ function normalizeLaneKey(value: string | undefined): string {
   return typeof value === 'string' ? value.trim().toLocaleLowerCase() : '';
 }
 
-function getExpectedSpeakerLaneCount(job: TranscriptJob): number {
-  const speakers = new Set(job.rows.map((row) => normalizeLaneKey(row.speakerKey)).filter(Boolean));
-  return speakers.size || 1;
-}
-
-function getCapturedSpeakerLaneCount(tracks: CapturedAudioTrack[]): number {
-  const lanes = new Set<string>();
-  for (const track of tracks) {
-    const lane = normalizeLaneKey(track.speakerKey) || normalizeLaneKey(track.trackLabel);
-    if (lane) {
-      lanes.add(lane);
-    }
-  }
-  return lanes.size;
-}
-
 export function assessAudioCaptureForDrafting(job: TranscriptJob, tracks: CapturedAudioTrack[]): AudioCaptureIssue | null {
-  const expectedSpeakerLanes = getExpectedSpeakerLaneCount(job);
-  const capturedSpeakerLanes = getCapturedSpeakerLaneCount(tracks);
-
-  if (capturedSpeakerLanes === 0) {
-    return {
-      kind: 'missing',
-      expectedSpeakerLanes,
-      capturedSpeakerLanes,
-      capturedTracks: tracks.length
-    };
+  // At least one lane is always expected, so capturing none is always an issue.
+  const expectedSpeakerLanes = new Set(job.rows.map((row) => normalizeLaneKey(row.speakerKey)).filter(Boolean)).size || 1;
+  const capturedSpeakerLanes = new Set(tracks
+    .map((track) => normalizeLaneKey(track.speakerKey) || normalizeLaneKey(track.trackLabel))
+    .filter(Boolean)).size;
+  if (capturedSpeakerLanes >= expectedSpeakerLanes) {
+    return null;
   }
-
-  if (capturedSpeakerLanes < expectedSpeakerLanes) {
-    return {
-      kind: 'partial',
-      expectedSpeakerLanes,
-      capturedSpeakerLanes,
-      capturedTracks: tracks.length
-    };
-  }
-
-  return null;
+  return {
+    kind: capturedSpeakerLanes === 0 ? 'missing' : 'partial',
+    expectedSpeakerLanes,
+    capturedSpeakerLanes,
+    capturedTracks: tracks.length
+  };
 }
