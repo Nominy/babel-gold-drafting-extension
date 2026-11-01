@@ -18,6 +18,9 @@ function speechAudio(babel) {
 }
 
 async function configure(page, babel, settings = {}, overrides = {}) {
+  // The fixture's task page runs under the harness's default (remote L0) settings; unload it
+  // first so its automatic timing lookup cannot land in the reconfigured scenario's call log.
+  await page.goto('about:blank');
   await babel.setExtensionSettings('gold', {
     mode: 'advanced',
     backendBaseUrl: babel.apiURL, l0CustomBaseUrl: babel.apiURL,
@@ -437,6 +440,8 @@ test.describe('Simple native transcription in the existing editor', () => {
   test('page load is free; wand replaces native rows and publishes timing without an implicit Gold pass', async ({ page, context, babel }) => {
     const requests = [];
     const nativeText = 'Ну, я… да!';
+    // Gold drops a word-final ellipsis from every draft row (df437c3 removeWordFinalEllipsis); the rest stays native.
+    const rowText = 'Ну, я да!';
     await context.route('https://openrouter.ai/**', async (route) => {
       const path = new URL(route.request().url()).pathname;
       requests.push(path);
@@ -475,7 +480,7 @@ test.describe('Simple native transcription in the existing editor', () => {
     await expect(page.locator(STATUS)).toHaveAttribute('data-error', 'false');
     expect(requests).toEqual(['/api/v1/audio/transcriptions', '/api/v1/audio/transcriptions']);
     const annotations = await nativeAnnotations(page);
-    expect(annotations.map((row) => row.content)).toEqual([nativeText, nativeText]);
+    expect(annotations.map((row) => row.content)).toEqual([rowText, rowText]);
     expect(new Set(annotations.map((row) => row.processedRecordingId))).toEqual(new Set(['speaker-1', 'speaker-2']));
     for (const row of annotations) {
       expect(row.startTimeInSeconds).toBeCloseTo(0.5, 2);
@@ -484,7 +489,7 @@ test.describe('Simple native transcription in the existing editor', () => {
     const timing = await page.evaluate(() => window.__simpleTiming.at(-1));
     expect(timing.tracks.map((track) => track.tokens.map((token) => token.text))).toEqual([['Ну', 'я', 'да'], ['Ну', 'я', 'да']]);
     await page.getByRole('button', { name: 'Apply Draft', exact: true }).click();
-    expect((await nativeAnnotations(page)).map((row) => row.content)).toEqual([nativeText, nativeText]);
+    expect((await nativeAnnotations(page)).map((row) => row.content)).toEqual([rowText, rowText]);
     await saved(page, babel);
     await expect.poll(async () => annotationData((await babel.state()).action.annotations)).toEqual(annotationData(await nativeAnnotations(page)));
     await page.reload();
