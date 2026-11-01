@@ -89,22 +89,6 @@ function postPortMessage(port: chrome.runtime.Port, message: AiBrokerPortMessage
   }
 }
 
-async function forwardToTab(
-  tabId: number,
-  request: AiBrokerExternalRequest,
-  fallbackAllowed: boolean
-): Promise<AiBrokerResponse> {
-  try {
-    return await chrome.tabs.sendMessage(tabId, toInternalRequest(request));
-  } catch (error) {
-    return unavailable(
-      'tab-broker-unavailable',
-      error instanceof Error ? error.message : String(error),
-      fallbackAllowed
-    );
-  }
-}
-
 function forwardPortToTab(
   tabId: number,
   request: AiBrokerExternalRequest,
@@ -113,21 +97,15 @@ function forwardPortToTab(
 ): void {
   let settled = false;
   let tabPort: chrome.runtime.Port;
+  const fail = (message: string): void => postPortMessage(port, {
+    type: 'error',
+    response: unavailable('tab-broker-unavailable', message, fallbackAllowed)
+  });
 
   try {
     tabPort = chrome.tabs.connect(tabId, { name: AI_BROKER_INTERNAL_PORT_NAME });
   } catch (error) {
-    postPortMessage(
-      port,
-      {
-        type: 'error',
-        response: unavailable(
-          'tab-broker-unavailable',
-          error instanceof Error ? error.message : String(error),
-          fallbackAllowed
-        )
-      }
-    );
+    fail(error instanceof Error ? error.message : String(error));
     return;
   }
 
@@ -140,6 +118,7 @@ function forwardPortToTab(
   };
 
   tabPort.onMessage.addListener((message: AiBrokerPortMessage) => {
+    if (settled) return;
     try {
       port.postMessage(message);
     } catch {
@@ -158,17 +137,7 @@ function forwardPortToTab(
       return;
     }
     settled = true;
-    postPortMessage(
-      port,
-      {
-        type: 'error',
-        response: unavailable(
-          'tab-broker-unavailable',
-          chrome.runtime.lastError?.message || 'Gold Drafting tab AI broker disconnected before returning a result.',
-          fallbackAllowed
-        )
-      }
-    );
+    fail(chrome.runtime.lastError?.message || 'Gold Drafting tab AI broker disconnected before returning a result.');
   });
 
   port.onDisconnect.addListener(() => {
@@ -180,17 +149,8 @@ function forwardPortToTab(
     tabPort.postMessage(toInternalRequest(request));
   } catch (error) {
     settled = true;
-    postPortMessage(
-      port,
-      {
-        type: 'error',
-        response: unavailable(
-          'tab-broker-unavailable',
-          error instanceof Error ? error.message : String(error),
-          fallbackAllowed
-        )
-      }
-    );
+    disconnectTab();
+    fail(error instanceof Error ? error.message : String(error));
   }
 }
 
@@ -275,9 +235,12 @@ async function handleBrokerRequest(
 ): Promise<AiBrokerResponse> {
   if (request.operation === 'enhanceAudio') return unavailable('invalid-request', 'Audio enhancement requires the streamed AI broker port.', false);
   const admission = await admitBrokerRequest(request, sender);
-  return 'response' in admission
-    ? admission.response
-    : forwardToTab(admission.tabId, request, admission.fallbackAllowed);
+  if ('response' in admission) return admission.response;
+  try {
+    return await chrome.tabs.sendMessage(admission.tabId, toInternalRequest(request));
+  } catch (error) {
+    return unavailable('tab-broker-unavailable', error instanceof Error ? error.message : String(error), admission.fallbackAllowed);
+  }
 }
 
 async function handleBrokerPortRequest(

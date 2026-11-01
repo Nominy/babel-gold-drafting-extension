@@ -202,6 +202,19 @@ test('broker transports preserve admission, failure policy and disconnect framin
     assert.equal(closed.messages.length, 1);
   });
 
+  await t.test('a failed initial tab send closes the tab port after its single terminal error', async () => {
+    tabPort = port(AI_BROKER_INTERNAL_PORT_NAME);
+    tabPort.postMessage = () => { throw new Error('Tab port send failed'); };
+    const connection = await sendPort(request);
+    const result = terminal(connection);
+    assert.equal(result.type, 'error');
+    if (result.response.ok) throw new Error('Expected send failure');
+    assert.equal(result.response.reason, 'tab-broker-unavailable');
+    assert.equal(tabPort.disconnected, true, 'the abandoned tab request must not keep its port open');
+    tabPort.onMessage.emit({ type: 'result', response: { ok: true, provider: 'remote-openrouter', results: [], model: 'late' } });
+    assert.equal(connection.messages.filter((message) => message.type === 'result' || message.type === 'error').length, 1);
+  });
+
   await t.test('enhancement bypasses ASR/provider/key setup and relays bounded audio chunks over the port only', async () => {
     const enhancement = { type: AI_BROKER_EXTERNAL_MESSAGE_TYPE, version: 1, operation: 'enhanceAudio', taskId: 'native-review-1' };
     for (const mode of ['simple', 'advanced', 'local'] as const) {
