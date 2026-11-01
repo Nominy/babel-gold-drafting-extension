@@ -24,6 +24,13 @@ import type { ExtensionSettings } from '../core/types';
 import type { VolunteerStatus } from '../core/volunteer-protocol';
 import { INFERENCE_RELEASE } from '../core/inference-release';
 const MAX_TEST_AUDIO_SECONDS = 15;
+const VOLUNTEER_STATE_LABELS: Record<VolunteerStatus['state'], string> = {
+  disabled: 'Not volunteering.',
+  connecting: 'Connecting to the L0 coordinator…',
+  connected: 'Connected and available for volunteer jobs.',
+  busy: 'Busy processing a volunteer job.',
+  error: 'Disconnected from the L0 coordinator.'
+};
 export function assertLocalModelTestEvidence(
   execution: LocalModelSampleTestResult['execution'],
   descriptor: CachedBundleDescriptor
@@ -193,22 +200,6 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
       localModelStatusElement.textContent = 'Not installed. Download the complete model bundle once, then pass its complete-ensemble WebGPU audio test. Subsequent drafting is fully local; no LLM or API key is required. Hardware WebGPU is required.';
     }
   };
-  const refreshLocalModelStatus = async (): Promise<void> => {
-    localModelNotice = '';
-    if (!showsLocalModels()) return;
-    localModelNoticeIsError = false;
-    try {
-      localModelStatus = await getLocalModelStatus(LOCAL_MODEL_BASE_URL);
-    } catch (error) {
-      localModelStatus = {
-        state: 'error',
-        completedBytes: 0,
-        totalBytes: 0,
-        error: error instanceof Error ? error.message : String(error)
-      };
-    }
-    renderLocalModelControls();
-  };
   const writeSettingsToControls = (settings: ExtensionSettings): void => {
     modeSelect.value = settings.mode;
     backendBaseUrlInput.value = settings.backendBaseUrl;
@@ -259,21 +250,14 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
         worker = dependencies.volunteerStatus
           ? await dependencies.volunteerStatus()
           : await chrome.runtime.sendMessage({ type: 'babel-l0-volunteer', target: 'background', action: 'status' });
-        if (!worker || !['disabled', 'connecting', 'connected', 'busy', 'error'].includes(worker.state)) {
+        if (!worker || !Object.keys(VOLUNTEER_STATE_LABELS).includes(worker.state)) {
           throw new Error('Worker returned an invalid status.');
         }
       } catch (error) {
         worker = { state: 'error', detail: error instanceof Error ? error.message : String(error) };
       }
     }
-    const label: Record<VolunteerStatus['state'], string> = {
-      disabled: 'Not volunteering.',
-      connecting: 'Connecting to the L0 coordinator…',
-      connected: 'Connected and available for volunteer jobs.',
-      busy: 'Busy processing a volunteer job.',
-      error: 'Disconnected from the L0 coordinator.'
-    };
-    volunteerStatusElement.textContent = `Volunteer: ${label[worker.state]}${worker.detail ? ` ${worker.detail}` : ''}`;
+    volunteerStatusElement.textContent = `Volunteer: ${VOLUNTEER_STATE_LABELS[worker.state]}${worker.detail ? ` ${worker.detail}` : ''}`;
     volunteerStatusElement.setAttribute('role', worker.state === 'error' ? 'alert' : 'status');
   };
   let localModelsInitialized = false;
@@ -300,7 +284,16 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     }
     if (!localModelsInitialized) {
       localModelsInitialized = true;
-      await refreshLocalModelStatus();
+      try {
+        localModelStatus = await getLocalModelStatus(LOCAL_MODEL_BASE_URL);
+      } catch (error) {
+        localModelStatus = {
+          state: 'error',
+          completedBytes: 0,
+          totalBytes: 0,
+          error: error instanceof Error ? error.message : String(error)
+        };
+      }
       localModelTestSucceeded = localModelStatus.state === 'ready' && localModelStatus.tested === true;
     }
     renderLocalModelControls();
@@ -367,7 +360,8 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
       .catch((error) => {
         if (error instanceof Error && error.name === 'AbortError') {
           localModelStatus = { ...localModelStatus, state: 'stopped' };
-          localModelNotice = 'Download stopped. Verified chunks are retained; click Download models to resume. No partial bundle was activated.';
+          // The stopped state renders the resume notice.
+          localModelNotice = '';
           localModelNoticeIsError = false;
           return;
         }
@@ -492,11 +486,18 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
       return new File([blob], 'sample-russian-15s.wav', { type: blob.type || 'audio/wav' });
     });
   });
+  const showSaveStatus = (text: string, isError = false): void => {
+    status.textContent = text;
+    status.setAttribute('role', isError ? 'alert' : 'status');
+    status.setAttribute('aria-live', isError ? 'assertive' : 'polite');
+  };
   saveButton.addEventListener('click', () => {
-    status.textContent = 'Saving...';
-    status.setAttribute('role', 'status');
-    status.setAttribute('aria-live', 'polite');
+    showSaveStatus('Saving...');
     const advanced = isAdvanced();
+    const local = modeSelect.value === 'local';
+    const volunteerInferenceEnabled = IS_DEV_C_DENOISE
+      ? persistedSettings.volunteerInferenceEnabled
+      : volunteerInferenceEnabledInput.checked;
     const settingsToSave = advanced
       ? {
           mode: 'advanced',
@@ -513,19 +514,13 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
           audioInputEnabled: audioInputEnabledInput.checked,
           audioEnhancementBackend: audioEnhancementBackendSelect.value,
           localModelsEnabled: localModelsEnabledInput.checked,
-          volunteerInferenceEnabled: IS_DEV_C_DENOISE
-            ? persistedSettings.volunteerInferenceEnabled
-            : volunteerInferenceEnabledInput.checked
+          volunteerInferenceEnabled
         }
       : {
           ...persistedSettings,
-          mode: modeSelect.value === 'local' ? 'local' : 'simple',
-          audioEnhancementBackend: modeSelect.value === 'local' ? persistedSettings.audioEnhancementBackend : audioEnhancementBackendSelect.value,
-          ...(modeSelect.value === 'local'
-            ? { volunteerInferenceEnabled: IS_DEV_C_DENOISE
-                ? persistedSettings.volunteerInferenceEnabled
-                : volunteerInferenceEnabledInput.checked }
-            : { openRouterApiKey: openRouterApiKeyInput.value })
+          mode: local ? 'local' : 'simple',
+          audioEnhancementBackend: local ? persistedSettings.audioEnhancementBackend : audioEnhancementBackendSelect.value,
+          ...(local ? { volunteerInferenceEnabled } : { openRouterApiKey: openRouterApiKeyInput.value })
         };
     const validateLocalModels = async (): Promise<void> => {
       if (!advanced || !settingsToSave.localModelsEnabled) {
@@ -556,14 +551,10 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
         else if (saved.mode === 'simple') openRouterApiKeyInput.value = saved.openRouterApiKey;
         renderLocalModelControls();
         void renderMode();
-        status.textContent = 'Saved. ZipEnhancer processing applies to the next enhancement; reload the current task to restart. Reload Babel tabs to pick up other settings.';
-        status.setAttribute('role', 'status');
-        status.setAttribute('aria-live', 'polite');
+        showSaveStatus('Saved. ZipEnhancer processing applies to the next enhancement; reload the current task to restart. Reload Babel tabs to pick up other settings.');
       })
       .catch((error) => {
-        status.textContent = error instanceof Error ? error.message : String(error);
-        status.setAttribute('role', 'alert');
-        status.setAttribute('aria-live', 'assertive');
+        showSaveStatus(error instanceof Error ? error.message : String(error), true);
       });
   });
 }
