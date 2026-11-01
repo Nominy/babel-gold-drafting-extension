@@ -154,6 +154,10 @@ function requireRecord(value: unknown, label: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+function isSha256Hex(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+}
+
 function validateSource(value: unknown): ModelSource {
   const source = requireRecord(value, 'Local model source');
   if (source.asrCheckpointSha256 !== ASR_CHECKPOINT_SHA256 ||
@@ -163,7 +167,7 @@ function validateSource(value: unknown): ModelSource {
   if (COMPACT_RELEASE) {
     const compact = requireRecord(source.compact, 'Compact model source');
     const graphs = requireRecord(compact.graphs, 'Compact source graph identities');
-    if (typeof compact.inputIdentity !== 'string' || !/^[a-f0-9]{64}$/.test(compact.inputIdentity) ||
+    if (!isSha256Hex(compact.inputIdentity) ||
         compact.privateEvaluation !== PRIVATE_COMPACT_RELEASE ||
         compact.privateEvaluation === true && !PRIVATE_BUNDLE_EVALUATION ||
         Object.keys(graphs).length !== Object.keys(INFERENCE_RELEASE.graphs).length ||
@@ -175,7 +179,7 @@ function validateSource(value: unknown): ModelSource {
   }
   const baseModelFiles = requireRecord(source.baseModelFiles, 'Local model baseModelFiles');
   if (Object.keys(baseModelFiles).length === 0 ||
-      Object.values(baseModelFiles).some((sha) => typeof sha !== 'string' || !/^[a-f0-9]{64}$/.test(sha))) {
+      Object.values(baseModelFiles).some((sha) => !isSha256Hex(sha))) {
     throw new Error('Local C-denoise bundle must identify its base model files by SHA-256');
   }
   const ensemble = requireRecord(source.ensemble, 'Local ensemble source checkpoints');
@@ -226,7 +230,7 @@ function validateCompactManifest(manifest: Record<string, unknown>, receivedByte
   }
   if (!Number.isSafeInteger(receivedBytes) || receivedBytes! < 1 || manifest.manifestBytes !== receivedBytes ||
       !Number.isSafeInteger(manifest.payloadBytes) || (manifest.payloadBytes as number) + receivedBytes! !== manifest.totalBytes ||
-      typeof manifest.inputIdentity !== 'string' || !/^[a-f0-9]{64}$/.test(manifest.inputIdentity)) {
+      !isSha256Hex(manifest.inputIdentity)) {
     throw new Error('Compact whole-folder accounting or input identity is invalid.');
   }
   // Container schemas remain stable; compact architecture v1 is not a live
@@ -251,12 +255,12 @@ function validateCompactManifest(manifest: Record<string, unknown>, receivedByte
       quality.metricContractSha256 !== 'fe5474012790adce6a6dc213909748adb7ba1aa044ee4c1ec5ae6af9c99ab68c' ||
       quality.referenceIdentity !== '2410141e194b838c764a1fa1d64044a79949b1776e893acafd4e29635c27913f' ||
       quality.measuredChecks !== 31 || quality.measuredLanes !== 196 ||
-      typeof quality.reportSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(quality.reportSha256) ||
+      !isSha256Hex(quality.reportSha256) ||
       hardware.physicalGraphCount !== 7 || hardware.prefixGpuNodes !== 827 || hardware.eventGpuNodes !== 390 ||
       hardware.sessionPolicy !== 'phase-isolated' || hardware.gpuBudgetBytes !== 2_147_483_648 ||
       hardware.prefixNumericContract !== 'original-asr-gpu-equivalence-v1' || hardware.prefixCpuWebGpuGuardPassed !== false ||
       ['reportSha256', 'phaseWorkingSetSha256', 'offscreenSha256', 'normalizationSha256', 'prefixEquivalenceSha256'].some(
-        key => typeof hardware[key] !== 'string' || !/^[a-f0-9]{64}$/.test(hardware[key] as string))) {
+        key => !isSha256Hex(hardware[key]))) {
     throw new Error('Compact release requires complete reviewed quality and fresh hardware approval.');
   }
   const files = validateManifestFiles(manifest, manifest.payloadBytes);
@@ -274,7 +278,7 @@ async function readManifestResponse(response: Response): Promise<{ manifest: Mod
   const bytes = await response.arrayBuffer();
   if (COMPACT_RELEASE) {
     const expected = 'manifestSha256' in INFERENCE_RELEASE ? INFERENCE_RELEASE.manifestSha256 : undefined;
-    if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected) || await sha256Hex(bytes) !== expected) throw new Error('Compact manifest does not match the trusted release digest.');
+    if (!isSha256Hex(expected) || await sha256Hex(bytes) !== expected) throw new Error('Compact manifest does not match the trusted release digest.');
   }
   return { manifest: validateManifest(JSON.parse(new TextDecoder().decode(bytes)), bytes.byteLength), bytes };
 }
@@ -297,8 +301,7 @@ function validateManifest(value: unknown, receivedBytes?: number): ModelManifest
   const source = validateSource(manifest.source);
   const validation = requireRecord(manifest.validation, 'Local model validation');
   const numeric = requireRecord(validation.numericExport, 'Local model numeric export validation');
-  if (numeric.pass !== true || typeof numeric.reportSha256 !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(numeric.reportSha256) ||
+  if (numeric.pass !== true || !isSha256Hex(numeric.reportSha256) ||
       !Array.isArray(numeric.cases) || numeric.cases.length === 0 ||
       !Array.isArray(numeric.asr) || numeric.asr.length === 0 ||
       Object.keys(requireRecord(numeric.limits, 'Numeric export limits')).length === 0) {
@@ -330,7 +333,7 @@ function validateManifest(value: unknown, receivedBytes?: number): ModelManifest
   for (const name of ['textParity', 'browserParity', 'freshAudio']) {
     const proof = requireRecord(ensembleValidation[name], `Local ensemble ${name}`);
     if (proof.pass !== true || proof.exactRows !== true ||
-        typeof proof.reportSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(proof.reportSha256) ||
+        !isSha256Hex(proof.reportSha256) ||
         !Number.isSafeInteger(proof.cases) ||
         (proof.cases as number) < (name === 'freshAudio' ? 1 : expectedLanes)) {
       throw new Error(`Local ensemble ${name} lacks complete, source-bound row validation`);
@@ -350,7 +353,7 @@ function validateManifest(value: unknown, receivedBytes?: number): ModelManifest
   const events = requireRecord(ensembleValidation.eventParity, 'Local ensemble event validation');
   if (events.pass !== true || events.exactTags !== true ||
       events.tasks !== expectedLanes / 2 || events.lanes !== expectedLanes ||
-      typeof events.reportSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(events.reportSha256)) {
+      !isSha256Hex(events.reportSha256)) {
     throw new Error('Local ensemble lacks complete original-audio event validation');
   }
   const files = validateManifestFiles(manifest, manifest.totalBytes);
@@ -388,8 +391,7 @@ function isActiveBundlePointer(value: unknown): value is ActiveBundlePointer {
         paths.has(file.path) ||
         !Number.isSafeInteger(file.bytes) ||
         file.bytes <= 0 ||
-        typeof file.sha256 !== 'string' ||
-        !/^[a-f0-9]{64}$/.test(file.sha256)
+        !isSha256Hex(file.sha256)
       ) {
         return false;
       }
@@ -413,10 +415,8 @@ function isStoredStatus(value: unknown): value is StoredStatus {
     typeof status.baseUrl === 'string' &&
     typeof status.operationId === 'string' &&
     status.operationId.length > 0 &&
-    (status.startedAt === undefined ||
-      (typeof status.startedAt === 'number' && Number.isFinite(status.startedAt))) &&
-    (status.updatedAt === undefined ||
-      (typeof status.updatedAt === 'number' && Number.isFinite(status.updatedAt))) &&
+    (status.startedAt === undefined || Number.isFinite(status.startedAt)) &&
+    (status.updatedAt === undefined || Number.isFinite(status.updatedAt)) &&
     (status.state === 'downloading' || status.state === 'error' || status.state === 'stopped') &&
     typeof status.completedBytes === 'number' &&
     typeof status.totalBytes === 'number'
