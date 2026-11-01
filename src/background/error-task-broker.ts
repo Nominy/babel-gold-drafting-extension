@@ -217,8 +217,9 @@ interface Flight {
   phase: ErrorTaskProgress['phase'];
   startedAt: number;
 }
-function providerReceipt(payload: unknown, model: string, secret: string): ErrorTaskReceipt {
+function providerReceipt(payload: unknown, secret: string): ErrorTaskReceipt {
   const raw = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {};
+  const model = ERROR_TASK_CLEF_MODEL;
   const receipt: ErrorTaskReceipt = { provider: 'openrouter', model };
   if (typeof raw.model === 'string' && (raw.model === model || raw.model.startsWith(`${model}-`)) &&
       /^[A-Za-z0-9_./:-]{1,256}$/u.test(raw.model) && !raw.model.includes(secret)) receipt.model = raw.model;
@@ -239,7 +240,7 @@ function providerReceipt(payload: unknown, model: string, secret: string): Error
 export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
   const flights = new Map<string, Flight>();
   const now = deps.now ?? Date.now;
-  async function execute(request: ErrorTaskRequest, audio: MaiPcmAudio, key: string, flight: Flight, model: string): Promise<ErrorTaskResult> {
+  async function execute(request: ErrorTaskRequest, audio: MaiPcmAudio, key: string, flight: Flight): Promise<ErrorTaskResult> {
     const publish = (phase: ErrorTaskProgress['phase']) => {
       flight.phase = phase;
       for (const listener of flight.listeners) {
@@ -330,7 +331,7 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
         const unsafeOutput = JSON.stringify(payload).includes(secret);
         record = { status: 'completed', attemptId: pending.attemptId, startedAt: pending.startedAt,
           providerRequestId: pending.providerRequestId, payload: unsafeOutput ? null : payload,
-          receipt: providerReceipt(payload, model, secret), unsafeOutput };
+          receipt: providerReceipt(payload, secret), unsafeOutput };
         if (!record.receipt.id && pending.providerRequestId) record.receipt.id = pending.providerRequestId;
         // Store the paid native response BEFORE response/model/timing adaptation.
         await deps.store.set(key, record);
@@ -340,10 +341,9 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
     // Safety rejection is durable too: a cache hit must never release an echoed credential.
     if (record.unsafeOutput) throw new ErrorTaskError('invalid-provider-response', 'Provider output contains unsafe metadata and cannot be forwarded.');
     const payload = record.payload;
-    const expectedModel = model;
     if (!payload || typeof payload !== 'object' || Array.isArray(payload) || 'error' in payload ||
-        ('model' in payload && payload.model !== expectedModel &&
-          !(typeof payload.model === 'string' && payload.model.startsWith(`${expectedModel}-`)))) {
+        ('model' in payload && payload.model !== ERROR_TASK_CLEF_MODEL &&
+          !(typeof payload.model === 'string' && payload.model.startsWith(`${ERROR_TASK_CLEF_MODEL}-`)))) {
       throw new ErrorTaskError('invalid-provider-response', 'The provider returned an invalid response or an unexpected model. Paid output is retained.');
     }
     return { draft: parseErrorTaskDraftResponse(payload), receipt: record.receipt };
@@ -374,7 +374,7 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
         const deferred = Promise.withResolvers<ErrorTaskResult>();
         flight = { promise: deferred.promise, listeners: new Set(), subscribers: new Set(), phase: 'cache', startedAt: now() };
         const current = flight;
-        void Promise.resolve().then(() => execute(request, audio, key, current, model)).then(
+        void Promise.resolve().then(() => execute(request, audio, key, current)).then(
           (result) => { flights.delete(key); deferred.resolve(result); },
           (error: unknown) => { flights.delete(key); deferred.reject(error); }
         );
@@ -399,15 +399,13 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
     if (port.name !== ERROR_TASK_PORT_NAME) return;
     try { assertErrorTaskSender(port.sender, deps.extensionId, deps.contentMatches); } catch { port.disconnect(); return; }
     let active = false;
-    let closed = false;
     let requestId = '';
     const controller = new AbortController();
     const post = (message: ErrorTaskResponseEnvelope) => {
-      if (closed || controller.signal.aborted) return;
-      try { port.postMessage(message); } catch { closed = true; controller.abort(); }
+      if (controller.signal.aborted) return;
+      try { port.postMessage(message); } catch { controller.abort(); }
     };
     const disconnect = () => {
-      closed = true;
       controller.abort();
       port.onMessage.removeListener(onMessage);
       port.onDisconnect.removeListener(disconnect);

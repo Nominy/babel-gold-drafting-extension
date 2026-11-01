@@ -595,16 +595,11 @@ async function writeStatus(status: StoredStatus): Promise<void> {
   await getStorageArea().set({ [STATUS_STORAGE_KEY]: status });
 }
 
-async function clearStatus(operationId?: string): Promise<void> {
+/** Clears the stored status only while it still belongs to this operation. */
+async function clearStatus(operationId: string): Promise<void> {
   const storage = getStorageArea();
-  if (operationId) {
-    const stored = await storage.get(STATUS_STORAGE_KEY);
-    const status = stored[STATUS_STORAGE_KEY];
-    if (!isStoredStatus(status) || status.operationId !== operationId) {
-      return;
-    }
-  }
-  await storage.remove(STATUS_STORAGE_KEY);
+  const status = (await storage.get(STATUS_STORAGE_KEY))[STATUS_STORAGE_KEY];
+  if (isStoredStatus(status) && status.operationId === operationId) await storage.remove(STATUS_STORAGE_KEY);
 }
 
 function throwIfInstallStopped(signal?: AbortSignal): void {

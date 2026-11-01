@@ -443,7 +443,6 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     localModelNoticeIsError = false;
   };
   const startLocalModelTest = (loadFile: () => Promise<File>): void => {
-    if (!showsLocalModels() || localModelOperationRunning) return;
     localModelOperationRunning = true;
     localModelNoticeIsError = false;
     renderLocalModelControls();
