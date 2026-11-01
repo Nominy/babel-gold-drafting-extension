@@ -1,52 +1,30 @@
 import { INFERENCE_RELEASE, assertReleasedGraphs, assertReleasedResources } from './inference-release';
 import {
   MODEL_CACHE_CHUNK_BYTES, copyModelResponseChunks, isCachedModelFileComplete,
-  openCachedModelFile, storeModelFileChunks, verifyModelResponse,
+  openCachedModelFile, storeModelFileChunks, throwIfDownloadStopped, verifyModelResponse,
   type ModelCacheProgress
 } from './local-model-file-cache';
 import { sha256Hex } from './sha256';
 export const LOCAL_MODEL_CACHE_NAME = 'babel-gold-local-models';
 declare const __BABEL_PRIVATE_BUNDLE_EVALUATION__: boolean;
 const PRIVATE_BUNDLE_EVALUATION = typeof __BABEL_PRIVATE_BUNDLE_EVALUATION__ !== 'undefined' && __BABEL_PRIVATE_BUNDLE_EVALUATION__;
-const PINNED_FILES: Readonly<Record<string, string>> = { ...INFERENCE_RELEASE.graphs, ...INFERENCE_RELEASE.resources };
-const isCompactRelease = () => MANIFEST_SCHEMA === 'babel-private-compact-bundle-v1' || MANIFEST_SCHEMA === 'babel-browser-compact-bundle-v1';
+/** Every released graph and resource; a bundle must ship each of them. */
+const PINNED_PATHS = new Set(Object.keys({ ...INFERENCE_RELEASE.graphs, ...INFERENCE_RELEASE.resources }));
+/** Full (non-compact) bundles may also carry unpinned external tensor shards. */
+const EXTERNAL_DATA_PATH = /^((asr|punctuation|ensemble)\/)[^/]+\.onnx\.data(?:\.\d+)?$/;
 
 const MANIFEST_SCHEMA = INFERENCE_RELEASE.bundleSchema;
+const PRIVATE_COMPACT_RELEASE = MANIFEST_SCHEMA === 'babel-private-compact-bundle-v1';
+const COMPACT_RELEASE = PRIVATE_COMPACT_RELEASE || MANIFEST_SCHEMA === 'babel-browser-compact-bundle-v1';
 const MANIFEST_TARGET_BYTES = INFERENCE_RELEASE.bundleTargetBytes;
 const POINTER_STORAGE_KEY = 'babel_gold_local_model_bundle_pointer';
 const STATUS_STORAGE_KEY = 'babel_gold_local_model_bundle_status';
 const POINTER_VERSION = 4;
+const BUNDLE_CACHE_PREFIX = `${LOCAL_MODEL_CACHE_NAME}:bundle:`;
+const CACHED_POINTER_PATH = '__bundle-pointer.json';
 const ASR_CHECKPOINT_SHA256 = '02cea9973d0e839f6a3eeca101b83a93f93a066c2da2e3ebfa176d57e61d84d3';
 const C_DENOISE_CHECKPOINT_SHA256 = '0a01c3535fb66627b13f266bc59ab7b95c2aa85f7413a051d1e17294515ded5a';
 const DOWNLOAD_STALE_AFTER_MS = 30 * 60 * 1000;
-const DOWNLOAD_CHUNK_BYTES = MODEL_CACHE_CHUNK_BYTES;
-const REQUIRED_FILES: Record<string, true> = {
-  'asr/v3_ctc.onnx': true,
-  'asr/v3_ctc.yaml': true,
-  'punctuation/context.fp16.onnx': true,
-  'punctuation/denoise.fp16.onnx': true,
-  'punctuation/c-denoise.json': true,
-  'punctuation/gpu-placement.json': true,
-  'punctuation/config.json': true,
-  'punctuation/tokenizer.json': true,
-  'punctuation/tokenizer_config.json': true,
-  'punctuation/special_tokens_map.json': true,
-  'punctuation/vocab.txt': true,
-  'ensemble/base.onnx': true,
-  'ensemble/surface.onnx': true,
-  'ensemble/events.onnx': true,
-  'ensemble/config.json': true,
-  'ensemble/gpu-placement.json': true,
-  'ensemble/resources.json': true,
-  'ensemble/lexical.json': true,
-  'ensemble/event-frontend.json': true,
-  'ensemble/backbone-config.json': true,
-  'ensemble/tokenizer.json': true,
-  'ensemble/tokenizer_config.json': true,
-  'ensemble/special_tokens_map.json': true,
-  'ensemble/morphology.zip': true,
-  'ensemble/vocab.txt': true
-};
 
 export type LocalModelProgress = {
   completedBytes: number;
@@ -182,11 +160,11 @@ function validateSource(value: unknown): ModelSource {
       source.cDenoiseCheckpointSha256 !== C_DENOISE_CHECKPOINT_SHA256) {
     throw new Error('Local C-denoise bundle uses unsupported speech or correction checkpoint provenance');
   }
-  if (isCompactRelease()) {
+  if (COMPACT_RELEASE) {
     const compact = requireRecord(source.compact, 'Compact model source');
     const graphs = requireRecord(compact.graphs, 'Compact source graph identities');
     if (typeof compact.inputIdentity !== 'string' || !/^[a-f0-9]{64}$/.test(compact.inputIdentity) ||
-        compact.privateEvaluation !== (MANIFEST_SCHEMA === 'babel-private-compact-bundle-v1') ||
+        compact.privateEvaluation !== PRIVATE_COMPACT_RELEASE ||
         compact.privateEvaluation === true && !PRIVATE_BUNDLE_EVALUATION ||
         Object.keys(graphs).length !== Object.keys(INFERENCE_RELEASE.graphs).length ||
         Object.entries(INFERENCE_RELEASE.graphs).some(([path, sha]) => graphs[path] !== sha)) {
@@ -208,7 +186,7 @@ function validateSource(value: unknown): ModelSource {
     baseModelFiles: baseModelFiles as Record<string, string>, ensemble: { ...INFERENCE_RELEASE.ensemble } };
 }
 
-function validateManifestFiles(manifest: Record<string, unknown>, payloadBytes: unknown, compact: boolean): ManifestFile[] {
+function validateManifestFiles(manifest: Record<string, unknown>, payloadBytes: unknown): ManifestFile[] {
   if (!Number.isSafeInteger(manifest.totalBytes) || (manifest.totalBytes as number) <= 0 ||
       (manifest.totalBytes as number) > MANIFEST_TARGET_BYTES || !Number.isSafeInteger(payloadBytes) || (payloadBytes as number) <= 0) {
     throw new Error('Local model manifest has an invalid or over-budget byte total.');
@@ -222,8 +200,7 @@ function validateManifestFiles(manifest: Record<string, unknown>, payloadBytes: 
     if (paths.has(file.path)) throw new Error(`Duplicate local model file path: ${file.path}`);
     if (!Number.isSafeInteger(file.bytes) || (file.bytes as number) <= 0) throw new Error(`Invalid byte size for local model file: ${file.path}`);
     if (typeof file.sha256 !== 'string' || !/^[a-fA-F0-9]{64}$/.test(file.sha256)) throw new Error(`Invalid SHA-256 for local model file: ${file.path}`);
-    if (compact ? !Object.hasOwn(PINNED_FILES, file.path) : file.path === 'punctuation/model.fp16.onnx' ||
-        (!Object.hasOwn(REQUIRED_FILES, file.path) && !/^((asr|punctuation|ensemble)\/)[^/]+\.onnx\.data(?:\.\d+)?$/.test(file.path))) {
+    if (!PINNED_PATHS.has(file.path) && (COMPACT_RELEASE || !EXTERNAL_DATA_PATH.test(file.path))) {
       throw new Error(`Unsupported local model file: ${file.path}`);
     }
     paths.add(file.path);
@@ -232,15 +209,14 @@ function validateManifestFiles(manifest: Record<string, unknown>, payloadBytes: 
     files.push({ path: file.path, bytes: file.bytes as number, sha256: file.sha256.toLowerCase() });
   }
   if (declaredTotal !== payloadBytes) throw new Error('Local model manifest totalBytes does not equal its file byte total');
-  const required = compact ? Object.keys(PINNED_FILES) : Object.keys(REQUIRED_FILES);
-  for (const path of required) if (!paths.has(path)) throw new Error(`Local model manifest is missing required file: ${path}`);
+  for (const path of PINNED_PATHS) if (!paths.has(path)) throw new Error(`Local model manifest is missing required file: ${path}`);
   assertReleasedGraphs(files);
   assertReleasedResources(files);
   return files;
 }
 
 function validateCompactManifest(manifest: Record<string, unknown>, receivedBytes: number | undefined): ModelManifest {
-  const privateEvaluation = MANIFEST_SCHEMA === 'babel-private-compact-bundle-v1';
+  const privateEvaluation = PRIVATE_COMPACT_RELEASE;
   if (manifest.schema !== MANIFEST_SCHEMA || manifest.bundleId !== INFERENCE_RELEASE.id ||
       manifest.targetBytes !== MANIFEST_TARGET_BYTES || MANIFEST_TARGET_BYTES !== 1_000_000_000 ||
       manifest.private !== privateEvaluation || privateEvaluation && !PRIVATE_BUNDLE_EVALUATION ||
@@ -283,19 +259,20 @@ function validateCompactManifest(manifest: Record<string, unknown>, receivedByte
         key => typeof hardware[key] !== 'string' || !/^[a-f0-9]{64}$/.test(hardware[key] as string))) {
     throw new Error('Compact release requires complete reviewed quality and fresh hardware approval.');
   }
-  const files = validateManifestFiles(manifest, manifest.payloadBytes, true);
+  const files = validateManifestFiles(manifest, manifest.payloadBytes);
   if (files.find(file => file.path === 'asr/v3_ctc.onnx')?.sha256 !== '9b961f294a2018453e5c60b4550c70a3ca7ba02a800d2ada195865e05b82a82a' ||
       !files.some(file => file.sha256 === '97c98541ba6a558acd3ce9f8b343aeef266a4b67ca772288a5b5d264ba2737b9')) {
     throw new Error('Compact speech/core weights differ from the accepted unchanged models.');
   }
-  const source = validateSource({ asrCheckpointSha256: ASR_CHECKPOINT_SHA256, cDenoiseCheckpointSha256: C_DENOISE_CHECKPOINT_SHA256,
-    compact: { inputIdentity: manifest.inputIdentity, privateEvaluation, graphs: { ...INFERENCE_RELEASE.graphs } } });
+  // Every compact provenance field was admitted above; this is the canonical source record.
+  const source: ModelSource = { asrCheckpointSha256: ASR_CHECKPOINT_SHA256, cDenoiseCheckpointSha256: C_DENOISE_CHECKPOINT_SHA256,
+    compact: { inputIdentity: manifest.inputIdentity as string, privateEvaluation, graphs: { ...INFERENCE_RELEASE.graphs } } };
   return { releaseId: INFERENCE_RELEASE.id, files, totalBytes: manifest.totalBytes as number, manifestBytes: receivedBytes, source };
 }
 
 async function readManifestResponse(response: Response): Promise<{ manifest: ModelManifest; bytes: ArrayBuffer }> {
   const bytes = await response.arrayBuffer();
-  if (isCompactRelease()) {
+  if (COMPACT_RELEASE) {
     const expected = 'manifestSha256' in INFERENCE_RELEASE ? INFERENCE_RELEASE.manifestSha256 : undefined;
     if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected) || await sha256Hex(bytes) !== expected) throw new Error('Compact manifest does not match the trusted release digest.');
   }
@@ -304,7 +281,7 @@ async function readManifestResponse(response: Response): Promise<{ manifest: Mod
 
 function validateManifest(value: unknown, receivedBytes?: number): ModelManifest {
   const manifest = requireRecord(value, 'Local model manifest');
-  if (isCompactRelease()) return validateCompactManifest(manifest, receivedBytes);
+  if (COMPACT_RELEASE) return validateCompactManifest(manifest, receivedBytes);
   if (manifest.releaseId !== INFERENCE_RELEASE.id) {
     throw new Error('This model bundle is outdated. Download the current C-denoise release.');
   }
@@ -376,7 +353,7 @@ function validateManifest(value: unknown, receivedBytes?: number): ModelManifest
       typeof events.reportSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(events.reportSha256)) {
     throw new Error('Local ensemble lacks complete original-audio event validation');
   }
-  const files = validateManifestFiles(manifest, manifest.totalBytes, false);
+  const files = validateManifestFiles(manifest, manifest.totalBytes);
   return { releaseId: INFERENCE_RELEASE.id, files, totalBytes: manifest.totalBytes as number, source };
 }
 
@@ -388,7 +365,7 @@ function isActiveBundlePointer(value: unknown): value is ActiveBundlePointer {
   if (
     pointer.version !== POINTER_VERSION || pointer.releaseId !== INFERENCE_RELEASE.id ||
     typeof pointer.cacheName !== 'string' ||
-    !pointer.cacheName.startsWith(`${LOCAL_MODEL_CACHE_NAME}:bundle:`) ||
+    !pointer.cacheName.startsWith(BUNDLE_CACHE_PREFIX) ||
     typeof pointer.baseUrl !== 'string' ||
     !Number.isSafeInteger(pointer.totalBytes) ||
     !Array.isArray(pointer.files)
@@ -420,9 +397,8 @@ function isActiveBundlePointer(value: unknown): value is ActiveBundlePointer {
       total += file.bytes;
     }
     const manifestBytes = pointer.manifestBytes ?? 0;
-    if (!Number.isSafeInteger(manifestBytes) || manifestBytes < 0 || (isCompactRelease() ? manifestBytes === 0 : manifestBytes !== 0)) return false;
-    const required = isCompactRelease() ? Object.keys(PINNED_FILES) : Object.keys(REQUIRED_FILES);
-    return total + manifestBytes === pointer.totalBytes && required.every(path => paths.has(path));
+    if (!Number.isSafeInteger(manifestBytes) || manifestBytes < 0 || (COMPACT_RELEASE ? manifestBytes === 0 : manifestBytes !== 0)) return false;
+    return total + manifestBytes === pointer.totalBytes && [...PINNED_PATHS].every(path => paths.has(path));
   } catch {
     return false;
   }
@@ -518,19 +494,14 @@ async function validatedGeneration(pointer: ActiveBundlePointer): Promise<Bundle
     return { identity, files };
   })();
   validatedGenerations.set(key, pending);
-  try {
-    const generation = await pending;
-    if (!generation && validatedGenerations.get(key) === pending) validatedGenerations.delete(key);
-    return generation;
-  } catch (error) {
-    if (validatedGenerations.get(key) === pending) validatedGenerations.delete(key);
-    throw error;
-  }
+  const forget = () => { if (validatedGenerations.get(key) === pending) validatedGenerations.delete(key); };
+  pending.then(generation => { if (!generation) forget(); }, forget);
+  return pending;
 }
 
 async function cacheHasWebGpuTest(pointer: ActiveBundlePointer): Promise<boolean> {
   const cache = await getCacheStorage().open(pointer.cacheName);
-  const response = await cache.match(fileUrl(pointer.baseUrl, '__bundle-pointer.json'));
+  const response = await cache.match(fileUrl(pointer.baseUrl, CACHED_POINTER_PATH));
   if (!response?.ok) return false;
   try {
     const metadata: unknown = await response.json();
@@ -550,9 +521,9 @@ async function findCachedBundle(normalizedBaseUrl: string): Promise<ReadyBundle 
   const cacheStorage = getCacheStorage();
   let found: ReadyBundle | null = null;
   for (const cacheName of await cacheStorage.keys()) {
-    if (!cacheName.startsWith(`${LOCAL_MODEL_CACHE_NAME}:bundle:`)) continue;
+    if (!cacheName.startsWith(BUNDLE_CACHE_PREFIX)) continue;
     const cache = await cacheStorage.open(cacheName);
-    const response = await cache.match(fileUrl(normalizedBaseUrl, '__bundle-pointer.json'));
+    const response = await cache.match(fileUrl(normalizedBaseUrl, CACHED_POINTER_PATH));
     if (!response?.ok) continue;
     try {
       const pointer: unknown = await response.json();
@@ -583,12 +554,14 @@ export async function getCachedBundleDescriptor(baseUrl: string): Promise<Cached
     source: pointer.source, totalBytes: pointer.totalBytes, manifestBytes: pointer.manifestBytes, tested };
 }
 
-function makeOperationId(): string {
-  if (typeof globalThis.crypto?.randomUUID === 'function') {
-    return globalThis.crypto.randomUUID();
-  }
-  const random = Math.random().toString(36).slice(2);
-  return `${Date.now().toString(36)}-${random}`;
+function isModelCacheName(name: string): boolean {
+  return name === LOCAL_MODEL_CACHE_NAME || name.startsWith(`${LOCAL_MODEL_CACHE_NAME}:`);
+}
+
+/** The cache's own pointer copy: authoritative where chrome.storage is absent, and the WebGPU test stamp. */
+async function putCachedPointer(cache: Cache, pointer: ActiveBundlePointer): Promise<void> {
+  await cache.put(fileUrl(pointer.baseUrl, CACHED_POINTER_PATH),
+    new Response(JSON.stringify(pointer), { headers: { 'content-type': 'application/json' } }));
 }
 
 async function writeStatus(status: StoredStatus): Promise<void> {
@@ -602,15 +575,11 @@ async function clearStatus(operationId: string): Promise<void> {
   if (isStoredStatus(status) && status.operationId === operationId) await storage.remove(STATUS_STORAGE_KEY);
 }
 
-function throwIfInstallStopped(signal?: AbortSignal): void {
-  if (signal?.aborted) throw new DOMException('Model download stopped. Verified chunks are retained; click Download to resume.', 'AbortError');
-}
-
 async function downloadModelChunk(
   url: string, file: ManifestFile, offset: number, count: number, signal: AbortSignal | undefined,
   onBytes: (fileBytes: number) => Promise<void>
 ): Promise<Uint8Array<ArrayBuffer>> {
-  const end = offset + count - 1, ranged = file.bytes > DOWNLOAD_CHUNK_BYTES;
+  const end = offset + count - 1, ranged = file.bytes > MODEL_CACHE_CHUNK_BYTES;
   const response = await globalThis.fetch(url, {
     cache: 'no-store', signal, ...(ranged ? { headers: { Range: `bytes=${offset}-${end}` } } : {})
   });
@@ -628,7 +597,7 @@ async function downloadModelChunk(
   let used = 0, lastProgress = performance.now();
   try {
     for (;;) {
-      throwIfInstallStopped(signal);
+      throwIfDownloadStopped(signal);
       const part = await reader.read();
       if (part.done) break;
       if (used + part.value.byteLength > count) throw new Error(`Local model file ${file.path} has size greater than expected chunk ${count}`);
@@ -710,11 +679,7 @@ export async function markLocalModelWebGpuTested(baseUrl: string, expectedIdenti
   if (!bundle || bundle.generation.identity !== expectedIdentity) {
     throw new Error('The verified C-denoise bundle changed during its test. Test the current bundle again.');
   }
-  const { pointer } = bundle;
-  const testedPointer = { ...pointer, webgpuTestedAt: Date.now() };
-  const cache = await getCacheStorage().open(pointer.cacheName);
-  await cache.put(fileUrl(pointer.baseUrl, '__bundle-pointer.json'),
-    new Response(JSON.stringify(testedPointer), { headers: { 'content-type': 'application/json' } }));
+  await putCachedPointer(await getCacheStorage().open(bundle.pointer.cacheName), { ...bundle.pointer, webgpuTestedAt: Date.now() });
 }
 
 export async function setupLocalModels(
@@ -724,8 +689,8 @@ export async function setupLocalModels(
 ): Promise<LocalModelStatus> {
   const normalizedBaseUrl = normalizeBaseUrl(baseUrl);
   const cacheStorage = getCacheStorage(), storage = getStorageArea();
-  const operationId = makeOperationId(), startedAt = Date.now();
-  let cacheName = `${LOCAL_MODEL_CACHE_NAME}:bundle:${operationId}`;
+  const operationId = crypto.randomUUID(), startedAt = Date.now();
+  let cacheName = `${BUNDLE_CACHE_PREFIX}${operationId}`;
   let completedBytes = 0, totalBytes = 0, currentFileBytes = 0;
   let currentPath = 'manifest.json';
   let phase: ModelCacheProgress['phase'] = 'downloading';
@@ -736,8 +701,15 @@ export async function setupLocalModels(
     onProgress?.(progress);
     await writeStatus({ baseUrl: normalizedBaseUrl, operationId, startedAt, updatedAt: Date.now(), state: 'downloading', ...progress });
   };
+  const beginFile = async (file: ManifestFile): Promise<void> => {
+    throwIfDownloadStopped(signal);
+    currentPath = file.path; currentFileBytes = 0; phase = 'verifying';
+    await publish(file);
+  };
+  const verify = (response: Response, file: ManifestFile): Promise<boolean> => verifyModelResponse(response, file, signal,
+    fileBytes => publish(file, { phase: 'verifying', fileBytes, fileTotalBytes: file.bytes }));
   try {
-    throwIfInstallStopped(signal);
+    throwIfDownloadStopped(signal);
     await publish();
     const manifestResponse = await globalThis.fetch(`${normalizedBaseUrl}/manifest.json`, { cache: 'no-store', signal });
     if (!manifestResponse.ok) throw new Error(`Failed to download local model manifest: HTTP ${manifestResponse.status}`);
@@ -753,12 +725,9 @@ export async function setupLocalModels(
       const activeCache = await cacheStorage.open(active.cacheName);
       let intact = true;
       for (const file of manifest.files) {
-        throwIfInstallStopped(signal);
-        currentPath = file.path; currentFileBytes = 0; phase = 'verifying';
-        await publish(file);
+        await beginFile(file);
         const response = await openCachedModelFile(activeCache, fileUrl(normalizedBaseUrl, file.path), file);
-        if (!response || !(await verifyModelResponse(response, file, signal, fileBytes =>
-          publish(file, { phase: 'verifying', fileBytes, fileTotalBytes: file.bytes })))) { intact = false; break; }
+        if (!response || !(await verify(response, file))) { intact = false; break; }
         completedBytes += file.bytes; currentFileBytes = 0;
       }
       if (intact) {
@@ -768,8 +737,7 @@ export async function setupLocalModels(
       }
       completedBytes = manifest.manifestBytes ?? 0; currentFileBytes = 0;
     }
-    const previousCacheNames = (await cacheStorage.keys()).filter(name =>
-      name === LOCAL_MODEL_CACHE_NAME || name.startsWith(`${LOCAL_MODEL_CACHE_NAME}:`));
+    const previousCacheNames = (await cacheStorage.keys()).filter(isModelCacheName);
     // Resume the same inactive staging cache. No verified chunk needs copying
     // merely because a transfer was stopped or a former folder import failed.
     for (const name of [...previousCacheNames].reverse()) {
@@ -792,9 +760,7 @@ export async function setupLocalModels(
     const sourceUrls = new Map<string, readonly Request[]>();
     for (const name of candidates) sourceUrls.set(name, await (await cacheStorage.open(name)).keys());
     for (const file of manifest.files) {
-      throwIfInstallStopped(signal);
-      currentPath = file.path; currentFileBytes = 0; phase = 'verifying';
-      await publish(file);
+      await beginFile(file);
       const url = fileUrl(normalizedBaseUrl, file.path);
       let resumed = false;
       for (const previousName of candidates) {
@@ -803,10 +769,7 @@ export async function setupLocalModels(
         const sourceUrl = await cache.match(url) ? url : oldUrl;
         if (!sourceUrl) continue;
         const response = await openCachedModelFile(cache, sourceUrl, file);
-        if (!response) continue;
-        const valid = await verifyModelResponse(response, file, signal, fileBytes =>
-          publish(file, { phase: 'verifying', fileBytes, fileTotalBytes: file.bytes }));
-        if (!valid) continue;
+        if (!response || !(await verify(response, file))) continue;
         if (previousName !== cacheName || sourceUrl !== url) {
           const verified = await openCachedModelFile(cache, sourceUrl, file);
           if (!verified) throw new Error(`Verified cached model disappeared: ${file.path}`);
@@ -824,13 +787,12 @@ export async function setupLocalModels(
       completedBytes += file.bytes; currentFileBytes = 0; phase = 'verifying';
       await publish(file);
     }
-    throwIfInstallStopped(signal);
+    throwIfDownloadStopped(signal);
     if (completedBytes !== totalBytes) throw new Error('Downloaded local model byte total does not match the manifest');
     const pointer: ActiveBundlePointer = { version: POINTER_VERSION, releaseId: INFERENCE_RELEASE.id, cacheName,
       baseUrl: normalizedBaseUrl, totalBytes, manifestBytes: manifest.manifestBytes, files: manifest.files, source: manifest.source };
     if (!(await cacheIsComplete(pointer))) throw new Error('Verified model cache is incomplete; no partial bundle was activated');
-    await stageCache.put(fileUrl(normalizedBaseUrl, '__bundle-pointer.json'),
-      new Response(JSON.stringify(pointer), { headers: { 'content-type': 'application/json' } }));
+    await putCachedPointer(stageCache, pointer);
     await storage.set({ [POINTER_STORAGE_KEY]: pointer });
     await clearStatus(operationId).catch(() => undefined);
     await Promise.all(previousCacheNames.filter(name => name !== cacheName).map(name => cacheStorage.delete(name).catch(() => false)));
@@ -850,16 +812,7 @@ export async function removeLocalModels(): Promise<void> {
   const storage = getStorageArea();
   await storage.remove([POINTER_STORAGE_KEY, STATUS_STORAGE_KEY]);
   const cacheStorage = getCacheStorage();
-  const cacheNames = await cacheStorage.keys();
-  await Promise.all(
-    cacheNames
-      .filter(
-        (cacheName) =>
-          cacheName === LOCAL_MODEL_CACHE_NAME ||
-          cacheName.startsWith(`${LOCAL_MODEL_CACHE_NAME}:`)
-      )
-      .map((cacheName) => cacheStorage.delete(cacheName))
-  );
+  await Promise.all((await cacheStorage.keys()).filter(isModelCacheName).map((cacheName) => cacheStorage.delete(cacheName)));
   validatedGenerations.clear();
 }
 

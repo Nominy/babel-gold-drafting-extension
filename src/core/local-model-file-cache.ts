@@ -26,15 +26,15 @@ function chunkUrl(file: ModelCacheFile, index: number): string {
   // Content-addressed local CacheStorage keys, never network requests.
   return `https://babel-model-cache.invalid/chunks-v1/${file.sha256}/${index}`;
 }
-function stop(signal?: AbortSignal): void {
+export function throwIfDownloadStopped(signal?: AbortSignal): void {
   if (signal?.aborted) throw new DOMException('Model download stopped. Verified chunks are retained; click Download to resume.', 'AbortError');
 }
 function decode(value: unknown, file: ModelCacheFile): ChunkFile | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const stored = value as Partial<ChunkFile>;
+  const stored = value as Partial<ChunkFile>, chunkCount = Math.ceil(file.bytes / MODEL_CACHE_CHUNK_BYTES);
   if (stored.schema !== STORAGE_SCHEMA || stored.path !== file.path || stored.bytes !== file.bytes ||
       stored.sha256 !== file.sha256 || stored.chunkBytes !== MODEL_CACHE_CHUNK_BYTES || typeof stored.complete !== 'boolean' ||
-      !Array.isArray(stored.chunks) || stored.chunks.length > Math.ceil(file.bytes / MODEL_CACHE_CHUNK_BYTES)) return null;
+      !Array.isArray(stored.chunks) || stored.chunks.length > chunkCount) return null;
   const chunks: StoredChunk[] = [];
   for (const [index, chunk] of stored.chunks.entries()) {
     const bytes = Math.min(MODEL_CACHE_CHUNK_BYTES, file.bytes - index * MODEL_CACHE_CHUNK_BYTES);
@@ -42,12 +42,14 @@ function decode(value: unknown, file: ModelCacheFile): ChunkFile | null {
         typeof chunk.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(chunk.sha256)) return null;
     chunks.push({ bytes, sha256: chunk.sha256 });
   }
-  if (stored.complete && chunks.length !== Math.ceil(file.bytes / MODEL_CACHE_CHUNK_BYTES)) return null;
+  if (stored.complete && chunks.length !== chunkCount) return null;
   return { ...file, schema: STORAGE_SCHEMA, chunkBytes: MODEL_CACHE_CHUNK_BYTES, complete: stored.complete, chunks };
 }
-async function descriptor(cache: Cache, url: string, file: ModelCacheFile): Promise<ChunkFile | null> {
+/** An existing whole-file entry (a valid migration input), a decoded chunk descriptor, or null. */
+async function readEntry(cache: Cache, url: string, file: ModelCacheFile): Promise<Response | ChunkFile | null> {
   const response = await cache.match(url);
-  if (!response?.ok || response.headers.get(STORAGE_HEADER) !== STORAGE_SCHEMA) return null;
+  if (!response?.ok) return null;
+  if (response.headers.get(STORAGE_HEADER) !== STORAGE_SCHEMA) return response;
   try { return decode(await response.json(), file); } catch { return null; }
 }
 async function saveDescriptor(cache: Cache, url: string, value: ChunkFile): Promise<void> {
@@ -56,27 +58,18 @@ async function saveDescriptor(cache: Cache, url: string, value: ChunkFile): Prom
   }));
 }
 export async function isCachedModelFileComplete(
-  cache: Cache, url: string, file: ModelCacheFile, keys?: ReadonlySet<string>
+  cache: Cache, url: string, file: ModelCacheFile, keys: ReadonlySet<string>
 ): Promise<boolean> {
-  const response = await cache.match(url);
-  if (!response?.ok) return false;
-  if (response.headers.get(STORAGE_HEADER) !== STORAGE_SCHEMA) return true;
-  let stored: ChunkFile | null;
-  try { stored = decode(await response.json(), file); } catch { return false; }
-  if (!stored?.complete) return false;
-  const available = keys ?? new Set((await cache.keys()).map(request => request.url));
-  return stored.chunks.every((_chunk, index) => available.has(chunkUrl(file, index)));
+  const entry = await readEntry(cache, url, file);
+  if (entry instanceof Response) return true;
+  return !!entry?.complete && entry.chunks.every((_chunk, index) => keys.has(chunkUrl(file, index)));
 }
 
 export async function openCachedModelFile(cache: Cache, url: string, file: ModelCacheFile): Promise<Response | null> {
-  const response = await cache.match(url);
-  if (!response?.ok) return null;
-  // Existing verified whole-file entries are valid inputs to migration too.
-  if (response.headers.get(STORAGE_HEADER) !== STORAGE_SCHEMA) return response;
-  let stored: ChunkFile | null;
-  try { stored = decode(await response.json(), file); } catch { return null; }
-  if (!stored?.complete) return null;
-  const chunks = stored.chunks;
+  const entry = await readEntry(cache, url, file);
+  if (!entry || entry instanceof Response) return entry;
+  if (!entry.complete) return null;
+  const chunks = entry.chunks;
   let index = 0, readBytes = 0, reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {
@@ -112,7 +105,7 @@ export async function verifyModelResponse(
   let bytes = 0, lastProgress = performance.now();
   try {
     for (;;) {
-      stop(signal);
+      throwIfDownloadStopped(signal);
       let part: ReadableStreamReadResult<Uint8Array>;
       // A missing or truncated cached chunk makes this source invalid; the installer then repairs it.
       try { part = await reader.read(); } catch { return false; }
@@ -134,15 +127,17 @@ export async function storeModelFileChunks(
   loadChunk: (offset: number, bytes: number) => Promise<Uint8Array<ArrayBuffer>>,
   progress: (value: ModelCacheProgress) => Promise<void>, signal?: AbortSignal
 ): Promise<void> {
-  let stored = await descriptor(cache, url, file);
-  if (!stored) stored = { ...file, schema: STORAGE_SCHEMA, chunkBytes: MODEL_CACHE_CHUNK_BYTES, complete: false, chunks: [] };
+  const entry = await readEntry(cache, url, file);
+  const stored: ChunkFile = entry && !(entry instanceof Response) ? entry
+    : { ...file, schema: STORAGE_SCHEMA, chunkBytes: MODEL_CACHE_CHUNK_BYTES, complete: false, chunks: [] };
   const hash = sha256.create();
   let offset = 0;
   // Revalidate actual saved bytes, not only a boolean or timestamp checkpoint.
   for (let index = 0; index < stored.chunks.length; index++) {
-    stop(signal);
+    throwIfDownloadStopped(signal);
     const response = await cache.match(chunkUrl(file, index));
-    if (!response?.ok) { stored.chunks.length = index; stored.complete = false; await saveDescriptor(cache, url, stored); break; }
+    // The prefix ends here; the incomplete descriptor below records the truncation.
+    if (!response?.ok) { stored.chunks.length = index; break; }
     const bytes = new Uint8Array(await response.arrayBuffer()), expected = stored.chunks[index];
     if (bytes.byteLength !== expected.bytes || hex(sha256(bytes)) !== expected.sha256) {
       await cache.delete(chunkUrl(file, index));
@@ -155,7 +150,7 @@ export async function storeModelFileChunks(
   stored.complete = false;
   await saveDescriptor(cache, url, stored);
   while (offset < file.bytes) {
-    stop(signal);
+    throwIfDownloadStopped(signal);
     const count = Math.min(MODEL_CACHE_CHUNK_BYTES, file.bytes - offset);
     await progress({ phase: 'downloading', fileBytes: offset, fileTotalBytes: file.bytes });
     const bytes = await loadChunk(offset, count);
@@ -176,7 +171,7 @@ export async function storeModelFileChunks(
     await saveDescriptor(cache, url, stored);
     await progress({ phase: 'saving', fileBytes: offset, fileTotalBytes: file.bytes });
   }
-  stop(signal);
+  throwIfDownloadStopped(signal);
   await progress({ phase: 'verifying', fileBytes: offset, fileTotalBytes: file.bytes });
   if (hex(hash.digest()) !== file.sha256) {
     // A completed failed checksum is not a valid resume prefix. Other files remain untouched.
@@ -201,7 +196,7 @@ export async function copyModelResponseChunks(
       const output = new Uint8Array(count);
       let used = 0;
       while (used < count) {
-        stop(signal);
+        throwIfDownloadStopped(signal);
         if (!pending || pendingAt === pending.byteLength) {
           const next = await reader.read();
           if (next.done) throw new Error(`Cached model file is truncated: ${file.path}`);
