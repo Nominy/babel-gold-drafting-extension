@@ -1,6 +1,6 @@
 import { readAudioEnhancementState } from '@nominy/babel-babel-runtime';
 import { PAGE_TASK_ID_ATTRIBUTE } from './audio-intercept-protocol';
-import { dispatchTranscriptEvent, parseTranscriptEvent, TRANSCRIPT_REQUEST_EVENT, TRANSCRIPT_RESPONSE_EVENT, type TranscriptRequest, type TranscriptResponse, type TranscriptTaskIdentity } from './transcript-protocol';
+import { dispatchTranscriptEvent, parseTranscriptEvent, TRANSCRIPT_REQUEST_EVENT, TRANSCRIPT_RESPONSE_EVENT, type TranscriptRequest, type TranscriptResponse, type TranscriptTaskIdentity, type DraftRowText } from './transcript-protocol';
 import type { ApplyDraftResult, DiffPreviewItem, DraftRowResult, TranscriptJob, TranscriptRow } from './types';
 
 
@@ -108,13 +108,14 @@ export function removeWordFinalEllipsis(text: string): string {
 }
 
 export async function applyDraftRows(
-  draftRows: DraftRowResult[],
+  draftRows: DraftRowText[],
   expected: TranscriptJob,
   root: ParentNode = document
 ): Promise<ApplyDraftResult> {
   const documentRef = nativeDocument(root);
   const request: TranscriptRequest = {
-    version: 1, requestId: crypto.randomUUID(), operation: 'apply', expected, rows: draftRows
+    version: 1, requestId: crypto.randomUUID(), operation: 'apply', expected,
+    rows: draftRows.map(({ rowId, rewrittenText }) => ({ rowId, rewrittenText }))
   };
   const { promise, resolve, reject } = Promise.withResolvers<ApplyDraftResult>();
   const cleanup = (): void => {
@@ -153,9 +154,7 @@ export function restoreCapturedRows(
     })) {
     return Promise.reject(new Error('The task or transcript structure changed. The original snapshot cannot be restored.'));
   }
-  return applyDraftRows(job.rows.map((row) => ({
-    rowId: row.rowId, rewrittenText: row.text, status: 'unchanged', warnings: []
-  })), expected, root);
+  return applyDraftRows(job.rows.map((row) => ({ rowId: row.rowId, rewrittenText: row.text })), expected, root);
 }
 
 export function buildDiffPreviewItems(originalRows: TranscriptRow[], draftRows: DraftRowResult[]): DiffPreviewItem[] {

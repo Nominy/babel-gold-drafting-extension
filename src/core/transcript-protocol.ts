@@ -2,6 +2,8 @@ import type { ApplyDraftResult, DraftRowResult, TranscriptJob } from './types';
 
 export const TRANSCRIPT_REQUEST_EVENT = 'babel-gold-drafting:transcript-request';
 export const TRANSCRIPT_RESPONSE_EVENT = 'babel-gold-drafting:transcript-response';
+/** The only draft-row fields the native apply reads; review status and warnings stay with the preview. */
+export type DraftRowText = Pick<DraftRowResult, 'rowId' | 'rewrittenText'>;
 /** The native task/source identity without the transcript rows. */
 export type TranscriptTaskIdentity = Pick<TranscriptJob, 'jobId' | 'taskScoped' | 'readOnly' | 'audioVariantKey'>;
 export type TranscriptRequest = {
@@ -10,7 +12,7 @@ export type TranscriptRequest = {
 } & ({ operation: 'capture' } | { operation: 'identity' } | {
   operation: 'apply';
   expected: TranscriptJob;
-  rows: DraftRowResult[];
+  rows: DraftRowText[];
 });
 export type TranscriptResponse = {
   version: 1;

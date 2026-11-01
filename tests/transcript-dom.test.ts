@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom';
 import { AUDIO_ENHANCEMENT_PROTOCOL_VERSION, AUDIO_ENHANCEMENT_STATE_ATTRIBUTE, type BabelNativeAnnotation, type BabelNativeTranscriptBindings } from '@nominy/babel-babel-runtime';
 import { applyDraftRows, buildCanonicalTaskIdentity, buildDiffPreviewItems, buildJobId, captureTranscriptJob, readTranscriptTaskIdentity, restoreCapturedRows } from '../src/core/transcript';
 import { PAGE_TASK_ID_ATTRIBUTE } from '../src/core/audio-intercept-protocol';
+import { TRANSCRIPT_REQUEST_EVENT } from '../src/core/transcript-protocol';
 import { registerTranscriptBridge } from '../src/content/transcript-bridge';
 import { joinL0CreatedRows } from '../src/core/l0-created-row-matcher';
 import type { DraftRowResult, TranscriptRow } from '../src/core/types';
@@ -197,7 +198,13 @@ test('Restore Original intentionally reverts current text, but refuses changed t
 test('unchanged rows do not pollute undo or alter native metadata', async (t) => {
   const fixture = installNative(t);
   const job = captureTranscriptJob();
+  const sent: unknown[] = [];
+  const record = (event: Event) => { sent.push(JSON.parse((event as CustomEvent<string>).detail)); };
+  fixture.dom.window.document.addEventListener(TRANSCRIPT_REQUEST_EVENT, record);
   await applyDraftRows(job.rows.map((row) => ({ rowId: row.rowId, rewrittenText: row.text, status: 'unchanged', warnings: [] })), job);
+  fixture.dom.window.document.removeEventListener(TRANSCRIPT_REQUEST_EVENT, record);
+  // Review status and warnings stay with the preview; the native apply receives only row text.
+  assert.deepEqual((sent[0] as { rows: unknown[] }).rows, job.rows.map((row) => ({ rowId: row.rowId, rewrittenText: row.text })));
   assert.deepEqual(fixture.writes, []);
   assert.equal(fixture.history.undoStack.length, 0);
 });
