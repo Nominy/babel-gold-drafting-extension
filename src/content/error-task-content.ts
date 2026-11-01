@@ -215,9 +215,13 @@ export async function runErrorTaskInitialFill(signal?: AbortSignal): Promise<boo
   if (scope.draftFlight) { await scope.draftFlight; return true; }
   const taskSignal = signal ? AbortSignal.any([signal, scope.controller.signal]) : scope.controller.signal;
   const flight = (async () => {
-    let alignment = await ensureAlignment(scope, true);
-    taskSignal.throwIfAborted(); requireScope(scope);
-    if (!alignment) throw new Error('The native audio is still loading. Initial fill will be available when alignment completes.');
+    const align = async () => {
+      const aligned = await ensureAlignment(scope, true);
+      taskSignal.throwIfAborted(); requireScope(scope);
+      if (!aligned) throw new Error('The native audio is still loading. Initial fill will be available when alignment completes.');
+      return aligned;
+    };
+    let alignment = await align();
     publish(scope, 'drafting', 'Initial fill: loading the current project’s style guide…');
     const styleGuide = await fetchErrorTaskStyleGuide(snapshot.projectId, { signal: taskSignal });
     taskSignal.throwIfAborted(); requireScope(scope);
@@ -229,9 +233,7 @@ export async function runErrorTaskInitialFill(signal?: AbortSignal): Promise<boo
       // Babel replaced the aligned source (e.g. re-decoded audio) under an unchanged snapshot: realign once.
       requireScope(scope);
       scope.alignment = undefined; scope.alignmentReceipt = undefined;
-      alignment = await ensureAlignment(scope, true);
-      taskSignal.throwIfAborted(); requireScope(scope);
-      if (!alignment) throw new Error('The native audio is still loading. Initial fill will be available when alignment completes.');
+      alignment = await align();
       captured = await captureDraft();
     }
     const capture = parseCapture(captured);
