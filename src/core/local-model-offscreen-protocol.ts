@@ -297,7 +297,6 @@ export interface LocalModelFailureResponse extends LocalModelResponseBase {
   ok: false;
   error: {
     code: LocalModelErrorCode;
-    name: string;
     message: string;
   };
 }
@@ -493,7 +492,6 @@ export function isLocalModelOffscreenResponse(
     return (
       isRecord(value.error) &&
       (LOCAL_MODEL_ERROR_CODES as readonly unknown[]).includes(value.error.code) &&
-      typeof value.error.name === 'string' &&
       isNonEmptyString(value.error.message)
     );
   }
@@ -570,10 +568,6 @@ export function createLocalModelFailure(
     requestId: request.requestId,
     operation: request.operation,
     ok: false,
-    error: {
-      code,
-      name: source.name || 'Error',
-      message: source.message || String(error)
-    }
+    error: { code, message: source.message || String(error) }
   };
 }
