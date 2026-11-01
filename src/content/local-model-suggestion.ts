@@ -140,11 +140,13 @@ export async function ensureLocalModelSuggestionMounted(documentRef: Document = 
   const host = documentRef.querySelector<HTMLElement>(NATIVE_SUGGESTION_HOST);
   if (!suggestion || !host) return false;
   if (suggestion.element.parentElement !== host) host.prepend(suggestion.element);
+  const shown = suggestion.shown ??= suggestion.markShown();
   try {
-    suggestion.shown ??= suggestion.markShown();
-    await suggestion.shown;
+    await shown;
     return true;
   } catch {
+    // Only a recorded marker is final; the next lifecycle opportunity retries a failed write.
+    if (suggestion.shown === shown) suggestion.shown = null;
     return false;
   }
 }

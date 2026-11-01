@@ -161,6 +161,25 @@ test('eligible suggestion waits for the native layout before recording it as sho
   assert.equal(harness.gpuRequestCount(), 1);
 });
 
+test('a failed shown-marker write is retried on the next lifecycle opportunity', async () => {
+  let attempts = 0;
+  let recorded = false;
+  const harness = createHarness({
+    markShown: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('storage temporarily unavailable');
+      recorded = true;
+    }
+  });
+  const documentRef = harness.dom.window.document;
+
+  assert.equal(await maybeShowLocalModelSuggestion(harness.dependencies), false);
+  assert.equal(documentRef.querySelector('#babel-gold-local-model-suggestion')?.isConnected, true);
+  assert.equal(await ensureLocalModelSuggestionMounted(documentRef), true);
+  assert.equal(attempts, 2);
+  assert.equal(recorded, true);
+});
+
 test('task replacement remounts the same working controls until explicitly dismissed', async () => {
   const harness = createHarness();
   const documentRef = harness.dom.window.document;
