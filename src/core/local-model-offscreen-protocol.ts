@@ -2,6 +2,7 @@ import { isAudioEnhancementProgress, type AudioEnhancementChunk, type AudioEnhan
 import type { LocalTranscriptResult } from './local-model-runtime';
 import { base64ToBytes, bytesToBase64 } from './base64';
 import { hasOnlyKeys, isFiniteNumber, isRecord } from './guards';
+import { isSha256Hex } from './sha256';
 import { buildCanonicalTaskIdentity } from './transcript';
 import type {
   ExtensionSettings,
@@ -309,10 +310,6 @@ function isNonEmptyString(value: unknown): value is string {
 
 function isFiniteNumberOrNull(value: unknown): value is number | null {
   return value === null || isFiniteNumber(value);
-}
-
-function isSha256Hex(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 }
 
 /** A word or row span: text with finite start/end seconds. */

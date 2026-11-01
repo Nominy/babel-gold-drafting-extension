@@ -1,5 +1,5 @@
 import { sha256 } from '@noble/hashes/sha2.js';
-import { bytesToHex as hex } from './sha256';
+import { bytesToHex as hex, isSha256Hex } from './sha256';
 
 export const MODEL_CACHE_CHUNK_BYTES = 16 * 1024 * 1024;
 const STORAGE_HEADER = 'x-babel-model-storage';
@@ -38,8 +38,7 @@ function decode(value: unknown, file: ModelCacheFile): ChunkFile | null {
   const chunks: StoredChunk[] = [];
   for (const [index, chunk] of stored.chunks.entries()) {
     const bytes = Math.min(MODEL_CACHE_CHUNK_BYTES, file.bytes - index * MODEL_CACHE_CHUNK_BYTES);
-    if (!chunk || typeof chunk !== 'object' || Array.isArray(chunk) || chunk.bytes !== bytes ||
-        typeof chunk.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(chunk.sha256)) return null;
+    if (!chunk || typeof chunk !== 'object' || Array.isArray(chunk) || chunk.bytes !== bytes || !isSha256Hex(chunk.sha256)) return null;
     chunks.push({ bytes, sha256: chunk.sha256 });
   }
   if (stored.complete && chunks.length !== chunkCount) return null;

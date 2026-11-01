@@ -1,7 +1,7 @@
 import type { AudioEnhancementProgress } from '@nominy/babel-babel-runtime';
 import { readEnhancementWavHeader } from './audio-enhancement-dsp';
 import { LOCAL_MODEL_AUDIO_CHUNK_BYTES } from './local-model-offscreen-protocol';
-import { sha256Hex } from './sha256';
+import { isSha256Hex, sha256Hex } from './sha256';
 import type { EnhancedAudioBatch, EnhancedAudioTrack } from './audio-enhancement-runtime';
 import type { CapturedAudioTrack } from './types';
 
@@ -9,7 +9,6 @@ export const AUDIO_ENHANCEMENT_CACHE_DATABASE = 'babel-gold-drafting-audio-enhan
 export const AUDIO_ENHANCEMENT_CACHE_STORE = 'current';
 export const AUDIO_ENHANCEMENT_CACHE_KEY = 'pair';
 const REPLACED_LEASE_MESSAGE = 'A newer recording selection replaced this local cache entry; these enhanced recordings were not retained.';
-const SHA256 = /^[a-f0-9]{64}$/;
 
 export interface EnhancementCacheLane {
   trackId: string;
@@ -61,17 +60,16 @@ function isCachedLane(value: unknown): value is CachedEnhancementLane {
   const lane = value as Partial<CachedEnhancementLane>;
   return Object.keys(lane).every((key) => ['trackId', 'sourceSha256', 'sampleRate', 'frameCount', 'wavSha256', 'wav'].includes(key)) &&
     typeof lane.trackId === 'string' && lane.trackId.length > 0 &&
-    typeof lane.sourceSha256 === 'string' && SHA256.test(lane.sourceSha256) &&
+    isSha256Hex(lane.sourceSha256) &&
     positiveInteger(lane.sampleRate) && positiveInteger(lane.frameCount) &&
-    typeof lane.wavSha256 === 'string' && SHA256.test(lane.wavSha256) && lane.wav instanceof ArrayBuffer &&
+    isSha256Hex(lane.wavSha256) && lane.wav instanceof ArrayBuffer &&
     lane.wav.byteLength === 44 + lane.frameCount * 2;
 }
 function isReadyPair(value: unknown): value is ReadyEnhancementPair {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const pair = value as Partial<ReadyEnhancementPair>;
   return Object.keys(pair).every((key) => ['schemaVersion', 'state', 'key', 'modelSha256', 'nonce', 'lanes'].includes(key)) &&
-    pair.schemaVersion === 1 && pair.state === 'ready' && typeof pair.key === 'string' && SHA256.test(pair.key) &&
-    typeof pair.modelSha256 === 'string' && SHA256.test(pair.modelSha256) &&
+    pair.schemaVersion === 1 && pair.state === 'ready' && isSha256Hex(pair.key) && isSha256Hex(pair.modelSha256) &&
     typeof pair.nonce === 'string' && pair.nonce.length > 0 && Array.isArray(pair.lanes) &&
     pair.lanes.length === 2 && pair.lanes.every(isCachedLane) && pair.lanes[0].trackId !== pair.lanes[1].trackId;
 }

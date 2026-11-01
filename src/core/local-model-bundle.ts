@@ -4,7 +4,7 @@ import {
   openCachedModelFile, storeModelFileChunks, throwIfDownloadStopped, verifyModelResponse,
   type ModelCacheProgress
 } from './local-model-file-cache';
-import { sha256Hex } from './sha256';
+import { isSha256Hex, sha256Hex } from './sha256';
 export const LOCAL_MODEL_CACHE_NAME = 'babel-gold-local-models';
 declare const __BABEL_PRIVATE_BUNDLE_EVALUATION__: boolean;
 const PRIVATE_BUNDLE_EVALUATION = typeof __BABEL_PRIVATE_BUNDLE_EVALUATION__ !== 'undefined' && __BABEL_PRIVATE_BUNDLE_EVALUATION__;
@@ -152,10 +152,6 @@ function requireRecord(value: unknown, label: string): Record<string, unknown> {
     throw new Error(`${label} must be an object`);
   }
   return value as Record<string, unknown>;
-}
-
-function isSha256Hex(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 }
 
 function validateSource(value: unknown): ModelSource {

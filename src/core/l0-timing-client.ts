@@ -2,6 +2,7 @@ import { INFERENCE_HEADERS } from './inference-release';
 import { normalizeL0CustomBaseUrl } from './settings';
 import { assertL0WavAudio, type PreparedL0Track } from './l0-client';
 import { buildCanonicalTaskIdentity } from './transcript';
+import { isSha256Hex } from './sha256';
 import {
   L0_TIMING_TOKEN_MESSAGE_TYPE,
   L0_TIMING_TOKEN_VERSION,
@@ -168,8 +169,7 @@ export function parseL0TimingResponse(payload: unknown, expectedTaskId?: string)
         'lane' in track &&
         typeof track.lane === 'string' &&
         Boolean(track.lane) &&
-        'pcmSha256' in track && typeof track.pcmSha256 === 'string' &&
-        /^[0-9a-f]{64}$/.test(track.pcmSha256) &&
+        'pcmSha256' in track && isSha256Hex(track.pcmSha256) &&
         'sampleRate' in track && typeof track.sampleRate === 'number' &&
         Number.isSafeInteger(track.sampleRate) && track.sampleRate > 0 &&
         'tokens' in track &&
