@@ -2,11 +2,13 @@ import {
   AI_BROKER_EXTENSION_ID_ATTR,
   AI_BROKER_INTERNAL_MESSAGE_TYPE,
   AI_BROKER_INTERNAL_PORT_NAME,
+  brokerError,
   providerAllowsLocalFallback,
   shouldUseRemoteBroker,
   type AiBrokerInternalRequest,
   type AiBrokerPortMessage,
-  type AiBrokerResponse
+  type AiBrokerResponse,
+  type AiBrokerUnavailableResponse
 } from '../core/ai-broker-protocol';
 import { captureAudioTracksForDrafting, captureOriginalAudioTracksForEnhancement, isAudioSelectionReady, waitForAudioSelection } from '../core/audio-cues';
 import { redistributeTextWithBroker, transcribeSegmentWithBroker } from '../core/backend-client';
@@ -29,26 +31,10 @@ class NoFallbackBrokerError extends Error {
   }
 }
 
-function brokerError(reason: Extract<AiBrokerResponse, { ok: false }>['reason'], message: string, fallbackAllowed: boolean): Extract<AiBrokerResponse, { ok: false }> {
-  return {
-    ok: false,
-    reason,
-    message,
-    fallbackAllowed
-  };
-}
-
-function formatElapsedSeconds(elapsedMs: number): string {
-  return Math.max(0, Math.round(elapsedMs / 1000)) + 's';
-}
-
 function allowsBrokerFallback(message: AiBrokerInternalRequest, settings: ExtensionSettings | null): boolean {
-  if (message.operation === 'enhanceAudio') return false;
-  if (settings && settings.mode !== 'advanced') return false;
-  if (message.operation === 'transcribeSegmentL0' && settings && isBrowserLocalMode(settings)) {
-    return false;
-  }
-  return settings !== null && providerAllowsLocalFallback(settings.aiBrokerProvider);
+  return settings !== null && settings.mode === 'advanced' &&
+    !(message.operation === 'transcribeSegmentL0' && isBrowserLocalMode(settings)) &&
+    providerAllowsLocalFallback(settings.aiBrokerProvider);
 }
 
 async function withBrokerBackendProgress<T>(
@@ -67,7 +53,7 @@ async function withBrokerBackendProgress<T>(
             event: 'backend-waiting',
             operation,
             elapsedMs,
-            message: `Still waiting for ${waitingTarget} after ${formatElapsedSeconds(elapsedMs)}.`
+            message: `Still waiting for ${waitingTarget} after ${Math.round(elapsedMs / 1000)}s.`
           });
         } catch {
           // The Helper port disconnected; the pending request reports its own outcome.
@@ -108,28 +94,34 @@ function logBrokerRequestFailure(
   error: unknown,
   fallbackAllowed: boolean
 ): void {
-  const details = settings
-    ? {
-        operation: message.operation,
-        backendBaseUrl: settings.backendBaseUrl,
-        aiBrokerProvider: settings.aiBrokerProvider,
-        fallbackAllowed,
-        errorName: error instanceof Error ? error.name : '',
-        errorMessage: error instanceof Error ? error.message : String(error),
-        error
-      }
-    : {
-        operation: message.operation,
-        backendBaseUrl: '',
-        aiBrokerProvider: '',
-        fallbackAllowed,
-        errorName: error instanceof Error ? error.name : '',
-        errorMessage: error instanceof Error ? error.message : String(error),
-        error
-      };
+  const details = {
+    operation: message.operation,
+    backendBaseUrl: settings?.backendBaseUrl ?? '',
+    aiBrokerProvider: settings?.aiBrokerProvider ?? '',
+    fallbackAllowed,
+    errorName: error instanceof Error ? error.name : '',
+    errorMessage: error instanceof Error ? error.message : String(error),
+    error
+  };
   console.error('[Babel Gold Drafting] Helper AI broker request failed', details);
 }
 
+type SegmentRequest = Extract<AiBrokerInternalRequest, { operation: 'transcribeSegment' | 'transcribeSegmentL0' }>;
+
+/** Captures the current task and the requested row; `current` is false once that row no longer belongs to the task. */
+async function captureSegmentTarget(message: SegmentRequest, isConnected: () => boolean) {
+  const captured = captureTranscriptJob();
+  const job = message.operation === 'transcribeSegment'
+    ? await waitForAudioSelection(captured, { isCurrent: isConnected }) : captured;
+  const taskId = buildCanonicalTaskIdentity(job);
+  const requested = message.operation === 'transcribeSegmentL0' ? message.row : message.segment;
+  const known = job.rows.find((row) => row.rowId === requested.rowId);
+  const row: TranscriptRow = { ...requested, processedRecordingId: known?.processedRecordingId, text: '', index: 0 };
+  const current = isValidL0TargetRow(row) &&
+    (message.operation !== 'transcribeSegmentL0' || message.taskId === taskId) &&
+    (!known || known.speakerKey.trim().toLowerCase() === row.speakerKey.trim().toLowerCase());
+  return { job, taskId, row, current };
+}
 
 function isValidL0TargetRow(row: TranscriptRow): boolean {
   return Boolean(
@@ -228,18 +220,8 @@ async function handleBrokerRequest(
       if (message.operation !== 'transcribeSegment' && message.operation !== 'transcribeSegmentL0') {
         return brokerError('invalid-request', 'Unsupported local browser model operation.', false);
       }
-      const captured = captureTranscriptJob();
-      const job = message.operation === 'transcribeSegment'
-        ? await waitForAudioSelection(captured, { isCurrent: isConnected }) : captured;
-      const taskId = buildCanonicalTaskIdentity(job);
-      const requested = message.operation === 'transcribeSegmentL0' ? message.row : message.segment;
-      const known = job.rows.find((row) => row.rowId === requested.rowId);
-      const row: TranscriptRow = { ...requested, processedRecordingId: known?.processedRecordingId, text: '', index: 0 };
-      if (!isValidL0TargetRow(row) ||
-          (message.operation === 'transcribeSegmentL0' && message.taskId !== taskId) ||
-          (known && known.speakerKey.trim().toLowerCase() !== row.speakerKey.trim().toLowerCase())) {
-        return brokerError('stale-task', 'The requested source or transcript task is no longer current.', false);
-      }
+      const { job, taskId, row, current } = await captureSegmentTarget(message, isConnected);
+      if (!current) return brokerError('stale-task', 'The requested source or transcript task is no longer current.', false);
       emit?.({ type: 'event', event: 'calling-backend', operation: message.operation, message: 'Using the local ASR + acoustic punctuation + decision ensemble on WebGPU; no LLM or cloud fallback.' });
       await waitForCurrentL0Timing(job, settings);
       const generation = getCurrentL0TimingGeneration();
@@ -274,21 +256,8 @@ async function handleBrokerRequest(
       if (message.operation !== 'transcribeSegmentL0' && message.operation !== 'transcribeSegment') {
         return brokerError('invalid-request', 'Unsupported Helper AI broker operation.', false);
       }
-      const captured = captureTranscriptJob();
-      const job = message.operation === 'transcribeSegment'
-        ? await waitForAudioSelection(captured, { isCurrent: isConnected }) : captured;
-      const taskId = buildCanonicalTaskIdentity(job);
-      const requestedRow = message.operation === 'transcribeSegmentL0' ? message.row : message.segment;
-      const knownRow = job.rows.find((row) => row.rowId === requestedRow.rowId);
-      const targetRow: TranscriptRow = {
-        ...requestedRow,
-        processedRecordingId: knownRow?.processedRecordingId,
-        text: '',
-        index: 0
-      };
-      if (!isValidL0TargetRow(targetRow) ||
-        (message.operation === 'transcribeSegmentL0' && message.taskId !== taskId) ||
-        (knownRow && knownRow.speakerKey.trim().toLowerCase() !== targetRow.speakerKey.trim().toLowerCase()) ||
+      const { job, taskId, row: targetRow, current } = await captureSegmentTarget(message, isConnected);
+      if (!current ||
         (!job.taskScoped && !job.rows.some((row) => row.speakerKey.trim().toLowerCase() === targetRow.speakerKey.trim().toLowerCase()))) {
         return brokerError('stale-task', 'The requested source or transcript task is no longer current.', false);
       }
@@ -333,7 +302,7 @@ async function handleBrokerRequest(
     if (emit && isBrowserLocalMode(settings)) {
       emit({ type: 'event', event: 'calling-backend', operation: message.operation, message: 'Using cached full-lane C-denoise WebGPU labels.' });
     }
-    if (!isConnected() || !isCurrentAudioTask(message.taskId)) {
+    if (!isConnected()) {
       return brokerError('stale-task', 'The transcript task changed before its cached segment could be read.', false);
     }
     const targetRow: TranscriptRow = {
@@ -448,7 +417,8 @@ async function handleBrokerRequest(
   return brokerError('invalid-request', 'Unsupported Helper AI broker operation.', fallbackAllowed);
 }
 
-export function publishGoldDraftingExtensionId(root: HTMLElement = document.documentElement): void {
+export function publishGoldDraftingExtensionId(): void {
+  const root = document.documentElement;
   root.setAttribute(AI_BROKER_CONTENT_BUILD_ATTR, AI_BROKER_CONTENT_BUILD);
   const runtimeId = globalThis.chrome?.runtime?.id;
   if (runtimeId) {
@@ -459,16 +429,15 @@ export function publishGoldDraftingExtensionId(root: HTMLElement = document.docu
 async function brokerFailureResponse(
   message: AiBrokerInternalRequest,
   error: unknown
-): Promise<Extract<AiBrokerResponse, { ok: false }>> {
-  if (message.operation === 'enhanceAudio') {
-    logBrokerRequestFailure(message, null, error, false);
-    return brokerError('broker-error', error instanceof Error ? error.message : String(error), false);
-  }
+): Promise<AiBrokerUnavailableResponse> {
   let settings: ExtensionSettings | null = null;
-  try {
-    settings = await loadSettings();
-  } catch {
-    // Settings may also be unavailable while reporting the original request failure.
+  // Enhancement never falls back, so it reports without reading settings.
+  if (message.operation !== 'enhanceAudio') {
+    try {
+      settings = await loadSettings();
+    } catch {
+      // Settings may also be unavailable while reporting the original request failure.
+    }
   }
   const fallbackAllowed = !(error instanceof NoFallbackBrokerError) && allowsBrokerFallback(message, settings);
   logBrokerRequestFailure(message, settings, error, fallbackAllowed);

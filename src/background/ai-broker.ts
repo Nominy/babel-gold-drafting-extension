@@ -7,12 +7,15 @@ import {
   AI_BROKER_INTERNAL_MESSAGE_TYPE,
   AI_BROKER_INTERNAL_PORT_NAME,
   AI_BROKER_PORT_NAME,
+  brokerError,
   providerAllowsLocalFallback,
   shouldUseRemoteBroker,
   type AiBrokerExternalRequest,
   type AiBrokerInternalRequest,
+  type AiBrokerOperation,
   type AiBrokerPortMessage,
-  type AiBrokerResponse
+  type AiBrokerResponse,
+  type AiBrokerUnavailableResponse
 } from '../core/ai-broker-protocol';
 import { getLocalModelStatus, getCachedBundleDescriptor, type LocalModelStatus } from '../core/local-model-bundle';
 import { assertReleasedGraphs } from '../core/inference-release';
@@ -61,17 +64,10 @@ function isBrokerRequest(message: unknown): message is AiBrokerExternalRequest {
   );
 }
 
-function unavailable(
-  reason: Extract<AiBrokerResponse, { ok: false }>['reason'],
-  message: string,
-  fallbackAllowed: boolean
-): Extract<AiBrokerResponse, { ok: false }> {
-  return {
-    ok: false,
-    reason,
-    message,
-    fallbackAllowed
-  };
+/** Only Advanced-mode backend requests (never L0 or enhancement) may let Helper fall back to its local provider. */
+function allowsFallback(settings: ExtensionSettings, operation: AiBrokerOperation): boolean {
+  return settings.mode === 'advanced' && operation !== 'transcribeSegmentL0' && operation !== 'enhanceAudio' &&
+    providerAllowsLocalFallback(settings.aiBrokerProvider);
 }
 
 function toInternalRequest(request: AiBrokerExternalRequest): AiBrokerInternalRequest {
@@ -99,7 +95,7 @@ function forwardPortToTab(
   let tabPort: chrome.runtime.Port;
   const fail = (message: string): void => postPortMessage(port, {
     type: 'error',
-    response: unavailable('tab-broker-unavailable', message, fallbackAllowed)
+    response: brokerError('tab-broker-unavailable', message, fallbackAllowed)
   });
 
   try {
@@ -109,7 +105,8 @@ function forwardPortToTab(
     return;
   }
 
-  const disconnectTab = (): void => {
+  const settle = (): void => {
+    settled = true;
     try {
       tabPort.disconnect();
     } catch {
@@ -122,14 +119,10 @@ function forwardPortToTab(
     try {
       port.postMessage(message);
     } catch {
-      settled = true;
-      disconnectTab();
+      settle();
       return;
     }
-    if (message.type === 'result' || message.type === 'error') {
-      settled = true;
-      disconnectTab();
-    }
+    if (message.type === 'result' || message.type === 'error') settle();
   });
 
   tabPort.onDisconnect.addListener(() => {
@@ -140,16 +133,12 @@ function forwardPortToTab(
     fail(chrome.runtime.lastError?.message || 'Gold Drafting tab AI broker disconnected before returning a result.');
   });
 
-  port.onDisconnect.addListener(() => {
-    settled = true;
-    disconnectTab();
-  });
+  port.onDisconnect.addListener(settle);
 
   try {
     tabPort.postMessage(toInternalRequest(request));
   } catch (error) {
-    settled = true;
-    disconnectTab();
+    settle();
     fail(error instanceof Error ? error.message : String(error));
   }
 }
@@ -167,17 +156,15 @@ async function admitBrokerRequest(
     onAccepted?.();
     if (typeof request.taskId !== 'string' || !request.taskId.trim() ||
       Object.keys(request).some((key) => !['type', 'version', 'operation', 'requestId', 'taskId'].includes(key))) {
-      return { response: unavailable('invalid-request', 'Enhancement accepts only a native taskId; Gold captures original task audio.', false) };
+      return { response: brokerError('invalid-request', 'Enhancement accepts only a native taskId; Gold captures original task audio.', false) };
     }
     const tabId = Number(sender?.tab?.id);
     return Number.isSafeInteger(tabId) && tabId >= 0
       ? { tabId, fallbackAllowed: false }
-      : { response: unavailable('missing-tab', 'Audio enhancement must originate from the current Babel tab.', false) };
+      : { response: brokerError('missing-tab', 'Audio enhancement must originate from the current Babel tab.', false) };
   }
   const settings = await loadSettings();
-  const fallbackAllowed = settings.mode !== 'advanced' || request.operation === 'transcribeSegmentL0'
-    ? false
-    : providerAllowsLocalFallback(settings.aiBrokerProvider);
+  const fallbackAllowed = allowsFallback(settings, request.operation);
   const remoteConfigured = Boolean(settings.openRouterApiKey);
   onAccepted?.();
 
@@ -194,52 +181,48 @@ async function admitBrokerRequest(
   }
 
   if (settings.mode === 'advanced' && request.operation !== 'transcribeSegmentL0' && !shouldUseRemoteBroker(settings.aiBrokerProvider)) {
-    return { response: unavailable('provider-local-gemini-nano', 'Gold Drafting is configured to use local Gemini Nano.', true) };
+    return { response: brokerError('provider-local-gemini-nano', 'Gold Drafting is configured to use local Gemini Nano.', true) };
   }
 
   if ((settings.mode === 'simple' || request.operation !== 'transcribeSegmentL0' && !(settings.mode === 'local' && request.operation === 'transcribeSegment')) && !remoteConfigured) {
-    return { response: unavailable('remote-not-configured', 'Gold Drafting OpenRouter API key is not configured.', fallbackAllowed) };
+    return { response: brokerError('remote-not-configured', 'Gold Drafting OpenRouter API key is not configured.', fallbackAllowed) };
   }
   if (settings.mode === 'local' && (request.operation === 'transcribeSegment' || request.operation === 'transcribeSegmentL0')) {
     const status = await getLocalModelStatus(LOCAL_MODEL_BASE_URL);
     if (status.state !== 'ready' || status.tested !== true) {
-      return { response: unavailable('local-models-unavailable', 'Local WebGPU C-denoise is not ready. Download and test the dev model bundle in extension Options.', false) };
+      return { response: brokerError('local-models-unavailable', 'Local WebGPU C-denoise is not ready. Download and test the dev model bundle in extension Options.', false) };
     }
   }
 
   const tabId = Number(sender?.tab?.id);
   if (!Number.isFinite(tabId)) {
-    return { response: unavailable('missing-tab', 'Helper AI broker requests must originate from a Babel tab.', fallbackAllowed) };
+    return { response: brokerError('missing-tab', 'Helper AI broker requests must originate from a Babel tab.', fallbackAllowed) };
   }
 
   return { tabId, fallbackAllowed };
 }
 
-async function requestFailure(request: AiBrokerExternalRequest, error: unknown): Promise<Extract<AiBrokerResponse, { ok: false }>> {
-  if (request.operation === 'enhanceAudio') return unavailable('broker-error', error instanceof Error ? error.message : String(error), false);
+async function requestFailure(request: AiBrokerExternalRequest, error: unknown): Promise<AiBrokerUnavailableResponse> {
   let fallbackAllowed = false;
   try {
-    const settings = await loadSettings();
-    fallbackAllowed = settings.mode === 'advanced' &&
-      request.operation !== 'transcribeSegmentL0' &&
-      providerAllowsLocalFallback(settings.aiBrokerProvider);
+    fallbackAllowed = allowsFallback(await loadSettings(), request.operation);
   } catch {
     // Without a readable mode, never turn a failed paid request into another provider call.
   }
-  return unavailable('broker-error', error instanceof Error ? error.message : String(error), fallbackAllowed);
+  return brokerError('broker-error', error instanceof Error ? error.message : String(error), fallbackAllowed);
 }
 
 async function handleBrokerRequest(
   request: AiBrokerExternalRequest,
   sender: chrome.runtime.MessageSender
 ): Promise<AiBrokerResponse> {
-  if (request.operation === 'enhanceAudio') return unavailable('invalid-request', 'Audio enhancement requires the streamed AI broker port.', false);
+  if (request.operation === 'enhanceAudio') return brokerError('invalid-request', 'Audio enhancement requires the streamed AI broker port.', false);
   const admission = await admitBrokerRequest(request, sender);
   if ('response' in admission) return admission.response;
   try {
     return await chrome.tabs.sendMessage(admission.tabId, toInternalRequest(request));
   } catch (error) {
-    return unavailable('tab-broker-unavailable', error instanceof Error ? error.message : String(error), admission.fallbackAllowed);
+    return brokerError('tab-broker-unavailable', error instanceof Error ? error.message : String(error), admission.fallbackAllowed);
   }
 }
 
@@ -301,7 +284,7 @@ if (externalConnectHandler && typeof externalConnectHandler.addListener === 'fun
       if (!isBrokerRequest(message)) {
         postPortMessage(port, {
           type: 'error',
-          response: unavailable('invalid-request', 'Invalid Helper AI broker port request.', true)
+          response: brokerError('invalid-request', 'Invalid Helper AI broker port request.', true)
         });
         return;
       }

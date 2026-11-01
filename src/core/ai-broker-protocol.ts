@@ -55,16 +55,11 @@ export type AiBrokerExternalRequest =
   | AiBrokerRedistributeTextRequest
   | AiBrokerEnhanceAudioRequest;
 
-type AiBrokerInternalRequestFor<T extends AiBrokerExternalRequest> = Omit<T, 'type'> & {
+type AiBrokerInternalRequestFor<T> = T extends AiBrokerExternalRequest ? Omit<T, 'type'> & {
   type: typeof AI_BROKER_INTERNAL_MESSAGE_TYPE;
-};
+} : never;
 
-export type AiBrokerInternalRequest =
-  | AiBrokerInternalRequestFor<AiBrokerPingRequest>
-  | AiBrokerInternalRequestFor<AiBrokerTranscribeSegmentRequest>
-  | AiBrokerInternalRequestFor<AiBrokerTranscribeSegmentL0Request>
-  | AiBrokerInternalRequestFor<AiBrokerRedistributeTextRequest>
-  | AiBrokerInternalRequestFor<AiBrokerEnhanceAudioRequest>;
+export type AiBrokerInternalRequest = AiBrokerInternalRequestFor<AiBrokerExternalRequest>;
 
 export interface AiBrokerPingResponse {
   ok: true;
@@ -163,4 +158,12 @@ export function shouldUseRemoteBroker(provider: AiBrokerProvider): boolean {
 
 export function providerAllowsLocalFallback(provider: AiBrokerProvider): boolean {
   return provider !== 'remote-openrouter';
+}
+
+export function brokerError(
+  reason: AiBrokerUnavailableResponse['reason'],
+  message: string,
+  fallbackAllowed: boolean
+): AiBrokerUnavailableResponse {
+  return { ok: false, reason, message, fallbackAllowed };
 }
