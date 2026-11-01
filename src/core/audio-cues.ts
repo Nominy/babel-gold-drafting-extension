@@ -8,6 +8,7 @@ import {
   AUDIO_FLUSH_REQUEST_MESSAGE_TYPE,
   AUDIO_RESPONSE_MESSAGE_TYPE,
   AUDIO_SOURCE_MESSAGE_TYPE,
+  MAX_AUDIO_CAPTURE_BYTES,
   PAGE_TASK_ID_ATTRIBUTE,
   type AudioSourceMessage,
   type AudioResponseMessage
@@ -35,7 +36,6 @@ interface DiscoveredAudioSource {
   discoveredAt: number;
 }
 
-const MAX_CAPTURE_BYTES = 220 * 1024 * 1024;
 const MAX_CAPTURED_RESPONSES = 8;
 const MAX_DISCOVERED_SOURCES = 64;
 /** Bounded wait for a flush when no MAIN interceptor answers (capture not enabled). */
@@ -75,18 +75,22 @@ function readQueryTaskId(): string {
     .map((key) => query.get(key)?.trim() || ''));
 }
 
+function readAudioCaptureTaskId(): string {
+  return buildCanonicalTaskIdentity({ ...readTranscriptTaskIdentity(), audioDependent: false });
+}
+
 function isCurrentAudioCaptureSession(session: AudioCaptureSession): boolean {
   return (
     session.pathname === window.location.pathname &&
     session.queryTaskId === readQueryTaskId() &&
-    session.taskId === buildCanonicalTaskIdentity({ ...readTranscriptTaskIdentity(), audioDependent: false })
+    session.taskId === readAudioCaptureTaskId()
   );
 }
 
 function getAudioCaptureSession(): AudioCaptureSession {
   if (!audioCaptureSession || !isCurrentAudioCaptureSession(audioCaptureSession)) {
     audioCaptureSession = {
-      taskId: buildCanonicalTaskIdentity({ ...readTranscriptTaskIdentity(), audioDependent: false }),
+      taskId: readAudioCaptureTaskId(),
       pathname: window.location.pathname,
       queryTaskId: readQueryTaskId(),
       interceptedAudioByUrl: new Map(),
@@ -96,12 +100,6 @@ function getAudioCaptureSession(): AudioCaptureSession {
     };
   }
   return audioCaptureSession;
-}
-
-function clearAudioCaptureSession(session: AudioCaptureSession): void {
-  session.interceptedAudioByUrl.clear();
-  session.discoveredAudioSourceByUrl.clear();
-  session.interceptedBytes = 0;
 }
 
 function assertAudioCaptureTask(session: AudioCaptureSession): void {
@@ -124,6 +122,9 @@ function toAbsoluteUrl(source: string): string {
   return new URL(source, window.location.href).toString();
 }
 
+function ownerDocumentOf(root: ParentNode): Document | null {
+  return 'documentElement' in root ? root as Document : (root as Node).ownerDocument;
+}
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object');
@@ -153,42 +154,9 @@ function readNonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
-function getTrackIdentity(record: {
-  trackId?: string;
-  speakerKey?: string;
-  trackLabel?: string;
-}): string | null {
-  return record.speakerKey || record.trackLabel || record.trackId || null;
-}
-
-function hasLaneMapping(record: {
-  trackId?: string;
-  speakerKey?: string;
-  trackLabel?: string;
-}): boolean {
-  return Boolean(getTrackIdentity(record));
-}
-
-function markSeen(seen: Set<string>, record: { url: string; trackId?: string; speakerKey?: string; trackLabel?: string }): void {
-  seen.add(record.url);
-  const identity = getTrackIdentity(record);
-  if (identity) {
-    seen.add(`track:${identity}`);
-  }
-}
-
-function hasSeenTrack(seen: Set<string>, record: { trackId?: string; speakerKey?: string; trackLabel?: string }): boolean {
-  const identity = getTrackIdentity(record);
-  return Boolean(identity && seen.has(`track:${identity}`));
-}
-
-function compareAudioRecords(left: { url: string }, right: { url: string }): number {
-  const leftBlob = isBlobUrl(left.url);
-  const rightBlob = isBlobUrl(right.url);
-  if (leftBlob !== rightBlob) {
-    return leftBlob ? 1 : -1;
-  }
-  return 0;
+/** The recording lane a record maps to; '' when it is not mapped to a lane. */
+function laneKey(record: { trackId?: string; speakerKey?: string; trackLabel?: string }): string {
+  return record.speakerKey || record.trackLabel || record.trackId || '';
 }
 
 function handleAudioResponseMessage(event: MessageEvent): void {
@@ -216,7 +184,7 @@ function handleAudioResponseMessage(event: MessageEvent): void {
     return;
   }
 
-  if (!isAudioResponseMessage(event.data) || !event.data.bytes.byteLength || event.data.bytes.byteLength > MAX_CAPTURE_BYTES) {
+  if (!isAudioResponseMessage(event.data) || !event.data.bytes.byteLength || event.data.bytes.byteLength > MAX_AUDIO_CAPTURE_BYTES) {
     return;
   }
 
@@ -242,7 +210,7 @@ function handleAudioResponseMessage(event: MessageEvent): void {
     bytes: event.data.bytes,
     capturedAt: event.data.capturedAt
   });
-  while (interceptedAudioByUrl.size > MAX_CAPTURED_RESPONSES || session.interceptedBytes > MAX_CAPTURE_BYTES) {
+  while (interceptedAudioByUrl.size > MAX_CAPTURED_RESPONSES || session.interceptedBytes > MAX_AUDIO_CAPTURE_BYTES) {
     const oldest = interceptedAudioByUrl.values().next().value!;
     session.interceptedBytes -= oldest.bytes.byteLength;
     interceptedAudioByUrl.delete(oldest.url);
@@ -271,7 +239,6 @@ function ensureAudioRequestCaptureInstalled(): void {
  * or after a bounded fallback when no interceptor answers.
  */
 function requestAudioFlush(): Promise<void> {
-  ensureAudioRequestCaptureInstalled();
   const requestId = crypto.randomUUID();
   const { promise, resolve } = Promise.withResolvers<void>();
   const finish = (): void => {
@@ -289,26 +256,22 @@ function requestAudioFlush(): Promise<void> {
   return promise;
 }
 
-function appendInterceptedTracks(
-  session: AudioCaptureSession,
-  tracks: CapturedAudioTrack[],
-  seen: Set<string>,
-  currentLaneSourceUrls: Set<string>
-): void {
-  const intercepted = Array.from(session.interceptedAudioByUrl.values()).sort((a, b) => {
-    const sourceOrder = compareAudioRecords(a, b);
-    return sourceOrder || a.capturedAt - b.capturedAt;
-  });
+function appendInterceptedTracks(session: AudioCaptureSession, tracks: CapturedAudioTrack[], seen: Set<string>): void {
+  const laneSourceUrls = new Set(Array.from(session.discoveredAudioSourceByUrl.values())
+    .filter((record) => laneKey(record)).map((record) => record.url));
+  const intercepted = Array.from(session.interceptedAudioByUrl.values())
+    .sort((a, b) => Number(isBlobUrl(a.url)) - Number(isBlobUrl(b.url)) || a.capturedAt - b.capturedAt);
   for (const record of intercepted) {
+    const lane = laneKey(record);
     if (
-      !hasLaneMapping(record) ||
+      !lane ||
       seen.has(record.url) ||
-      hasSeenTrack(seen, record) ||
-      (currentLaneSourceUrls.size > 0 && !currentLaneSourceUrls.has(record.url))
+      seen.has(`track:${lane}`) ||
+      (laneSourceUrls.size > 0 && !laneSourceUrls.has(record.url))
     ) {
       continue;
     }
-    markSeen(seen, record);
+    seen.add(record.url).add(`track:${lane}`);
     tracks.push({
       trackId: record.trackId || `audio-${tracks.length + 1}`,
       speakerKey: record.speakerKey,
@@ -318,16 +281,6 @@ function appendInterceptedTracks(
       mimeType: record.mimeType
     });
   }
-}
-
-function getCurrentLaneSourceUrls(session: AudioCaptureSession): Set<string> {
-  const urls = new Set<string>();
-  for (const record of session.discoveredAudioSourceByUrl.values()) {
-    if (hasLaneMapping(record)) {
-      urls.add(record.url);
-    }
-  }
-  return urls;
 }
 
 /**
@@ -361,19 +314,18 @@ async function appendDiscoveredSourceTracks(
   tracks: CapturedAudioTrack[],
   seen: Set<string>
 ): Promise<void> {
-  const discovered = Array.from(session.discoveredAudioSourceByUrl.values()).sort((a, b) => {
-    const sourceOrder = compareAudioRecords(a, b);
-    return sourceOrder || a.discoveredAt - b.discoveredAt;
-  });
+  const discovered = Array.from(session.discoveredAudioSourceByUrl.values())
+    .sort((a, b) => Number(isBlobUrl(a.url)) - Number(isBlobUrl(b.url)) || a.discoveredAt - b.discoveredAt);
   for (const record of discovered) {
-    if (!hasLaneMapping(record) || seen.has(record.url) || hasSeenTrack(seen, record)) {
+    const lane = laneKey(record);
+    if (!lane || seen.has(record.url) || seen.has(`track:${lane}`)) {
       continue;
     }
     seen.add(record.url);
 
     const blob = await fetchAvailableAudio(record.url);
     if (!blob) continue;
-    markSeen(seen, record);
+    seen.add(`track:${lane}`);
     tracks.push({
       trackId: record.trackId || `audio-${tracks.length + 1}`,
       speakerKey: record.speakerKey,
@@ -390,8 +342,7 @@ function isPendingAudioSelection(state: AudioEnhancementState): boolean {
 }
 
 export function isAudioSelectionReady(root: ParentNode = document, taskId = readTranscriptTaskIdentity(root).jobId): boolean {
-  const documentRef = 'documentElement' in root ? root as Document : (root as Node).ownerDocument;
-  const state = readAudioEnhancementState(documentRef);
+  const state = readAudioEnhancementState(ownerDocumentOf(root));
   // The Generate surface is not a pending selection. Until Helper publishes an
   // explicit request for this task, native Original audio is ready to consume.
   if (!state || state.taskId !== taskId) return true;
@@ -404,7 +355,7 @@ export function waitForAudioSelection(
   options: { root?: ParentNode; signal?: AbortSignal; isCurrent?: () => boolean } = {}
 ): Promise<TranscriptJob> {
   const root = options.root ?? document;
-  const documentRef = 'documentElement' in root ? root as Document : (root as Node).ownerDocument;
+  const documentRef = ownerDocumentOf(root);
   if (!documentRef?.documentElement) return Promise.reject(new Error('The native audio document is unavailable.'));
   const pathname = window.location.pathname;
   const queryTaskId = readQueryTaskId();
@@ -451,7 +402,7 @@ export function waitForAudioSelection(
 }
 
 function captureHelperSelectedAudio(root: ParentNode, selection: 'active' | 'original'): Promise<CapturedAudioTrack[]> | null {
-  const documentRef = 'documentElement' in root ? root as Document : (root as Node).ownerDocument;
+  const documentRef = ownerDocumentOf(root);
   const state = readAudioEnhancementState(documentRef);
   const job = readTranscriptTaskIdentity(root);
   if (!state || state.taskId !== job.jobId) return null;
@@ -501,7 +452,7 @@ function captureHelperSelectedAudio(root: ParentNode, selection: 'active' | 'ori
       if (!isObject(track) || typeof track.trackId !== 'string' || !track.trackId ||
           typeof track.speakerKey !== 'string' || !track.speakerKey || typeof track.trackLabel !== 'string' ||
           track.mimeType !== 'audio/wav' || !(track.bytes instanceof ArrayBuffer) ||
-          track.bytes.byteLength === 0 || track.bytes.byteLength > MAX_CAPTURE_BYTES || ids.has(track.speakerKey)) {
+          track.bytes.byteLength === 0 || track.bytes.byteLength > MAX_AUDIO_CAPTURE_BYTES || ids.has(track.speakerKey)) {
         finish(new Error('Selected native audio contains an invalid or duplicated lane.'));
         return;
       }
@@ -544,31 +495,22 @@ export async function captureOriginalAudioTracksForEnhancement(root: ParentNode 
 }
 
 async function captureNetworkAudio(root: ParentNode): Promise<CapturedAudioTrack[]> {
-  ensureAudioRequestCaptureInstalled();
   const session = getAudioCaptureSession();
   session.activeCaptures += 1;
   try {
     await requestAudioFlush();
     assertAudioCaptureTask(session);
     const seen = new Set<string>();
-    const seenDomSources = new Set<string>();
-    const sources = Array.from(root.querySelectorAll('audio'))
-      .map((audio) => sourceForAudioElement(audio))
+    const sources = new Set(Array.from(root.querySelectorAll('audio'), sourceForAudioElement)
       .filter(Boolean)
-      .map(toAbsoluteUrl)
-      .filter((source) => {
-        if (seenDomSources.has(source)) {
-          return false;
-        }
-        seenDomSources.add(source);
-        return true;
-      });
+      .map(toAbsoluteUrl));
 
     const tracks: CapturedAudioTrack[] = [];
-    appendInterceptedTracks(session, tracks, seen, getCurrentLaneSourceUrls(session));
+    appendInterceptedTracks(session, tracks, seen);
     await appendDiscoveredSourceTracks(session, tracks, seen);
     assertAudioCaptureTask(session);
-    if (tracks.some(hasLaneMapping)) {
+    // Only lane-mapped records are appended above; DOM audio is a last resort.
+    if (tracks.length) {
       return tracks;
     }
 
@@ -576,7 +518,6 @@ async function captureNetworkAudio(root: ParentNode): Promise<CapturedAudioTrack
       if (seen.has(source)) {
         continue;
       }
-      seen.add(source);
       const blob = await fetchAvailableAudio(source);
       if (!blob) continue;
       tracks.push({
@@ -592,6 +533,6 @@ async function captureNetworkAudio(root: ParentNode): Promise<CapturedAudioTrack
   } finally {
     session.activeCaptures -= 1;
     // Other readers keep this task's cache alive, never a later task's cache.
-    if (session.activeCaptures === 0) clearAudioCaptureSession(session);
+    if (session.activeCaptures === 0 && audioCaptureSession === session) audioCaptureSession = null;
   }
 }
