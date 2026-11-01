@@ -14,6 +14,7 @@ import {
   type LocalModelOffscreenRequest,
   type LocalModelSampleTestResult
 } from '../src/core/local-model-offscreen-protocol';
+import type { VolunteerStatus } from '../src/core/volunteer-protocol';
 
 const SETTINGS_KEY = 'babel_gold_drafting_settings';
 const POINTER_KEY = 'babel_gold_local_model_bundle_pointer';
@@ -878,4 +879,86 @@ test('Local hides remote enhancement without deleting saved Cloud and Advanced p
     assert.deepEqual(await loadSettings(), { ...configured, mode });
   }
   assert.deepEqual(storage.getPermissionRequests(), Array.from({ length: 2 }, () => ['https://coordinator.example/*']));
+});
+
+function deferredVolunteerStatuses(immediateFirst: boolean) {
+  const pending: Array<(status: VolunteerStatus) => void> = [];
+  let calls = 0;
+  return {
+    pending,
+    volunteerStatus: (): Promise<VolunteerStatus> => {
+      calls += 1;
+      if (immediateFirst && calls === 1) return Promise.resolve({ state: 'connected' });
+      const { promise, resolve } = Promise.withResolvers<VolunteerStatus>();
+      pending.push(resolve);
+      return promise;
+    }
+  };
+}
+
+test('a volunteer status that resolves after an unsaved participation change never replaces its Save notice', async (t) => {
+  const dom = createDom();
+  t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); });
+  installChromeStorage({ [SETTINGS_KEY]: { ...defaultSettings(), mode: 'local', volunteerInferenceEnabled: true } });
+  const statuses = deferredVolunteerStatuses(true);
+  await boot({ ...unusedDependencies(), volunteerStatus: statuses.volunteerStatus });
+  const document = dom.window.document;
+  const volunteerEnabled = document.querySelector<HTMLInputElement>('#volunteerInferenceEnabled')!;
+  const volunteerStatus = document.querySelector<HTMLElement>('[data-role="volunteer-status"]')!;
+  assert.match(volunteerStatus.textContent ?? '', /Connected/);
+
+  // A periodic refresh is still waiting for the worker when the user opts out.
+  volunteerEnabled.dispatchEvent(new dom.window.Event('change'));
+  assert.equal(statuses.pending.length, 1);
+  volunteerEnabled.checked = false;
+  volunteerEnabled.dispatchEvent(new dom.window.Event('change'));
+  assert.match(volunteerStatus.textContent ?? '', /Save Settings to stop new volunteer work/);
+
+  statuses.pending[0]!({ state: 'connected' });
+  await waitForImmediate();
+  assert.match(volunteerStatus.textContent ?? '', /Save Settings to stop new volunteer work/);
+});
+
+test('an earlier Save still awaiting host permission never overwrites a later completed Save', async (t) => {
+  const dom = createDom();
+  t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); });
+  const storage = installChromeStorage({ [SETTINGS_KEY]: defaultSettings() });
+  const permission = Promise.withResolvers<boolean>();
+  chrome.permissions.request = (() => permission.promise) as typeof chrome.permissions.request;
+  await boot({ ...unusedDependencies(), volunteerStatus: async () => ({ state: 'disabled' }) });
+  const document = dom.window.document;
+  const modeSelect = document.querySelector<HTMLSelectElement>('#mode')!;
+  const save = document.querySelector<HTMLButtonElement>('[data-role="save"]')!;
+
+  save.click(); // Advanced with the custom L0 endpoint asks for host access.
+  await waitForImmediate();
+  modeSelect.value = 'local';
+  modeSelect.dispatchEvent(new dom.window.Event('change'));
+  await waitForImmediate();
+  save.click();
+  await waitForImmediate();
+  assert.equal(storage.getStoredSettings()?.mode, 'local');
+
+  permission.resolve(true);
+  await waitForImmediate();
+  await waitForImmediate();
+  assert.equal(storage.getStoredSettings()?.mode, 'local');
+  assert.equal(modeSelect.value, 'local');
+});
+
+test('Save works while the initial volunteer status is still pending', async (t) => {
+  const dom = createDom();
+  t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); });
+  const storage = installChromeStorage({ [SETTINGS_KEY]: { ...defaultSettings(), mode: 'local', volunteerInferenceEnabled: true } });
+  const statuses = deferredVolunteerStatuses(false);
+  const booted = boot({ ...unusedDependencies(), volunteerStatus: statuses.volunteerStatus });
+  for (let turn = 0; turn < 20 && !statuses.pending.length; turn++) await waitForImmediate();
+  assert.equal(statuses.pending.length, 1);
+
+  dom.window.document.querySelector<HTMLButtonElement>('[data-role="save"]')!.click();
+  await waitForImmediate();
+  assert.equal(storage.getStoredSettings()?.mode, 'local');
+
+  statuses.pending[0]!({ state: 'connected' });
+  await booted;
 });

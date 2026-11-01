@@ -219,7 +219,10 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     renderL0ReplacementSettings();
   };
   let persistedSettings = await loadSettings();
+  // Each refresh supersedes earlier ones; a late worker answer must not replace a newer notice.
+  let volunteerStatusRequest = 0;
   const refreshVolunteerStatus = async (): Promise<void> => {
+    const request = ++volunteerStatusRequest;
     if (!showsLocalModels()) return;
     if (IS_DEV_C_DENOISE) {
       volunteerStatusElement.textContent = 'Own-task WebGPU trial; shared coordinator not enabled. Your stored volunteer preference is preserved, but no shared jobs run in this dev build.';
@@ -256,6 +259,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
       } catch (error) {
         worker = { state: 'error', detail: error instanceof Error ? error.message : String(error) };
       }
+      if (request !== volunteerStatusRequest) return;
     }
     volunteerStatusElement.textContent = `Volunteer: ${VOLUNTEER_STATE_LABELS[worker.state]}${worker.detail ? ` ${worker.detail}` : ''}`;
     volunteerStatusElement.setAttribute('role', worker.state === 'error' ? 'alert' : 'status');
@@ -309,7 +313,8 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     if (typeof volunteerStatusTimer === 'object' && 'unref' in volunteerStatusTimer) volunteerStatusTimer.unref();
   };
   writeSettingsToControls(persistedSettings);
-  await renderMode();
+  // The volunteer worker may answer slowly; controls must work before it does.
+  const initialRender = renderMode();
   window.addEventListener('pagehide', () => stopVolunteerStatus(), { once: true });
   modeSelect.addEventListener('change', () => { void renderMode(); });
   l0ReplacementPreviewEnabledInput.addEventListener('change', renderL0ReplacementSettings);
@@ -491,7 +496,10 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     status.setAttribute('role', isError ? 'alert' : 'status');
     status.setAttribute('aria-live', isError ? 'assertive' : 'polite');
   };
+  // A later Save supersedes one still validating or awaiting host access.
+  let saveRequest = 0;
   saveButton.addEventListener('click', () => {
+    const request = ++saveRequest;
     showSaveStatus('Saving...');
     const advanced = isAdvanced();
     const local = modeSelect.value === 'local';
@@ -544,9 +552,11 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
             ? requestHostPermission(settingsToSave.l0CustomBaseUrl, 'use the custom L0 endpoint')
             : Promise.resolve()
       )
-      .then(() => saveSettings(settingsToSave))
+      .then(() => request === saveRequest ? saveSettings(settingsToSave) : null)
       .then((saved) => {
+        if (!saved) return;
         persistedSettings = saved;
+        if (request !== saveRequest) return;
         if (advanced) writeSettingsToControls(saved);
         else if (saved.mode === 'simple') openRouterApiKeyInput.value = saved.openRouterApiKey;
         renderLocalModelControls();
@@ -554,9 +564,10 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
         showSaveStatus('Saved. ZipEnhancer processing applies to the next enhancement; reload the current task to restart. Reload Babel tabs to pick up other settings.');
       })
       .catch((error) => {
-        showSaveStatus(error instanceof Error ? error.message : String(error), true);
+        if (request === saveRequest) showSaveStatus(error instanceof Error ? error.message : String(error), true);
       });
   });
+  await initialRender;
 }
 if (globalThis.document?.currentScript) {
   void boot();
