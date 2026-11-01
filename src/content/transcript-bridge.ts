@@ -36,6 +36,10 @@ function sameRow(left: TranscriptRow, right: TranscriptRow): boolean {
     left.endSeconds === right.endSeconds && left.text === right.text;
 }
 
+function sameRows(actual: TranscriptRow[], expected: TranscriptRow[]): boolean {
+  return actual.length === expected.length && actual.every((row, index) => sameRow(row, expected[index]!));
+}
+
 // Install in MAIN at document_start, independently of audio capture opt-in.
 export function registerTranscriptBridge(
   documentRef: Document = document,
@@ -79,9 +83,7 @@ export function registerTranscriptBridge(
       // command. Otherwise Undo would discard that user's uncommitted typing.
       const committed = await waitFor(() => {
         const current = requireExpected(request.expected);
-        const rows = capture(current, documentRef, false).rows;
-        return rows.length === request.expected.rows.length &&
-          rows.every((row, index) => sameRow(row, request.expected.rows[index]!)) ? current : null;
+        return sameRows(capture(current, documentRef, false).rows, request.expected.rows) ? current : null;
       }, 2000, 16);
       if (!committed) throw new Error('Finish editing the current turn before applying the draft.');
       if (applying) throw new Error('Another transcript update is still running.');
@@ -93,6 +95,14 @@ export function registerTranscriptBridge(
     if (!history) throw new Error('Native transcript history is unavailable. Nothing was applied.');
     const previousCommands = history.undoStack;
     const appliedCommands: Array<{ do(): void; undo(): void }> = [];
+    const extendsHistory = (stack: readonly unknown[]): boolean =>
+      previousCommands.every((command, index) => stack[index] === command) &&
+      appliedCommands.every((command, index) => stack[previousCommands.length + index] === command);
+    const readTask = (changedError: string): Bindings => {
+      const current = readCurrent();
+      if (current.reviewActionId !== request.expected.jobId || current.readOnly) throw new Error(changedError);
+      return current;
+    };
     applying = true;
     try {
       // Native callbacks enqueue functional state/history updates. Keep the
@@ -106,9 +116,7 @@ export function registerTranscriptBridge(
           const current = readCurrent();
           const stack = current.history?.undoStack;
           if (current.reviewActionId !== request.expected.jobId || current.readOnly || !stack ||
-            (stack.length !== expectedDepth && stack.length !== expectedDepth + 1) ||
-            previousCommands.some((command, index) => stack[index] !== command) ||
-            appliedCommands.some((command, index) => stack[previousCommands.length + index] !== command)) {
+            (stack.length !== expectedDepth && stack.length !== expectedDepth + 1) || !extendsHistory(stack)) {
             throw new Error('The native edit did not produce its expected history receipt.');
           }
           if (stack.length === expectedDepth + 1) appliedCommands.push(stack[stack.length - 1]!);
@@ -123,13 +131,8 @@ export function registerTranscriptBridge(
         rows: request.expected.rows.map((row) => ({ ...row, text: replacements.get(row.rowId) ?? row.text }))
       };
       const committed = await waitFor(() => {
-        const current = readCurrent();
-        if (current.reviewActionId !== request.expected.jobId || current.readOnly) {
-          throw new Error('The task changed during apply.');
-        }
-        const actual = capture(current, documentRef);
-        return actual.rows.length === after.rows.length && actual.rows.every((row, index) => sameRow(row, after.rows[index]!))
-          ? current : null;
+        const current = readTask('The task changed during apply.');
+        return sameRows(capture(current, documentRef).rows, after.rows) ? current : null;
       }, 2000, 16);
       if (!committed) throw new Error('The native editor did not commit the complete draft.');
       requireExpected(after);
@@ -138,25 +141,19 @@ export function registerTranscriptBridge(
       // Roll back through native history, restoring metadata as well as text.
       // Never undo commands from another task or a concurrent independent edit.
       const current = await waitFor(() => {
-        const now = readCurrent();
-        if (now.reviewActionId !== request.expected.jobId || now.readOnly) {
-          throw new Error('The task changed before native rollback.');
-        }
+        const now = readTask('The task changed before native rollback.');
         return now.history && now.history.undoStack.length >= previousCommands.length + appliedCommands.length ? now : null;
       }, 2000, 16);
       if (!current) throw new Error('Native history did not commit before rollback. Check the transcript before retrying.');
-      const stack = current.history?.undoStack;
-      if (current.reviewActionId !== request.expected.jobId || current.readOnly || !stack ||
-        stack.length !== previousCommands.length + appliedCommands.length ||
-        previousCommands.some((command, index) => stack[index] !== command) ||
-        appliedCommands.some((command, index) => stack[previousCommands.length + index] !== command)) {
+      // `current` is a snapshot of this writable task with history; only the live stack can still move.
+      const stack = current.history!.undoStack;
+      if (stack.length !== previousCommands.length + appliedCommands.length || !extendsHistory(stack)) {
         throw new Error(`Draft update failed; native history changed before rollback. ${error instanceof Error ? error.message : error}`);
       }
       for (let index = 0; index < appliedCommands.length; index += 1) current.history!.undo();
       const restored = await waitFor(() => {
         const now = capture(readCurrent(), documentRef);
-        return now.jobId === request.expected.jobId && now.rows.length === request.expected.rows.length &&
-          now.rows.every((row, index) => sameRow(row, request.expected.rows[index]!)) ? true : null;
+        return now.jobId === request.expected.jobId && sameRows(now.rows, request.expected.rows) ? true : null;
       }, 2000, 16);
       if (!restored) throw new Error('Draft update failed and native rollback did not complete. Check the transcript before retrying.');
       throw error;

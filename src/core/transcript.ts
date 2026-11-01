@@ -38,12 +38,17 @@ export function buildCanonicalTaskIdentity(
   });
 }
 
+function nativeDocument(root: ParentNode): Document {
+  const documentRef = 'documentElement' in root ? root as Document : (root as Node).ownerDocument;
+  if (!documentRef) throw new Error('Native transcript document is unavailable.');
+  return documentRef;
+}
+
 function requestNative(
   root: ParentNode,
   operation: 'capture' | 'identity'
 ): { documentRef: Document; response: TranscriptResponse | undefined } {
-  const documentRef = 'documentElement' in root ? root as Document : (root as Node).ownerDocument;
-  if (!documentRef) throw new Error('Native transcript document is unavailable.');
+  const documentRef = nativeDocument(root);
   const requestId = crypto.randomUUID();
   const pending: { response?: TranscriptResponse } = {};
   const receive = (event: Event): void => {
@@ -102,13 +107,12 @@ export function removeWordFinalEllipsis(text: string): string {
   return text.replace(/(?<=[\p{L}\p{N}])(?:\.\.\.|…)(?![\p{L}\p{N}])/gu, '');
 }
 
-export function applyDraftRows(
+export async function applyDraftRows(
   draftRows: DraftRowResult[],
   expected: TranscriptJob,
   root: ParentNode = document
 ): Promise<ApplyDraftResult> {
-  const documentRef = 'documentElement' in root ? root as Document : (root as Node).ownerDocument;
-  if (!documentRef) return Promise.reject(new Error('Native transcript document is unavailable.'));
+  const documentRef = nativeDocument(root);
   const request: TranscriptRequest = {
     version: 1, requestId: crypto.randomUUID(), operation: 'apply', expected, rows: draftRows
   };
