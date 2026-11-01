@@ -22,19 +22,18 @@ import {
   decodeAudioChunk,
   encodeAudioChunk,
   isLocalModelOffscreenRequest,
-  type LocalModelDraftSuccessResponse,
+  type L0TimingReceipt,
   type LocalModelDownloadRequest,
   type LocalModelDownloadSuccessResponse,
+  type LocalModelEnhanceAudioRequest,
   type LocalModelEnhanceAudioSuccessResponse,
   type LocalModelEnhancementProgressMessage,
   type LocalModelTimingProgressMessage,
-  type LocalModelLookupSuccessResponse,
+  type LocalModelOperation,
   type LocalModelReleaseRequest,
   type LocalModelReleaseSuccessResponse,
   type LocalModelOffscreenRequest,
   type LocalModelOffscreenResponse,
-  type LocalModelSegmentSuccessResponse,
-  type LocalModelTimingSuccessResponse,
   type LocalModelUploadRequest,
   type LocalModelUploadSuccessResponse,
   type WireCapturedAudioTrack
@@ -59,8 +58,6 @@ type LocalModelRuntime = {
   generateLocalL0DraftFromTiming: (timing: L0TimingResponse) => Promise<L0DraftResponse>;
   generateLocalL0SegmentDraft: (taskId: string, row: TranscriptRow) => Promise<string>;
 };
-
-export type LocalModelRuntimeLoader = () => Promise<LocalModelRuntime>;
 
 export interface LocalModelHostOptions {
   now?: () => number;
@@ -113,12 +110,30 @@ class InvalidAudioTransferError extends Error {
   }
 }
 
+function successEnvelope<O extends LocalModelOperation>(request: { requestId: string; operation: O }) {
+  return { type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
+    requestId: request.requestId, operation: request.operation, ok: true } as const;
+}
+
+function toTimingReceipt(timing: L0TimingResponse): L0TimingReceipt {
+  return { taskId: timing.taskId, tracks: timing.tracks.map(({ lane, tokens }) => ({ lane, tokens })) };
+}
+
+function enhancementProgress(
+  request: LocalModelEnhanceAudioRequest,
+  progress: LocalModelEnhancementProgressMessage['progress']
+): LocalModelEnhancementProgressMessage {
+  return { type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
+    target: 'background', event: 'enhancement-progress', operation: 'enhanceAudio',
+    requestId: request.requestId, taskId: request.taskId, progress };
+}
+
 async function loadLocalModelRuntime(): Promise<LocalModelRuntime> {
   return { generateLocalL0Timing, generateLocalL0DraftFromTiming, generateLocalL0SegmentDraft, isLocalTimingCurrent };
 }
 
 export function createLocalModelHost(
-  loadRuntime: LocalModelRuntimeLoader = loadLocalModelRuntime,
+  loadRuntime: () => Promise<LocalModelRuntime> = loadLocalModelRuntime,
   options: LocalModelHostOptions = {}
 ): LocalModelHost {
   const now = options.now ?? Date.now;
@@ -151,21 +166,18 @@ export function createLocalModelHost(
     const result = { type: 'audio-chunk' as const, trackId: output.trackId, chunkIndex: request.chunkIndex,
       chunkCount: output.chunkCount, totalBytes: output.bytes.byteLength, dataBase64 };
     if (output.nextChunkIndex === output.chunkCount) discardOutput(request.transferId);
-    return { type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
-      requestId: request.requestId, operation: 'download', ok: true, result };
+    return { ...successEnvelope(request), result };
   }
 
   function handleRelease(request: LocalModelReleaseRequest): LocalModelReleaseSuccessResponse {
     consumeTransfers(request.transferIds);
     for (const transferId of request.transferIds) discardOutput(transferId);
-    return { type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
-      requestId: request.requestId, operation: 'release', ok: true, result: { released: true } };
+    return { ...successEnvelope(request), result: { released: true } };
   }
   function discardTransfer(transferId: string, transfer: AudioTransfer): void {
     bufferedBytes -= transfer.state === 'pending' ? transfer.receivedBytes : transfer.bufferedBytes;
     transfers.delete(transferId);
   }
-
 
   function cleanStaleTransfers(timestamp: number): void {
     for (const [transferId, transfer] of transfers) {
@@ -240,11 +252,7 @@ export function createLocalModelHost(
     }
 
     return {
-      type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
-      version: LOCAL_MODEL_OFFSCREEN_VERSION,
-      requestId: request.requestId,
-      operation: 'upload',
-      ok: true,
+      ...successEnvelope(request),
       result: {
         transferId: request.transferId,
         receivedChunks: transfer.chunks.size,
@@ -275,12 +283,9 @@ export function createLocalModelHost(
     };
   }
 
-  function resolveCapturedAudioTracks(tracks: WireCapturedAudioTrack[]): CapturedAudioTrack[] {
-    return tracks.map(resolveCapturedAudioTrack);
-  }
-
+  // A transfer listed twice (original === selected audio) is discarded once: the second lookup misses.
   function consumeTransfers(transferIds: Iterable<string>): void {
-    for (const transferId of new Set(transferIds)) {
+    for (const transferId of transferIds) {
       const transfer = transfers.get(transferId);
       if (transfer) discardTransfer(transferId, transfer);
     }
@@ -294,6 +299,14 @@ export function createLocalModelHost(
     return request.operation === 'sampleTest' ? [request.audioTrack.audioTransferId] : [];
   }
 
+  /** The cached timing for `taskId` when the runtime still accepts it; a stale entry is evicted. */
+  async function currentTiming(taskId: string): Promise<L0TimingResponse | undefined> {
+    const timing = timings.get(taskId);
+    if (timing && await (await loadRuntime()).isLocalTimingCurrent(timing)) return timing;
+    timings.delete(taskId);
+    return undefined;
+  }
+
   async function execute(
     request: ExecutableRequest,
     enhancementOptions?: AudioEnhancementRunOptions
@@ -301,14 +314,10 @@ export function createLocalModelHost(
     cleanStaleTransfers(now());
     try {
       if (request.operation === 'enhanceAudio') {
-        const tracks = resolveCapturedAudioTracks(request.audioTracks);
-        const batch = await (options.enhanceAudio ?? enhanceAudioTracks)(tracks, progress => {
-          return options.onProgress?.({
-            type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
-            target: 'background', event: 'enhancement-progress', operation: 'enhanceAudio',
-            requestId: request.requestId, taskId: request.taskId, progress
-          });
-        }, { ...enhancementOptions, taskId: request.taskId });
+        const tracks = request.audioTracks.map(resolveCapturedAudioTrack);
+        const batch = await (options.enhanceAudio ?? enhanceAudioTracks)(tracks,
+          progress => options.onProgress?.(enhancementProgress(request, progress)),
+          { ...enhancementOptions, taskId: request.taskId });
         consumeTransfers(request.audioTracks.map((track) => track.audioTransferId));
         const totalBytes = batch.tracks.reduce((sum, track) => sum + track.bytes.byteLength, 0);
         if (bufferedBytes + totalBytes > maxBufferedBytes) throw new InvalidAudioTransferError('Enhanced audio exceeds the bounded transfer buffer.');
@@ -325,8 +334,7 @@ export function createLocalModelHost(
           bufferedBytes += track.bytes.byteLength;
         }
         const response: LocalModelEnhanceAudioSuccessResponse = {
-          type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
-          requestId: request.requestId, operation: 'enhanceAudio', ok: true,
+          ...successEnvelope(request),
           result: { ok: true, provider: batch.provider, taskId: request.taskId,
             model: batch.model, modelSha256: batch.modelSha256, tracks: resultTracks,
             ...(batch.cacheStatus === undefined ? {} : { cacheStatus: batch.cacheStatus }),
@@ -335,17 +343,8 @@ export function createLocalModelHost(
         return response;
       }
       if (request.operation === 'lookup') {
-        let timing = timings.get(request.taskId);
-        if (timing && !(await (await loadRuntime()).isLocalTimingCurrent(timing))) {
-          timings.delete(request.taskId);
-          timing = undefined;
-        }
-        const response: LocalModelLookupSuccessResponse = {
-          type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
-          requestId: request.requestId, operation: 'lookup', ok: true,
-          result: timing ? { taskId: timing.taskId, tracks: timing.tracks.map(({ lane, tokens }) => ({ lane, tokens })) } : null
-        };
-        return response;
+        const timing = await currentTiming(request.taskId);
+        return { ...successEnvelope(request), result: timing ? toTimingReceipt(timing) : null };
       }
       if (request.operation === 'sampleTest') {
         const audio = resolveCapturedAudioTrack(request.audioTrack);
@@ -353,19 +352,12 @@ export function createLocalModelHost(
           maxDurationSeconds: request.maxDurationSeconds, allowUntestedBundle: !request.requireTestedBundle,
           ...(request.requireTestedBundle ? { asrOnly: true } : {})
         });
-        return {
-          type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
-          requestId: request.requestId, operation: 'sampleTest', ok: true, result
-        };
+        return { ...successEnvelope(request), result };
       }
       if (request.operation === 'timing') {
-        let result = timings.get(buildCanonicalTaskIdentity(request.job));
-        if (result && !(await (await loadRuntime()).isLocalTimingCurrent(result))) {
-          timings.delete(result.taskId);
-          result = undefined;
-        }
+        let result = await currentTiming(buildCanonicalTaskIdentity(request.job));
         if (!result) {
-          const tracks = resolveCapturedAudioTracks(request.audioTracks);
+          const tracks = request.audioTracks.map(resolveCapturedAudioTrack);
           const runtime = await loadRuntime();
           let previousProgress: LocalModelTimingProgressMessage['progress'] | undefined;
           let lastProgressSentAt = -Infinity;
@@ -393,45 +385,14 @@ export function createLocalModelHost(
           timings.set(result.taskId, result);
           if (timings.size > 2) timings.delete(timings.keys().next().value!);
         }
-        const response: LocalModelTimingSuccessResponse = {
-          type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
-          version: LOCAL_MODEL_OFFSCREEN_VERSION,
-          requestId: request.requestId,
-          operation: 'timing',
-          ok: true,
-          result: { taskId: result.taskId, tracks: result.tracks.map(({ lane, tokens }) => ({ lane, tokens })) }
-        };
-        return response;
+        return { ...successEnvelope(request), result: toTimingReceipt(result) };
       }
       if (request.operation === 'draft') {
-        const timing = timings.get(request.taskId);
-        const runtime = timing ? await loadRuntime() : null;
-        if (!timing || !runtime || !(await runtime.isLocalTimingCurrent(timing))) {
-          timings.delete(request.taskId);
-          return createLocalModelFailure(request, 'timing-unavailable', new LocalTimingUnavailableError(request.taskId));
-        }
-        const result = await runtime.generateLocalL0DraftFromTiming(timing);
-        const response: LocalModelDraftSuccessResponse = {
-          type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
-          version: LOCAL_MODEL_OFFSCREEN_VERSION,
-          requestId: request.requestId,
-          operation: 'draft',
-          ok: true,
-          result
-        };
-        return response;
+        const timing = await currentTiming(request.taskId);
+        if (!timing) return createLocalModelFailure(request, 'timing-unavailable', new LocalTimingUnavailableError(request.taskId));
+        return { ...successEnvelope(request), result: await (await loadRuntime()).generateLocalL0DraftFromTiming(timing) };
       }
-      const runtime = await loadRuntime();
-      const result = await runtime.generateLocalL0SegmentDraft(request.taskId, request.row);
-      const response: LocalModelSegmentSuccessResponse = {
-        type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
-        version: LOCAL_MODEL_OFFSCREEN_VERSION,
-        requestId: request.requestId,
-        operation: 'segment',
-        ok: true,
-        result
-      };
-      return response;
+      return { ...successEnvelope(request), result: await (await loadRuntime()).generateLocalL0SegmentDraft(request.taskId, request.row) };
     } catch (error) {
       const code = error instanceof InvalidAudioTransferError ? 'invalid-request' :
         error instanceof LocalTimingUnavailableError ? 'timing-unavailable' : 'inference-failed';
@@ -451,18 +412,12 @@ export function createLocalModelHost(
   }
 
   async function handleRequest(request: LocalModelOffscreenRequest): Promise<LocalModelOffscreenResponse> {
-    if (request.operation === 'download' || request.operation === 'release') {
+    if (request.operation === 'upload' || request.operation === 'download' || request.operation === 'release') {
       try {
-        return Promise.resolve(request.operation === 'download' ? handleDownload(request) : handleRelease(request));
+        return request.operation === 'upload' ? handleUpload(request) :
+          request.operation === 'download' ? handleDownload(request) : handleRelease(request);
       } catch (error) {
-        return Promise.resolve(createLocalModelFailure(request, 'invalid-request', error));
-      }
-    }
-    if (request.operation === 'upload') {
-      try {
-        return Promise.resolve(handleUpload(request));
-      } catch (error) {
-        return Promise.resolve(createLocalModelFailure(request, 'invalid-request', error));
+        return createLocalModelFailure(request, 'invalid-request', error);
       }
     }
     const transferIds = requestTransferIds(request);
@@ -476,13 +431,8 @@ export function createLocalModelHost(
           backend: settings.audioEnhancementBackend, allowRemote: settings.mode !== 'local',
           swarmBaseUrl: settings.l0CustomBaseUrl, runLocal: runExclusive
         };
-        await options.onProgress?.({
-          type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
-          target: 'background', event: 'enhancement-progress', operation: 'enhanceAudio',
-          requestId: request.requestId, taskId: request.taskId,
-          progress: { phase: 'queued', trackId: request.audioTracks[0].trackId,
-            trackIndex: 0, trackCount: request.audioTracks.length, completedChunks: 0, totalChunks: 0 }
-        });
+        await options.onProgress?.(enhancementProgress(request, { phase: 'queued', trackId: request.audioTracks[0].trackId,
+          trackIndex: 0, trackCount: request.audioTracks.length, completedChunks: 0, totalChunks: 0 }));
       } catch (error) {
         consumeTransfers(transferIds);
         return createLocalModelFailure(request, 'offscreen-unavailable', error);
