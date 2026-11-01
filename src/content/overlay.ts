@@ -800,11 +800,7 @@ export class DraftingOverlayController {
       capturedJob: null,
       draftResponse: null,
     };
-    this.streamedRows = [];
-    this.streamedSummary = null;
-    this.streamedCompletedRows = 0;
-    this.streamedTotalRows = 0;
-    this.render();
+    this.resetStreamedDraft(0);
 
     try {
       this.setBusy(true);
@@ -840,11 +836,7 @@ export class DraftingOverlayController {
           return;
         }
         this.state.draftResponse = null;
-        this.streamedRows = [];
-        this.streamedSummary = null;
-        this.streamedCompletedRows = 0;
-        this.streamedTotalRows = capturedJob.rows.length;
-        this.render();
+        this.resetStreamedDraft(capturedJob.rows.length);
       }
 
       if (!settings.openRouterApiKey) {
@@ -865,17 +857,32 @@ export class DraftingOverlayController {
 
       await this.generateDraftFromCapture(capturedJob, settings, audioTracks);
     } catch (error) {
-      if (controller.signal.aborted) return;
-      const message = error instanceof Error ? error.message : String(error);
-      this.setStatus(message, true);
-      this.setButtonState('error', 'Draft Failed');
-      window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 2200);
+      this.failDraft(controller.signal, error);
     } finally {
-      if (!controller.signal.aborted) {
-        this.setBusy(false);
-        this.render();
-      }
+      this.settleDraft(controller.signal);
     }
+  }
+
+  private resetStreamedDraft(totalRows: number): void {
+    this.streamedRows = [];
+    this.streamedSummary = null;
+    this.streamedCompletedRows = 0;
+    this.streamedTotalRows = totalRows;
+    this.render();
+  }
+
+  /** A cancelled draft leaves the dialog to its successor; otherwise surface the failure. */
+  private failDraft(signal: AbortSignal | undefined, error: unknown): void {
+    if (signal?.aborted) return;
+    this.setStatus(error instanceof Error ? error.message : String(error), true);
+    this.setButtonState('error', 'Draft Failed');
+    window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 2200);
+  }
+
+  private settleDraft(signal: AbortSignal | undefined): void {
+    if (signal?.aborted) return;
+    this.setBusy(false);
+    this.render();
   }
 
   private requireCurrentTask(capturedJob: TranscriptJob): void {
@@ -1108,16 +1115,9 @@ export class DraftingOverlayController {
 
       await this.generateDraftFromCapture(pending.capturedJob, pending.settings, audioTracks);
     } catch (error) {
-      if (signal?.aborted) return;
-      const message = error instanceof Error ? error.message : String(error);
-      this.setStatus(message, true);
-      this.setButtonState('error', 'Draft Failed');
-      window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 2200);
+      this.failDraft(signal, error);
     } finally {
-      if (!signal?.aborted) {
-        this.setBusy(false);
-        this.render();
-      }
+      this.settleDraft(signal);
     }
   }
 
@@ -1138,43 +1138,28 @@ export class DraftingOverlayController {
         mode === 'captured-audio' ? pending.audioTracks : []
       );
     } catch (error) {
-      if (signal?.aborted) return;
-      const message = error instanceof Error ? error.message : String(error);
-      this.setStatus(message, true);
-      this.setButtonState('error', 'Draft Failed');
-      window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 2200);
+      this.failDraft(signal, error);
     } finally {
-      if (!signal?.aborted) {
-        this.setBusy(false);
-        this.render();
-      }
+      this.settleDraft(signal);
     }
   }
 
   private async applyDraft(): Promise<void> {
-    if (!this.state.draftResponse) {
+    const draftResponse = this.state.draftResponse;
+    if (!draftResponse) {
       this.setStatus('No draft available yet.', true);
       return;
     }
     if (!this.state.capturedJob) return;
-    try {
-      this.requireCurrentTask(this.state.capturedJob);
-      this.mutationBusy = true;
-      this.setBusy(true);
-      const result = await applyDraftRows(this.state.draftResponse.draftRows, this.state.capturedJob);
+    await this.runMutation(this.state.capturedJob, async (capturedJob) => {
+      const result = await applyDraftRows(draftResponse.draftRows, capturedJob);
       this.setStatus(`Applied draft to ${result.appliedCount} rows.`);
       this.setButtonState('done', 'Applied');
       this.mutationBusy = false;
       this.setBusy(false);
       this.closeDialog();
       window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 1600);
-    } catch (error) {
-      this.setStatus(error instanceof Error ? error.message : String(error), true);
-    } finally {
-      this.mutationBusy = false;
-      this.setBusy(false);
-      this.render();
-    }
+    });
   }
 
   private async restoreOriginal(): Promise<void> {
@@ -1182,14 +1167,20 @@ export class DraftingOverlayController {
       this.setStatus('No captured snapshot to restore.', true);
       return;
     }
-    try {
-      this.requireCurrentTask(this.state.capturedJob);
-      this.mutationBusy = true;
-      this.setBusy(true);
-      const result = await restoreCapturedRows(this.state.capturedJob, captureTranscriptJob());
+    await this.runMutation(this.state.capturedJob, async (capturedJob) => {
+      const result = await restoreCapturedRows(capturedJob, captureTranscriptJob());
       this.setStatus(`Restored ${result.appliedCount} original rows.`);
       this.setButtonState('done', 'Restored');
       window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 1600);
+    });
+  }
+
+  private async runMutation(capturedJob: TranscriptJob, mutate: (capturedJob: TranscriptJob) => Promise<void>): Promise<void> {
+    try {
+      this.requireCurrentTask(capturedJob);
+      this.mutationBusy = true;
+      this.setBusy(true);
+      await mutate(capturedJob);
     } catch (error) {
       this.setStatus(error instanceof Error ? error.message : String(error), true);
     } finally {
