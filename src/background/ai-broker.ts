@@ -223,14 +223,23 @@ async function handleBrokerPortRequest(
   request: AiBrokerExternalRequest,
   port: chrome.runtime.Port
 ): Promise<void> {
-  const admission = await admitBrokerRequest(request, port.sender, () => {
-    postPortMessage(port, {
-      type: 'event',
-      event: 'accepted',
-      operation: request.operation,
-      message: 'Gold Drafting AI broker accepted the request.'
+  // Chrome never replays onDisconnect to a listener added after the port closed.
+  let disconnected = false;
+  const onDisconnect = (): void => { disconnected = true; };
+  port.onDisconnect.addListener(onDisconnect);
+  let admission: BrokerAdmission;
+  try {
+    admission = await admitBrokerRequest(request, port.sender, () => {
+      postPortMessage(port, {
+        type: 'event',
+        event: 'accepted',
+        operation: request.operation,
+        message: 'Gold Drafting AI broker accepted the request.'
+      });
     });
-  });
+  } finally {
+    port.onDisconnect.removeListener(onDisconnect);
+  }
 
   if ('response' in admission) {
     const { response } = admission;
@@ -238,6 +247,8 @@ async function handleBrokerPortRequest(
     return;
   }
 
+  // The Helper left while settings were loading: starting the tab request would only spend.
+  if (disconnected) return;
   forwardPortToTab(admission.tabId, request, admission.fallbackAllowed, port);
 }
 

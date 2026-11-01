@@ -202,6 +202,26 @@ test('broker transports preserve admission, failure policy and disconnect framin
     assert.equal(closed.messages.length, 1);
   });
 
+  await t.test('a Helper port that disconnects during admission never starts the tab request', async () => {
+    settings = { ...DEFAULT_SETTINGS, mode: 'advanced', aiBrokerProvider: 'remote-openrouter', openRouterApiKey: 'key' };
+    tabPort = port(AI_BROKER_INTERNAL_PORT_NAME);
+    let connects = 0;
+    const connect = chrome.tabs.connect;
+    Object.assign(chrome.tabs, { connect: () => { connects += 1; return tabPort; } });
+    try {
+      const connection = port(AI_BROKER_PORT_NAME, sender);
+      onConnectExternal.emit(connection);
+      connection.onMessage.emit(request);
+      // Settings are still loading; the caller is gone before admission completes.
+      connection.disconnect();
+      await waitForImmediate();
+      assert.equal(connects, 0, 'a paid tab request must not start for a disconnected Helper');
+      assert.deepEqual(tabPort.messages, []);
+    } finally {
+      Object.assign(chrome.tabs, { connect });
+    }
+  });
+
   await t.test('a failed initial tab send closes the tab port after its single terminal error', async () => {
     tabPort = port(AI_BROKER_INTERNAL_PORT_NAME);
     tabPort.postMessage = () => { throw new Error('Tab port send failed'); };
