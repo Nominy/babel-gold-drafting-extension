@@ -7,7 +7,6 @@ import {
   isLocalModelOffscreenRequest,
   isLocalModelOffscreenResponse,
   toOffscreenRequest,
-  type LocalModelFailureResponse,
   type LocalModelEnhanceAudioRequest,
   type LocalModelEnhancementProgressMessage,
   type LocalModelTimingRequest,
@@ -162,10 +161,11 @@ export function createLocalModelOffscreenBridge(dependencies: LocalModelOffscree
     request: LocalModelOffscreenRequest,
     sender?: chrome.runtime.MessageSender
   ): Promise<LocalModelOffscreenResponse> {
-    if ((request.operation === 'enhanceAudio' || request.operation === 'timing') && progressOwners.has(request.requestId)) {
+    const ownsProgress = request.operation === 'enhanceAudio' || request.operation === 'timing';
+    if (ownsProgress && progressOwners.has(request.requestId)) {
       return createLocalModelFailure(request, 'invalid-request', new Error('A local inference request ID is already active.'));
     }
-    if ((request.operation === 'enhanceAudio' || request.operation === 'timing') && sender !== undefined) {
+    if (ownsProgress && sender !== undefined) {
       const tabId = sender.tab?.id, frameId = sender.frameId ?? 0;
       if (sender.id !== dependencies.extensionId || !Number.isSafeInteger(tabId) || (tabId as number) < 0 ||
         !Number.isSafeInteger(frameId) || frameId < 0) {
@@ -178,7 +178,7 @@ export function createLocalModelOffscreenBridge(dependencies: LocalModelOffscree
     } catch (error) {
       return createLocalModelFailure(request, 'offscreen-unavailable', error);
     } finally {
-      if (request.operation === 'enhanceAudio' || request.operation === 'timing') progressOwners.delete(request.requestId);
+      if (ownsProgress) progressOwners.delete(request.requestId);
     }
   }
 
@@ -241,7 +241,7 @@ export function createVolunteerLifecycle(dependencies: VolunteerLifecycleDepende
   }
 
   async function status(): Promise<VolunteerStatus> {
-    if (!enabled || state.state === 'disabled' || state.state === 'error') return state;
+    if (!enabled || state.state === 'error') return state;
     try {
       if (!(await dependencies.hasDocument())) return { state: 'error', detail: 'Local model worker document is unavailable.' };
       return await dependencies.sendMessage({ type: 'babel-l0-volunteer', target: 'offscreen', action: 'status' });
@@ -276,38 +276,27 @@ export function sendLocalModelFromBackground(message: LocalModelOffscreenRequest
   return defaultBridge.handleRequest(message);
 }
 if (defaultDependencies && defaultBridge) {
-  const bridge = defaultBridge;
   chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
     if (isLocalModelEnhancementProgress(message, 'background') || isLocalModelTimingProgress(message, 'background')) {
-      void bridge.handleProgress(message, sender).then(sendResponse).catch((error: unknown) => {
+      void defaultBridge.handleProgress(message, sender).then(sendResponse).catch((error: unknown) => {
         sendResponse({ ok: false, message: error instanceof Error ? error.message : String(error) });
       });
       return true;
     }
     if (!isLocalModelOffscreenRequest(message, 'background')) return false;
-    void bridge.handleRequest(message, sender).then(sendResponse).catch((error) => {
-      const response: LocalModelFailureResponse = createLocalModelFailure(
-        message,
-        'offscreen-unavailable',
-        error
-      );
-      sendResponse(response);
-    });
+    // handleRequest settles every failure into a LocalModelFailureResponse.
+    void defaultBridge.handleRequest(message, sender).then(sendResponse);
     return true;
   });
   const volunteer = createVolunteerLifecycle({
     loadSettings,
     hasDocument: defaultDependencies.hasDocument,
-    ensureDocument: bridge.ensureDocument,
+    ensureDocument: defaultBridge.ensureDocument,
     sendMessage: (message) => chrome.runtime.sendMessage(message)
   });
   chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {
     if (!isVolunteerMessage(message, 'background')) return false;
-    void (message.action === 'settings' ? loadSettings() : volunteer.status())
-      .then(sendResponse).catch((error) => {
-        if (message.action === 'settings') sendResponse(null);
-        else sendResponse({ state: 'error', detail: error instanceof Error ? error.message : String(error) });
-      });
+    void (message.action === 'settings' ? loadSettings().catch(() => null) : volunteer.status()).then(sendResponse);
     return true;
   });
   chrome.storage.onChanged.addListener((changes, area) => {
