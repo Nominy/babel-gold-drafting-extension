@@ -7,7 +7,6 @@ dist/
 /offscreen.html
 babel-gold-drafting-extension/
 .artifacts/
-dist.zip
 babel-gold-drafting-extension-*.zip
 .tmp.store.manifest.json
 __pycache__/
