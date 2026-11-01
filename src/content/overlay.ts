@@ -864,10 +864,14 @@ export class DraftingOverlayController {
     this.render();
   }
 
-  private requireCurrentTask(capturedJob: TranscriptJob): void {
+  private requireOwnedDraft(capturedJob: TranscriptJob): void {
     if (capturedJob !== this.state.capturedJob || this.draftAbort?.signal.aborted) {
       throw new DOMException('Draft cancelled or superseded', 'AbortError');
     }
+  }
+
+  private requireCurrentTask(capturedJob: TranscriptJob): void {
+    this.requireOwnedDraft(capturedJob);
     const current = { ...readTranscriptTaskIdentity(), audioDependent: capturedJob.audioDependent };
     if (buildCanonicalTaskIdentity(current) !== buildCanonicalTaskIdentity(capturedJob) ||
         (capturedJob.audioDependent !== false && !isAudioSelectionReady(document, capturedJob.jobId))) {
@@ -876,9 +880,7 @@ export class DraftingOverlayController {
   }
 
   private async prepareSelectedAudio(capturedJob: TranscriptJob): Promise<TranscriptJob> {
-    if (capturedJob !== this.state.capturedJob || this.draftAbort?.signal.aborted) {
-      throw new DOMException('Draft cancelled or superseded', 'AbortError');
-    }
+    this.requireOwnedDraft(capturedJob);
     const pendingJob = { ...capturedJob, audioDependent: false };
     this.state.capturedJob = pendingJob;
     this.requireCurrentTask(pendingJob);
@@ -887,9 +889,7 @@ export class DraftingOverlayController {
       signal: this.draftAbort?.signal,
       isCurrent: () => this.state.capturedJob === pendingJob
     });
-    if (this.state.capturedJob !== pendingJob || this.draftAbort?.signal.aborted) {
-      throw new DOMException('Draft cancelled or superseded', 'AbortError');
-    }
+    this.requireOwnedDraft(pendingJob);
     this.state.capturedJob = ready;
     this.requireCurrentTask(ready);
     return ready;
@@ -999,9 +999,7 @@ export class DraftingOverlayController {
     settings: ExtensionSettings,
     audioTracks: CapturedAudioTrack[]
   ): Promise<void> {
-    if (capturedJob !== this.state.capturedJob || this.draftAbort?.signal.aborted) {
-      throw new DOMException('Draft cancelled or superseded', 'AbortError');
-    }
+    this.requireOwnedDraft(capturedJob);
     if (!audioTracks.length && capturedJob.audioDependent !== false) {
       capturedJob = { ...capturedJob, audioDependent: false };
       this.state.capturedJob = capturedJob;
