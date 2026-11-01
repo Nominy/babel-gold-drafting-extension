@@ -59,78 +59,43 @@ export function normalizeL0CustomBaseUrl(input: unknown): string {
   }
 }
 
+function oneOf<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
+  return allowed.includes(value as T) ? value as T : fallback;
+}
 
+function booleanOr(value: unknown, fallback: boolean): boolean {
+  return typeof value === 'boolean' ? value : fallback;
+}
+
+function trimmedString(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
 
 export function normalizeSettings(input: unknown): ExtensionSettings {
   const raw = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
-  const mode =
-    raw.mode === 'local' || raw.mode === 'simple' || raw.mode === 'advanced'
-      ? raw.mode
-      : Object.keys(raw).length > 0
-        ? 'advanced'
-        : DEFAULT_SETTINGS.mode;
-  const backendBaseUrl =
-    typeof raw.backendBaseUrl === 'string' && raw.backendBaseUrl.trim()
-      ? raw.backendBaseUrl.trim().replace(/\/+$/, '')
-      : DEFAULT_SETTINGS.backendBaseUrl;
-  const projectPreset = raw.projectPreset === 'ru-gold-2sp-v1' ? raw.projectPreset : DEFAULT_SETTINGS.projectPreset;
-  const openRouterApiKey = typeof raw.openRouterApiKey === 'string' ? raw.openRouterApiKey.trim() : DEFAULT_SETTINGS.openRouterApiKey;
-  const model = typeof raw.model === 'string' && raw.model.trim() ? raw.model.trim() : DEFAULT_SETTINGS.model;
-  const serviceTier =
-    raw.serviceTier === 'default' || raw.serviceTier === 'priority' || raw.serviceTier === 'flex'
-      ? raw.serviceTier
-      : DEFAULT_SETTINGS.serviceTier;
-  const reasoningEffort =
-    raw.reasoningEffort === 'default' ||
-    raw.reasoningEffort === 'none' ||
-    raw.reasoningEffort === 'minimal' ||
-    raw.reasoningEffort === 'low' ||
-    raw.reasoningEffort === 'medium' ||
-    raw.reasoningEffort === 'high' ||
-    raw.reasoningEffort === 'xhigh'
-      ? raw.reasoningEffort
-      : DEFAULT_SETTINGS.reasoningEffort;
-  const aiBrokerProvider =
-    raw.aiBrokerProvider === 'auto' ||
-    raw.aiBrokerProvider === 'remote-openrouter' ||
-    raw.aiBrokerProvider === 'local-gemini-nano'
-      ? raw.aiBrokerProvider
-      : DEFAULT_SETTINGS.aiBrokerProvider;
-  const l0ReplacementPreviewEnabled =
-    typeof raw.l0ReplacementPreviewEnabled === 'boolean'
-      ? raw.l0ReplacementPreviewEnabled
-      : DEFAULT_SETTINGS.l0ReplacementPreviewEnabled;
-  const l0CustomBaseUrl = normalizeL0CustomBaseUrl(raw.l0CustomBaseUrl);
-  // Preserve the saved Advanced preference across mode switches; Local must never
-  // use this flag or a stored API key to opt into remote rewriting.
-  const l0DontRunLlm = raw.l0DontRunLlm === true;
-  const audioInputEnabled =
-    typeof raw.audioInputEnabled === 'boolean'
-      ? raw.audioInputEnabled
-      : DEFAULT_SETTINGS.audioInputEnabled;
-  const audioEnhancementBackend = raw.audioEnhancementBackend === 'swarm' ? 'swarm' : 'auto';
-  const localModelsEnabled = raw.localModelsEnabled === true;
-  const volunteerInferenceEnabled =
-    typeof raw.volunteerInferenceEnabled === 'boolean'
-      ? raw.volunteerInferenceEnabled
-      : DEFAULT_SETTINGS.volunteerInferenceEnabled;
-
+  const backendBaseUrl = trimmedString(raw.backendBaseUrl);
   return {
-    mode,
-    backendBaseUrl,
-    projectPreset,
-    openRouterApiKey,
-    model,
-    serviceTier,
-    reasoningEffort,
-    aiBrokerProvider,
-    l0ReplacementPreviewEnabled,
-    l0CustomBaseUrl,
-    l0DontRunLlm,
-    audioInputEnabled,
-    audioEnhancementBackend,
-    localModelsEnabled,
-    volunteerInferenceEnabled
+    mode: oneOf(raw.mode, ['local', 'simple', 'advanced'], Object.keys(raw).length > 0 ? 'advanced' : DEFAULT_SETTINGS.mode),
+    backendBaseUrl: backendBaseUrl ? backendBaseUrl.replace(/\/+$/, '') : DEFAULT_SETTINGS.backendBaseUrl,
+    projectPreset: oneOf(raw.projectPreset, ['ru-gold-2sp-v1'], DEFAULT_SETTINGS.projectPreset),
+    openRouterApiKey: trimmedString(raw.openRouterApiKey),
+    model: trimmedString(raw.model) || DEFAULT_SETTINGS.model,
+    serviceTier: oneOf(raw.serviceTier, ['default', 'flex', 'priority'], DEFAULT_SETTINGS.serviceTier),
+    reasoningEffort: oneOf(
+      raw.reasoningEffort,
+      ['default', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh'],
+      DEFAULT_SETTINGS.reasoningEffort
+    ),
+    aiBrokerProvider: oneOf(raw.aiBrokerProvider, ['auto', 'remote-openrouter', 'local-gemini-nano'], DEFAULT_SETTINGS.aiBrokerProvider),
+    l0ReplacementPreviewEnabled: booleanOr(raw.l0ReplacementPreviewEnabled, DEFAULT_SETTINGS.l0ReplacementPreviewEnabled),
+    l0CustomBaseUrl: normalizeL0CustomBaseUrl(raw.l0CustomBaseUrl),
+    // Preserve the saved Advanced preference across mode switches; Local must never
+    // use this flag or a stored API key to opt into remote rewriting.
+    l0DontRunLlm: raw.l0DontRunLlm === true,
+    audioInputEnabled: booleanOr(raw.audioInputEnabled, DEFAULT_SETTINGS.audioInputEnabled),
+    audioEnhancementBackend: raw.audioEnhancementBackend === 'swarm' ? 'swarm' : 'auto',
+    localModelsEnabled: raw.localModelsEnabled === true,
+    volunteerInferenceEnabled: booleanOr(raw.volunteerInferenceEnabled, DEFAULT_SETTINGS.volunteerInferenceEnabled)
   };
 }
 
@@ -144,6 +109,7 @@ export async function loadSettings(): Promise<ExtensionSettings> {
   return settingsStore.loadSettings();
 }
 
+/** The store persists only `normalizeSettings(settings)`. */
 export async function saveSettings(settings: unknown): Promise<ExtensionSettings> {
-  return settingsStore.saveSettings(normalizeSettings(settings));
+  return settingsStore.saveSettings(settings as ExtensionSettings);
 }
