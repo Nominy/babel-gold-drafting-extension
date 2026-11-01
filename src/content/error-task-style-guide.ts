@@ -1,4 +1,5 @@
-import { ErrorTaskError, isErrorTaskStyleGuide, isRecord, type ErrorTaskStyleGuide } from '../core/error-task-protocol';
+import { ErrorTaskError, isErrorTaskStyleGuide, type ErrorTaskStyleGuide } from '../core/error-task-protocol';
+import { isRecord } from '../core/guards';
 
 interface StyleGuideOptions { signal?: AbortSignal; fetch?: typeof fetch; origin?: string }
 

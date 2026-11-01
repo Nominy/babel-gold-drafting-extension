@@ -1,7 +1,7 @@
 import { loadSettings } from '../core/settings';
 import {
   ERROR_TASK_PORT_NAME, ERROR_TASK_MAX_AUDIO_BYTES, ERROR_TASK_PROVIDER_TIMEOUT_MS, ERROR_TASK_CATEGORY_KEYS, ERROR_TASK_CATEGORY_GROUPS,
-  ErrorTaskError, isErrorTaskRequest, isErrorTaskRequestEnvelope, isErrorLabelDraft, isErrorTaskStyleGuide, isRecord,
+  ErrorTaskError, isErrorTaskRequest, isErrorTaskRequestEnvelope, isErrorLabelDraft, isErrorTaskStyleGuide,
   type ErrorTaskRequest, type ErrorTaskAudio, type ErrorTaskComparison, type ErrorTaskProgress,
   type ErrorTaskReceipt, type ErrorTaskResult, type ErrorLabelDraft, type ErrorTaskResponseEnvelope
 } from '../core/error-task-protocol';
@@ -12,6 +12,7 @@ import type { LocalTranscriptResult } from '../core/local-model-runtime';
 import { sendLocalModelFromBackground } from './local-model-offscreen';
 import { createMaiResultStore, type MaiStore } from './mai-store';
 import { sha256Hex } from '../core/sha256';
+import { isRecord } from '../core/guards';
 
 export const ERROR_TASK_LOCAL_MODEL = 'gigaam-v3';
 export const ERROR_TASK_CLEF_MODEL = 'cloudflare/clef-omni';

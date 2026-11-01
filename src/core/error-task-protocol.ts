@@ -1,3 +1,5 @@
+import { hasOnlyKeys, isRecord } from './guards';
+
 export const ERROR_TASK_PORT_NAME = 'babel-gold-error-task-v1';
 export const ERROR_TASK_MAX_AUDIO_BYTES = 4 * 1024 * 1024;
 export const ERROR_TASK_PROVIDER_TIMEOUT_MS = 240_000;
@@ -41,27 +43,25 @@ export type ErrorTaskResponseEnvelope =
 export class ErrorTaskError extends Error {
   constructor(public readonly code: string, message: string) { super(message); this.name = 'ErrorTaskError'; }
 }
-export const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value));
-const exact = (value: Record<string, unknown>, keys: string[]) => Object.keys(value).every((key) => keys.includes(key));
 const id = (value: unknown) => typeof value === 'string' && value.length > 0 && value.length <= 256 && !/[\s\u0000-\u001f\u007f]/u.test(value);
 export function isErrorTaskStyleGuide(value: unknown): value is ErrorTaskStyleGuide {
-  return isRecord(value) && exact(value, ['projectId', 'id', 'version', 'createdAt', 'content']) &&
+  return isRecord(value) && hasOnlyKeys(value, ['projectId', 'id', 'version', 'createdAt', 'content']) &&
     id(value.projectId) && id(value.id) && typeof value.version === 'number' && Number.isSafeInteger(value.version) && value.version >= 1 &&
     typeof value.createdAt === 'string' && value.createdAt.length <= 64 && Number.isFinite(Date.parse(value.createdAt)) &&
     typeof value.content === 'string' && Boolean(value.content.trim()) && value.content.length <= ERROR_TASK_MAX_GUIDE_CHARACTERS;
 }
 export function isErrorTaskRequestEnvelope(value: unknown): value is ErrorTaskRequestEnvelope {
-  return isRecord(value) && exact(value, ['type', 'version', 'requestId', 'request']) && value.type === 'request' &&
+  return isRecord(value) && hasOnlyKeys(value, ['type', 'version', 'requestId', 'request']) && value.type === 'request' &&
     value.version === 1 && id(value.requestId) && isErrorTaskRequest(value.request);
 }
 export function isErrorTaskRequest(value: unknown): value is ErrorTaskRequest {
-  if (!isRecord(value) || !exact(value, ['operation', 'identity', 'audio', 'comparison']) ||
+  if (!isRecord(value) || !hasOnlyKeys(value, ['operation', 'identity', 'audio', 'comparison']) ||
       (value.operation !== 'align' && value.operation !== 'draft')) return false;
   const identity = value.identity;
-  if (!isRecord(identity) || !exact(identity, ['reviewActionId', 'diffId', 'annotationId', 'trackId']) ||
+  if (!isRecord(identity) || !hasOnlyKeys(identity, ['reviewActionId', 'diffId', 'annotationId', 'trackId']) ||
       !['reviewActionId', 'diffId', 'annotationId', 'trackId'].every((key) => id(identity[key]))) return false;
   const audio = value.audio;
-  if (!isRecord(audio) || !exact(audio, ['wavBase64', 'startSeconds', 'endSeconds']) ||
+  if (!isRecord(audio) || !hasOnlyKeys(audio, ['wavBase64', 'startSeconds', 'endSeconds']) ||
       typeof audio.wavBase64 !== 'string' || !audio.wavBase64.length ||
       audio.wavBase64.length > Math.ceil(ERROR_TASK_MAX_AUDIO_BYTES / 3) * 4 ||
       !Number.isFinite(audio.startSeconds) || !Number.isFinite(audio.endSeconds) ||
@@ -69,7 +69,7 @@ export function isErrorTaskRequest(value: unknown): value is ErrorTaskRequest {
       audio.startSeconds < 0 || audio.endSeconds <= audio.startSeconds || audio.endSeconds - audio.startSeconds > 10) return false;
   const c = value.comparison;
   if (c === undefined) return value.operation === 'align';
-  if (!isRecord(c) || !exact(c, ['language', 'humanText', 'humanSpanStart', 'humanSpanEnd', 'machineText', 'machineSpanStart', 'machineSpanEnd', 'styleGuide', 'asrText']) ||
+  if (!isRecord(c) || !hasOnlyKeys(c, ['language', 'humanText', 'humanSpanStart', 'humanSpanEnd', 'machineText', 'machineSpanStart', 'machineSpanEnd', 'styleGuide', 'asrText']) ||
       typeof c.language !== 'string' || !/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/u.test(c.language)) return false;
   if (value.operation === 'draft'
     ? !isErrorTaskStyleGuide(c.styleGuide) || typeof c.asrText !== 'string' || !c.asrText.trim() || c.asrText.length > 16_000
@@ -100,7 +100,7 @@ export function validErrorTaskCategories(keys: readonly string[]): boolean {
   return !([4, 5].includes(group(second)) && second !== 'affix') && !(group(first) <= 3 && group(second) > 3);
 }
 export function isErrorLabelDraft(value: unknown): value is ErrorLabelDraft {
-  return isRecord(value) && exact(value, ['capturesWholeError', 'meaningChanged', 'humanTranscriptWrong', 'categoryKeys']) &&
+  return isRecord(value) && hasOnlyKeys(value, ['capturesWholeError', 'meaningChanged', 'humanTranscriptWrong', 'categoryKeys']) &&
     typeof value.capturesWholeError === 'boolean' && typeof value.meaningChanged === 'boolean' && typeof value.humanTranscriptWrong === 'boolean' &&
     Array.isArray(value.categoryKeys) && value.categoryKeys.every((key) => typeof key === 'string') &&
     (value.capturesWholeError ? validErrorTaskCategories(value.categoryKeys) : value.categoryKeys.length === 0);

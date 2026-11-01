@@ -5,7 +5,8 @@ import {
   type ErrorDiffAlignment, type ErrorDiffAudioInterval, type ErrorDiffNormalizedFields
 } from '@nominy/babel-babel-runtime';
 import { requestErrorTask } from '../core/error-task-client';
-import { isErrorTaskRequest, isRecord, type ErrorTaskAudio, type ErrorTaskComparison, type ErrorTaskReceipt, type ErrorTaskProgress } from '../core/error-task-protocol';
+import { isErrorTaskRequest, type ErrorTaskAudio, type ErrorTaskComparison, type ErrorTaskReceipt, type ErrorTaskProgress } from '../core/error-task-protocol';
+import { isRecord } from '../core/guards';
 import type { ErrorTaskSnapshot } from './error-task-native';
 import { fetchErrorTaskStyleGuide } from './error-task-style-guide';
 

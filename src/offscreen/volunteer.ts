@@ -13,6 +13,7 @@ import {
   parseEnhancementWorkerProgress, readBoundedSwarmBlob, readBoundedSwarmJson, sameEnhancementModel, verifyEnhancementWav,
   type EnhancementModelDescriptor, type EnhancementSwarmPayload, type EnhancementWorkerProgress
 } from '../core/audio-enhancement-swarm-protocol';
+import { isRecord } from '../core/guards';
 
 const SCHEMA = INFERENCE_RELEASE.bundleSchema;
 const CONTROL_REQUEST_TIMEOUT_MS = 45_000;
@@ -63,7 +64,7 @@ export async function loadVolunteerSettings(): Promise<ExtensionSettings> {
   const settings: unknown = await chrome.runtime.sendMessage({
     type: 'babel-l0-volunteer', target: 'background', action: 'settings'
   });
-  if (!record(settings) || typeof settings.localModelsEnabled !== 'boolean') {
+  if (!isRecord(settings) || typeof settings.localModelsEnabled !== 'boolean') {
     throw new Error('The background worker could not read saved local model settings.');
   }
   return normalizeSettings(settings);
@@ -100,32 +101,28 @@ export const defaultVolunteerDependencies: VolunteerDependencies = {
   })
 };
 
-function record(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
 function parseCredentials(value: unknown): Credentials {
-  if (!record(value) || typeof value.workerId !== 'string' || !value.workerId ||
+  if (!isRecord(value) || typeof value.workerId !== 'string' || !value.workerId ||
       typeof value.token !== 'string' || !value.token) throw new Error('Invalid worker registration response.');
   return { workerId: value.workerId, token: value.token };
 }
 
 export function parseLease(value: unknown): Lease {
-  if (!record(value) || typeof value.jobId !== 'string' || !value.jobId ||
+  if (!isRecord(value) || typeof value.jobId !== 'string' || !value.jobId ||
       typeof value.leaseToken !== 'string' || !value.leaseToken ||
       (value.operation !== 'draft' && value.operation !== 'transcribe' && value.operation !== 'enhance') ||
-      !record(value.payload) || typeof value.payload.taskId !== 'string' || !value.payload.taskId ||
+      !isRecord(value.payload) || typeof value.payload.taskId !== 'string' || !value.payload.taskId ||
       !Array.isArray(value.audio)) throw new Error('Invalid volunteer lease.');
   if (value.operation === 'enhance') {
     const payload = parseEnhancementPayload(value.payload);
-    if (value.audio.length !== 2 || !value.audio.every(entry => record(entry) &&
+    if (value.audio.length !== 2 || !value.audio.every(entry => isRecord(entry) &&
         typeof entry.fieldName === 'string' && payload.tracks.some(track => track.fieldName === entry.fieldName) &&
         entry.url === `/v1/jobs/${encodeURIComponent(value.jobId as string)}/audio/${encodeURIComponent(entry.fieldName)}`) ||
         new Set(value.audio.map(entry => entry.fieldName)).size !== 2) throw new Error('Invalid enhancement lease audio URLs.');
     return value as EnhanceLease;
   }
   if (value.operation === 'draft') {
-    if (value.audio.length || (value.payload.options !== undefined && !record(value.payload.options))) {
+    if (value.audio.length || (value.payload.options !== undefined && !isRecord(value.payload.options))) {
       throw new Error('A punctuation lease cannot include audio.');
     }
     parseL0TimingResponse(value.payload.timing, value.payload.taskId);
@@ -135,11 +132,11 @@ export function parseLease(value: unknown): Lease {
       value.audio.length !== 4 || value.payload.options !== undefined) throw new Error('Invalid transcription lease.');
   const tracks = value.payload.tracks;
   const audio = value.audio;
-  if (!tracks.every((track) => record(track) && typeof track.lane === 'string' && !!track.lane &&
+  if (!tracks.every((track) => isRecord(track) && typeof track.lane === 'string' && !!track.lane &&
       (track.fieldName === 'audio:1' || track.fieldName === 'audio:2') && track.originalFieldName === `original:${track.fieldName}`) ||
       new Set(tracks.map((track) => track.lane)).size !== 2 ||
       new Set(tracks.map((track) => track.fieldName)).size !== 2 ||
-      !audio.every((entry) => record(entry) && typeof entry.fieldName === 'string' &&
+      !audio.every((entry) => isRecord(entry) && typeof entry.fieldName === 'string' &&
         typeof entry.url === 'string' && entry.url === `/v1/jobs/${encodeURIComponent(value.jobId as string)}/audio/${encodeURIComponent(entry.fieldName as string)}`) ||
       new Set(audio.map((entry) => entry.fieldName)).size !== 4 ||
       !tracks.every((track) => audio.some((entry) => entry.fieldName === track.fieldName) && audio.some(entry => entry.fieldName === track.originalFieldName))) {
@@ -157,7 +154,7 @@ function preserveRows(lease: DraftLease): TranscriptRow[] | undefined {
   }
   if (options.preserveRows === undefined) return undefined;
   if (!Array.isArray(options.preserveRows) || !options.preserveRows.length ||
-      !options.preserveRows.every((row) => record(row) && typeof row.rowId === 'string' && !!row.rowId &&
+      !options.preserveRows.every((row) => isRecord(row) && typeof row.rowId === 'string' && !!row.rowId &&
         typeof row.speakerKey === 'string' && lease.payload.timing.tracks.some((track) => track.lane === row.speakerKey) &&
         typeof row.startSeconds === 'number' && Number.isFinite(row.startSeconds) && row.startSeconds >= 0 &&
         typeof row.endSeconds === 'number' && Number.isFinite(row.endSeconds) && row.endSeconds > row.startSeconds &&

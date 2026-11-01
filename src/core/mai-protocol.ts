@@ -1,5 +1,6 @@
 import type { BrokerRedistributionGroup } from './types';
 import { isAudioChunk } from './local-model-offscreen-protocol';
+import { hasOnlyKeys, isFiniteNumber, isRecord } from './guards';
 
 export const MAI_MESSAGE_TYPE = 'babel-gold-drafting:mai';
 export const MAI_PROTOCOL_VERSION = 1 as const;
@@ -53,54 +54,48 @@ export type MaiResponse = MaiEnvelope & (
 function text(value: unknown, max = 4096): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= max;
 }
-function only(record: object, keys: string[]): boolean {
-  return Object.keys(record).every((key) => keys.includes(key));
-}
-function finite(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value);
-}
 function validGroups(value: unknown): value is BrokerRedistributionGroup[] {
   if (!Array.isArray(value) || value.length > 100) return false;
   const groups = value as BrokerRedistributionGroup[];
   return groups.every((group) => {
-    if (!group || typeof group !== 'object' || Array.isArray(group) ||
-        !only(group, ['groupId', 'speakerKey', 'fullText', 'segments', 'draftAllocations']) ||
+    if (!isRecord(group) ||
+        !hasOnlyKeys(group, ['groupId', 'speakerKey', 'fullText', 'segments', 'draftAllocations']) ||
         !text(group.groupId) || !text(group.speakerKey) || typeof group.fullText !== 'string' ||
         group.fullText.length > 500_000 || !Array.isArray(group.segments) || group.segments.length > 5000 ||
         !Array.isArray(group.draftAllocations) || group.draftAllocations.length !== group.segments.length) return false;
-    return group.segments.every((row) => row !== null && typeof row === 'object' && !Array.isArray(row) &&
-      only(row, ['id', 'index', 'speakerKey', 'startSeconds', 'endSeconds', 'text']) && text(row.id) &&
+    return group.segments.every((row) => isRecord(row) &&
+      hasOnlyKeys(row, ['id', 'index', 'speakerKey', 'startSeconds', 'endSeconds', 'text']) && text(row.id) &&
       Number.isSafeInteger(row.index) && text(row.speakerKey) &&
-      (row.startSeconds === null || finite(row.startSeconds)) &&
-      (row.endSeconds === null || finite(row.endSeconds)) && typeof row.text === 'string' && row.text.length <= 500_000) &&
-      group.draftAllocations.every((row) => row !== null && typeof row === 'object' && !Array.isArray(row) &&
-        only(row, ['segmentId', 'text']) && text(row.segmentId) && typeof row.text === 'string' && row.text.length <= 500_000);
+      (row.startSeconds === null || isFiniteNumber(row.startSeconds)) &&
+      (row.endSeconds === null || isFiniteNumber(row.endSeconds)) && typeof row.text === 'string' && row.text.length <= 500_000) &&
+      group.draftAllocations.every((row) => isRecord(row) &&
+        hasOnlyKeys(row, ['segmentId', 'text']) && text(row.segmentId) && typeof row.text === 'string' && row.text.length <= 500_000);
   }) && JSON.stringify(groups).length <= 2_000_000;
 }
 type MaiRequestCandidate = Partial<Omit<MaiUploadRequest, 'operation'> & Omit<MaiTimingRequest, 'operation'> &
   Omit<MaiCacheRequest, 'operation'> & Omit<MaiSegmentRequest, 'operation'> & Omit<MaiRedistributeRequest, 'operation'>> &
   { operation?: unknown };
 export function isMaiRequest(input: unknown): input is MaiRequest {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
+  if (!isRecord(input)) return false;
   const value = input as MaiRequestCandidate;
   if (value.type !== MAI_MESSAGE_TYPE || value.version !== MAI_PROTOCOL_VERSION ||
       !text(value.requestId, 256)) return false;
   const base = ['type', 'version', 'requestId', 'operation'];
   if (value.operation === 'upload') {
-    return only(value, [...base, 'transferId', 'chunkIndex', 'chunkCount', 'totalBytes', 'dataBase64']) &&
+    return hasOnlyKeys(value, [...base, 'transferId', 'chunkIndex', 'chunkCount', 'totalBytes', 'dataBase64']) &&
       text(value.transferId, 256) && isAudioChunk(value) &&
       (value.totalBytes as number) >= 44 && (value.totalBytes as number) <= MAI_MAX_AUDIO_BYTES;
   }
-  if (value.operation === 'redistribute') return only(value, [...base, 'groups']) && validGroups(value.groups);
+  if (value.operation === 'redistribute') return hasOnlyKeys(value, [...base, 'groups']) && validGroups(value.groups);
   if (!text(value.taskId, 8192)) return false;
-  if (value.operation === 'lookup' || value.operation === 'draft') return only(value, [...base, 'taskId']);
-  if (value.operation === 'segment') return only(value, [...base, 'taskId', 'lane', 'startSeconds', 'endSeconds']) &&
-    text(value.lane, 256) && finite(value.startSeconds) && finite(value.endSeconds) &&
+  if (value.operation === 'lookup' || value.operation === 'draft') return hasOnlyKeys(value, [...base, 'taskId']);
+  if (value.operation === 'segment') return hasOnlyKeys(value, [...base, 'taskId', 'lane', 'startSeconds', 'endSeconds']) &&
+    text(value.lane, 256) && isFiniteNumber(value.startSeconds) && isFiniteNumber(value.endSeconds) &&
     value.startSeconds >= 0 && value.endSeconds > value.startSeconds;
-  if (value.operation !== 'timing' || !only(value, [...base, 'taskId', 'sources']) ||
+  if (value.operation !== 'timing' || !hasOnlyKeys(value, [...base, 'taskId', 'sources']) ||
       !Array.isArray(value.sources) || value.sources.length !== 2) return false;
-  return value.sources.every((source) => source !== null && typeof source === 'object' && !Array.isArray(source) &&
-    only(source, ['lane', 'trackId', 'transferId']) && text(source.lane, 256) && text(source.trackId, 256) && text(source.transferId, 256)) &&
+  return value.sources.every((source) => isRecord(source) &&
+    hasOnlyKeys(source, ['lane', 'trackId', 'transferId']) && text(source.lane, 256) && text(source.trackId, 256) && text(source.transferId, 256)) &&
     new Set(value.sources.map((source) => source.lane.trim().toLocaleLowerCase())).size === 2 &&
     new Set(value.sources.map((source) => source.transferId)).size === 2;
 }

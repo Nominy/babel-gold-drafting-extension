@@ -1,6 +1,7 @@
 import { isAudioEnhancementProgress, type AudioEnhancementChunk, type AudioEnhancementProgress, type AudioEnhancementResult, type AudioEnhancementTrackMetadata } from '@nominy/babel-babel-runtime';
 import type { LocalTranscriptResult } from './local-model-runtime';
 import { base64ToBytes, bytesToBase64 } from './base64';
+import { hasOnlyKeys, isFiniteNumber, isRecord } from './guards';
 import { buildCanonicalTaskIdentity } from './transcript';
 import type {
   ExtensionSettings,
@@ -302,16 +303,8 @@ export interface LocalModelFailureResponse extends LocalModelResponseBase {
 
 export type LocalModelOffscreenResponse = LocalModelSuccessResponse | LocalModelFailureResponse;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
-}
-
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value);
 }
 
 function isFiniteNumberOrNull(value: unknown): value is number | null {
@@ -320,10 +313,6 @@ function isFiniteNumberOrNull(value: unknown): value is number | null {
 
 function isSha256Hex(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
-}
-
-function hasOnlyKeys(value: object, keys: readonly string[]): boolean {
-  return Object.keys(value).every((key) => keys.includes(key));
 }
 
 /** A word or row span: text with finite start/end seconds. */

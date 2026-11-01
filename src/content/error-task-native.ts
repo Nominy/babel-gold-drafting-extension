@@ -4,7 +4,8 @@ import {
   ERROR_TASK_NATIVE_REQUEST, ERROR_TASK_NATIVE_RESPONSE,
   type ErrorDiffAlignment, type ErrorDiffAudioInterval, type ErrorDiffNormalizedFields, type BabelNativePlaybackBindings
 } from '@nominy/babel-babel-runtime';
-import { isRecord, parseErrorLabelDraft, validErrorTaskCategories, type ErrorTaskIdentity, type ErrorTaskAudio } from '../core/error-task-protocol';
+import { parseErrorLabelDraft, validErrorTaskCategories, type ErrorTaskIdentity, type ErrorTaskAudio } from '../core/error-task-protocol';
+import { isRecord } from '../core/guards';
 import { bytesToBase64 } from '../core/base64';
 import { PCM16_WAV_HEADER_BYTES, writePcm16WavHeader } from '../core/pcm16-wav';
 
