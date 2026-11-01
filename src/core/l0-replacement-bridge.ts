@@ -76,12 +76,6 @@ function isReplaceResponse(value: unknown, requestId: string): value is L0Replac
   );
 }
 
-function createRequestId(): string {
-  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID()
-    : `l0-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-}
-
 /**
  * Pings the Helper's L0 replacement listener. Resolves `true` when a Helper
  * that speaks the ready protocol answers, `false` when nobody answers in time.
@@ -91,7 +85,7 @@ function createRequestId(): string {
  */
 export function requireL0ReplacementConsumer(signal?: AbortSignal): Promise<boolean> {
   if (signal?.aborted) return Promise.reject(signal.reason);
-  const requestId = createRequestId();
+  const requestId = crypto.randomUUID();
   const { promise, resolve, reject } = Promise.withResolvers<boolean>();
   let settled = false;
   const cleanup = (): void => {
@@ -142,7 +136,7 @@ export function replaceTranscriptWithL0Rows(rows: L0DraftRow[], expected: Transc
   if (!expected.taskScoped || !expected.jobId || expected.readOnly) {
     throw new Error('L0 replacement requires a current editable native task snapshot.');
   }
-  const requestId = createRequestId();
+  const requestId = crypto.randomUUID();
 
   return new Promise((resolve, reject) => {
     const cleanup = (): void => {

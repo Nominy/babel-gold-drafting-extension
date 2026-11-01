@@ -35,23 +35,23 @@ async function ensureTimingAccessToken(taskId: string): Promise<string> {
   return response.token;
 }
 
-
-export async function timingAuthorization(taskId: string): Promise<Record<string, string>> {
-  const token = await ensureTimingAccessToken(taskId);
-  return { Authorization: `Bearer ${token}` };
-}
-
-export async function lookupL0Timing(settings: ExtensionSettings, taskId: string): Promise<L0TimingResponse | null> {
-  const response = await fetch(`${normalizeL0CustomBaseUrl(settings.l0CustomBaseUrl)}${L0_TIMING_LOOKUP_PATH}`, {
+/** JSON POST init for a task-scoped engine endpoint, authorized by the task's timing credential. */
+export async function l0TaskRequest(taskId: string, body: unknown): Promise<RequestInit> {
+  return {
     method: 'POST',
     headers: {
       ...INFERENCE_HEADERS,
       Accept: 'application/json',
       'Content-Type': 'application/json',
-      ...await timingAuthorization(taskId)
+      Authorization: `Bearer ${await ensureTimingAccessToken(taskId)}`
     },
-    body: JSON.stringify({ taskId })
-  });
+    body: JSON.stringify(body)
+  };
+}
+
+export async function lookupL0Timing(settings: ExtensionSettings, taskId: string): Promise<L0TimingResponse | null> {
+  const response = await fetch(`${normalizeL0CustomBaseUrl(settings.l0CustomBaseUrl)}${L0_TIMING_LOOKUP_PATH}`,
+    await l0TaskRequest(taskId, { taskId }));
   if (response.status === 404) return null;
   const payload = await parseResponsePayload(response);
   if (!response.ok) throw new Error(`L0 timing lookup failed: ${responseError(response.status, payload)}`);
@@ -208,7 +208,7 @@ export function parseL0TimingResponse(payload: unknown, expectedTaskId?: string)
   } as L0TimingResponse;
 }
 
-async function parseResponsePayload(response: Response): Promise<unknown> {
+export async function parseResponsePayload(response: Response): Promise<unknown> {
   const text = await response.text();
   if (!text) {
     return null;
@@ -238,13 +238,6 @@ export function getL0TimingEndpoint(settings: ExtensionSettings): string {
 
 export function getL0QueueEndpoint(settings: ExtensionSettings, requestId: string): string {
   return `${normalizeL0CustomBaseUrl(settings.l0CustomBaseUrl)}${L0_QUEUE_PATH}/${encodeURIComponent(requestId)}`;
-}
-
-function createRequestId(): string {
-  if (typeof crypto?.randomUUID !== 'function') {
-    throw new Error('L0 transcription requires crypto.randomUUID support.');
-  }
-  return crypto.randomUUID();
 }
 
 function emitQueueStatus(callbacks: L0TimingRequestCallbacks, status: L0TimingQueueStatus): void {
@@ -365,7 +358,7 @@ export async function generateL0Timing(
     body.append(track.fieldName, track.audio.blob, `${track.fieldName.replace(':', '-')}.wav`);
   }
 
-  const requestId = createRequestId();
+  const requestId = crypto.randomUUID();
   const queuePolling = new AbortController();
   const endpoint = getL0TimingEndpoint(settings);
   const responsePromise = fetch(endpoint, {

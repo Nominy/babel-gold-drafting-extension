@@ -1,6 +1,5 @@
-import { INFERENCE_HEADERS } from './inference-release';
 import { normalizeL0CustomBaseUrl } from './settings';
-import { timingAuthorization } from './l0-timing-client';
+import { l0TaskRequest, parseResponsePayload } from './l0-timing-client';
 import { buildCanonicalTaskIdentity } from './transcript';
 import type {
   CapturedAudioTrack,
@@ -34,18 +33,6 @@ function parseErrorMessage(status: number, payload: unknown): string {
     return `HTTP ${status}: ${payload.slice(0, 240)}`;
   }
   return `HTTP ${status}`;
-}
-
-async function parseResponsePayload(response: Response): Promise<unknown> {
-  const text = await response.text();
-  if (!text) {
-    return null;
-  }
-  try {
-    return JSON.parse(text);
-  } catch {
-    return text;
-  }
 }
 
 function isCanonicalRow(value: unknown): value is L0DraftRow {
@@ -111,29 +98,19 @@ export async function generateL0SegmentDraft(
   taskId: string,
   row: TranscriptJob['rows'][number]
 ): Promise<string> {
-  const endpoint = getL0DraftEndpoint(settings);
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      ...INFERENCE_HEADERS,
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-      ...await timingAuthorization(taskId)
-    },
-    body: JSON.stringify({
-      taskId,
-      options: {
-        preserveRows: [{
-          rowId: row.rowId,
-          speakerKey: row.speakerKey,
-          startSeconds: row.startSeconds,
-          endSeconds: row.endSeconds,
-          text: '',
-          index: 0
-        }]
-      }
-    })
-  });
+  const response = await fetch(getL0DraftEndpoint(settings), await l0TaskRequest(taskId, {
+    taskId,
+    options: {
+      preserveRows: [{
+        rowId: row.rowId,
+        speakerKey: row.speakerKey,
+        startSeconds: row.startSeconds,
+        endSeconds: row.endSeconds,
+        text: '',
+        index: 0
+      }]
+    }
+  }));
   const responsePayload = await parseResponsePayload(response);
   if (!response.ok) {
     throw new Error(`L0 segment drafting failed: ${parseErrorMessage(response.status, responsePayload)}`);
@@ -158,16 +135,7 @@ export async function generateL0Draft(
   const endpoint = getL0DraftEndpoint(settings);
   let response: Response;
   try {
-    response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-      ...INFERENCE_HEADERS,
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        ...await timingAuthorization(taskId)
-      },
-      body: JSON.stringify({ taskId })
-    });
+    response = await fetch(endpoint, await l0TaskRequest(taskId, { taskId }));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`Could not reach L0 drafting endpoint ${endpoint}: ${message}`);
