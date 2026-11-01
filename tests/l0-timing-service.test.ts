@@ -56,7 +56,6 @@ function dependencies(overrides: Partial<L0TimingServiceDependencies> = {}): L0T
     requestLocalDraft: async () => ({ rows: [], summary: {}, models: {} }),
     requestTiming: async () => response,
     publish: () => undefined,
-    now: () => 1_000,
     schedule: () => undefined,
     ...overrides
   };
@@ -269,6 +268,44 @@ for (const engine of ['remote', 'advanced-local', 'local', 'mai'] as const) {
     service.onLifecycleOpportunity();
     await flushAsyncWork();
     assert.equal(requested.length, initialRequests + 1);
+  });
+}
+
+for (const engine of ['remote', 'local', 'mai'] as const) {
+  test(`${engine} explicit publication joining an in-flight Draft-only preparation still publishes its selected-source pins`, async () => {
+    const settings: ExtensionSettings = {
+      ...DEFAULT_SETTINGS, mode: engine === 'mai' ? 'simple' : engine === 'local' ? 'local' : 'advanced', openRouterApiKey: 'test-key'
+    };
+    const selectedJob = { ...job, audioVariantKey: 'c'.repeat(64) };
+    const selectedId = buildCanonicalTaskIdentity(selectedJob);
+    const cache = new Map<string, L0TimingResponse>([[taskId, response]]);
+    const selectedResult = Promise.withResolvers<L0TimingResponse>();
+    const requested: string[] = [], published: string[] = [];
+    const service = new L0TimingService(dependencies({
+      captureTranscript: () => selectedJob,
+      currentTaskId: () => selectedId,
+      getSettings: async () => settings,
+      lookupTiming: async (_settings, key) => cache.get(key) ?? null,
+      requestTiming: async (_settings, captured) => {
+        const key = buildCanonicalTaskIdentity(captured);
+        requested.push(key);
+        const result = await selectedResult.promise;
+        cache.set(key, result);
+        return result;
+      },
+      publish: message => published.push(message.taskId)
+    }));
+    service.onLifecycleOpportunity();
+    await flushAsyncWork();
+    const draft = service.waitForTiming(selectedJob, settings);
+    await flushAsyncWork();
+    assert.deepEqual(requested, [selectedId]);
+    const explicit = service.waitForTiming(selectedJob, settings, { publishPlayback: true });
+    await flushAsyncWork();
+    selectedResult.resolve({ ...response, taskId: selectedId });
+    await Promise.all([draft, explicit]);
+    assert.equal(published.at(-1), selectedId, 'the joined explicit request must publish the genuine pins it waited for');
+    assert.deepEqual(requested, [selectedId], 'publishing joined pins does not re-infer');
   });
 }
 
@@ -635,10 +672,8 @@ test('timing lifecycle reruns for a new review action with identical recording l
 
 test('timing lifecycle contains failures and retries only after backoff', async () => {
   const scheduled: Array<() => void> = [];
-  let now = 1_000;
   let requestCount = 0;
   const service = new L0TimingService(dependencies({
-    now: () => now,
     requestTiming: async () => {
       requestCount += 1;
       if (requestCount === 1) throw new Error('background ASR unavailable');
@@ -654,7 +689,6 @@ test('timing lifecycle contains failures and retries only after backoff', async 
   service.onLifecycleOpportunity();
   await flushAsyncWork();
   assert.equal(requestCount, 1);
-  now = 6_000;
   assert.doesNotThrow(() => scheduled[0]());
   await flushAsyncWork();
   assert.equal(requestCount, 2);

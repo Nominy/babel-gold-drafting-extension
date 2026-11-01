@@ -16,14 +16,12 @@ import {
 } from './l0-timing-availability';
 
 const INITIAL_RETRY_DELAY_MS = 5_000;
-const MAX_RETRY_DELAY_MS = 120_000;
 const MAX_AUTOMATIC_RETRIES = 3;
 
 type TimingTaskState = {
   completed: boolean;
   inFlight: boolean;
   failureCount: number;
-  retryNotBefore: number;
   retryScheduled: boolean;
   audioWaitCount: number;
   /** Wakes a missing-audio wait early when page audio arrives; the scheduled fallback calls it too. */
@@ -82,7 +80,6 @@ export interface L0TimingServiceDependencies {
     taskId: string;
     tracks: L0TimingReceipt['tracks'];
   }) => void;
-  now: () => number;
   schedule: (callback: () => void, delayMs: number) => void;
 }
 
@@ -164,7 +161,7 @@ export class L0TimingService {
       publishL0TimingAvailability({ taskId, status: 'unavailable', ...(state.error ? { error: state.error.message } : {}) });
       return;
     }
-    if (state.retryScheduled || this.dependencies.now() < state.retryNotBefore) {
+    if (state.retryScheduled) {
       publishL0TimingAvailability({ taskId, status: state.audioWaitCount ? 'preparing' : 'retrying' });
       return;
     }
@@ -176,7 +173,7 @@ export class L0TimingService {
     const existing = this.taskStates.get(key);
     if (existing?.generation === this.generation) return existing;
     const created: TimingTaskState = {
-      completed: false, inFlight: false, failureCount: 0, retryNotBefore: 0,
+      completed: false, inFlight: false, failureCount: 0,
       retryScheduled: false, audioWaitCount: 0, audioWake: null, generation: this.generation,
       attempt: null, error: null, explicitAttempt: false, publishPlayback: false
     };
@@ -216,11 +213,11 @@ export class L0TimingService {
     publishL0TimingAvailability({ taskId, status: 'retrying' });
     state.failureCount += 1;
     if (state.failureCount > MAX_AUTOMATIC_RETRIES) {
-      state.retryNotBefore = Number.POSITIVE_INFINITY;
       publishL0TimingAvailability({ taskId, status: 'unavailable', ...(state.error ? { error: state.error.message } : {}) });
       return;
     }
-    const delayMs = Math.min(INITIAL_RETRY_DELAY_MS * 2 ** (state.failureCount - 1), MAX_RETRY_DELAY_MS);
+    // At most MAX_AUTOMATIC_RETRIES doublings: 5, 10, 20 seconds.
+    const delayMs = INITIAL_RETRY_DELAY_MS * 2 ** (state.failureCount - 1);
     if (state.retryScheduled) return;
     state.retryScheduled = true;
     try {
@@ -415,11 +412,14 @@ export class L0TimingService {
     const changedError = () => signal?.aborted ? signal.reason as Error :
       new Error('The task changed or drafting mode changed while waiting for L0 timing.');
     if (!isCurrent()) throw changedError();
-    if (publishPlayback && settings.mode !== 'simple' && state.completed && this.draftTiming?.taskId === taskId) {
+    // Explicit publication of pins retained by an earlier Draft-only preparation needs no new request.
+    const publishRetained = () => {
+      if (!publishPlayback || settings.mode === 'simple' || !state.completed || this.draftTiming?.taskId !== taskId) return false;
       state.publishPlayback = true;
       this.publishTiming(taskId, this.draftTiming, state);
-      return;
-    }
+      return true;
+    };
+    if (publishRetained()) return;
     const localCompleted = () => isBrowserLocalMode(settings) && state.completed && (!publishPlayback || state.publishPlayback);
     if (localCompleted()) return;
     if (settings.mode === 'simple' || settings.mode === 'local' || job.audioVariantKey) {
@@ -433,7 +433,8 @@ export class L0TimingService {
         if (alreadyExplicit) {
           if (state.error) throw state.error;
           if (!state.completed) throw new Error(`L0 timing for task ${taskId} is unavailable.`);
-          return;
+          // A joined Draft-only attempt leaves its pins unpublished; honor this caller's publication.
+          if (!publishPlayback || state.publishPlayback || publishRetained()) return;
         }
         // The joined automatic attempt already produced this exact Local source
         // under the same generation; do not recapture and reupload its audio.
@@ -506,7 +507,6 @@ export class L0TimingService {
     state.completed = false;
     state.failureCount = 0;
     state.audioWaitCount = 0;
-    state.retryNotBefore = 0;
     publishL0TimingAvailability({ taskId, status: 'preparing' });
     await this.waitForTiming(job, settings);
     if (!this.isTaskCurrent(taskId)) throw new Error('The task changed while recovering local timing.');
@@ -537,7 +537,6 @@ export class L0TimingService {
           (settings.mode === 'advanced' && state.completed && state.publishPlayback)) return false;
       state.failureCount = 0;
       state.audioWaitCount = 0;
-      state.retryNotBefore = 0;
     }
     this.manualRequests.add(taskId);
     publishL0TimingAvailability({ taskId, status: 'preparing' });
@@ -565,24 +564,25 @@ export function enableL0TimingAudioCapture(): void {
 
 let activeTimingService: L0TimingService | null = null;
 
-export function getCurrentL0TimingGeneration(): number {
+function requireTimingService(): L0TimingService {
   if (!activeTimingService) throw new Error('L0 timing service is not initialized.');
-  return activeTimingService.generationId;
+  return activeTimingService;
+}
+
+export function getCurrentL0TimingGeneration(): number {
+  return requireTimingService().generationId;
 }
 
 export function waitForCurrentL0Timing(job: TranscriptJob, settings: ExtensionSettings, signal?: AbortSignal): Promise<void> {
-  if (!activeTimingService) throw new Error('L0 timing service is not initialized.');
-  return activeTimingService.waitForTiming(job, settings, { signal });
+  return requireTimingService().waitForTiming(job, settings, { signal });
 }
 
 export function recoverCurrentLocalL0Timing(settings: ExtensionSettings, job: TranscriptJob): Promise<void> {
-  if (!activeTimingService) throw new Error('L0 timing service is not initialized.');
-  return activeTimingService.recoverLocalTiming(settings, job);
+  return requireTimingService().recoverLocalTiming(settings, job);
 }
 
 export function generateCurrentLocalL0Draft(settings: ExtensionSettings, job: TranscriptJob) {
-  if (!activeTimingService) throw new Error('L0 timing service is not initialized.');
-  return activeTimingService.generateLocalDraft(settings, job);
+  return requireTimingService().generateLocalDraft(settings, job);
 }
 
 export function registerL0TimingService(): L0TimingService {
@@ -601,7 +601,6 @@ export function registerL0TimingService(): L0TimingService {
     requestLocalDraft: generateLocalL0Draft,
     requestTiming: requestConfiguredL0Timing,
     publish: (message) => window.postMessage(message, '*'),
-    now: () => Date.now(),
     schedule: (callback, delayMs) => {
       window.setTimeout(callback, delayMs);
     }

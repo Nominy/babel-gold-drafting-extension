@@ -793,7 +793,6 @@ for (const loss of ['eviction', 'restart'] as const) {
       requestTiming: client.generateLocalL0Timing,
       requestLocalDraft: client.generateLocalL0Draft,
       publish: () => undefined,
-      now: () => 0,
       schedule: () => { assert.fail('Recovery must not require retry timers'); }
     });
     const jobs = loss === 'eviction' ? [job, { ...job, jobId: 'task-2' }, { ...job, jobId: 'task-3' }] : [job];
