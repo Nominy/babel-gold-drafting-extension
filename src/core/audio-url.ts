@@ -1,5 +1,6 @@
 const AUDIO_EXTENSION_PATTERN = /\.(?:aac|aif|aiff|flac|m4a|mp3|oga|ogg|opus|wav|webm)(?:[?#]|$)/i;
-const AUDIO_PATH_HINT_PATTERN = /(?:^|[/?#=&._-])(?:audio|audio-recordings|recording|media|waveform|track)(?:[/?#=&._-]|$)/i;
+// `audio` also covers `audio-recordings`: `-` is a boundary character.
+const AUDIO_PATH_HINT_PATTERN = /(?:^|[/?#=&._-])(?:audio|recording|media|waveform|track)(?:[/?#=&._-]|$)/i;
 
 export function isBlobUrl(value: string): boolean {
   return value.trim().toLowerCase().startsWith('blob:');
