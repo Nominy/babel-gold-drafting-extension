@@ -240,9 +240,9 @@ receipt; test fixtures explicitly declare their own test identity.
 
 The currently specified merged-head candidate interface, `babel-local-ensemble-v2`, contains `models.decision` and `models.event`; mixed legacy base/surface aliases are rejected. A decision cohort runs the merged graph **once**, consuming punctuation, number and auxiliary heads together. Required graph inventory comes from the actual release declaration, not a permanent architecture/count: this concrete interface has ASR, context, denoise, merged decision and event, while accepted shared-prefix/task-tail architectures must declare their own real graph/IO contracts rather than duplicate executions to imitate a count. The current served v1 bundle remains operational until real candidate artifacts, numerical/quality gates and release pins are accepted.
 
-The optional `babel-local-stitch-n24-v1` declaration instead names exactly six
+The optional `babel-local-stitch-n24-v2` declaration instead names exactly six
 actual roles in `models`: `source`, `context`, `denoise`, `decision`, `event`,
-and `asr`. These are graph roles, not aliases for independent heavy text encoders.
+and `eventSource`. These are graph roles, not aliases for independent heavy text encoders.
 The existing v1 supplier/release remains selected. No candidate becomes accepted
 merely by supplying this declaration, and the new Local model identity is not
 the legacy hosted/swarm C-denoise capability.
@@ -297,17 +297,19 @@ deleted on completion/error/cancellation, and stale worker-crash scratch is
 reclaimed on the next spill run. Storage phases report current-window bytes.
 Failure/cancellation releases task-owned tensors and sessions independently of
 optional cross-task session retention. Completed lane snapshots expose actual
-`sourceCalls`, `coreCalls` and `originalEventEncoderCalls`.
+`sourceCalls`, `coreCalls` and `originalEventPrefixCalls`.
 
-`stitch.event_source: 'original-clip-context0-final'` uses the existing Original
-row/20-second clip ownership and the ASR frontend at fixed batch **one**, then
-uses `encoder_features:float16[1,768,F]` and `source_lengths:int64[1]`.
-The event graph's `inputs` must declare its real feature dtype: the measured FP32
-pilot export receives an exact FP16→FP32 interface conversion, while the scaled
-FP16 payload consumes the existing states directly. Neither is a precision retry
-or CPU neural-inference fallback. Its FP32 `[1,F,46]` CTC output must preserve the
-exact encoded frame grid/length. `event.temperature` and `event.event_bias` are explicit
-release-selected policy values. This is one ADDITIONAL ASR call per Original clip,
+`stitch.event_source: 'original-clip-context0-prefix12'` uses the existing Original
+row/20-second clip ownership and the ASR frontend at fixed batch **one**. The
+`eventSource` prefix graph consumes FP16 `features`/int64 `feature_lengths` and
+returns GPU-resident `prefix12_features:float16[1,768,F]` (F ≤ 500) with
+`encoded_lengths:int64[1]`; the event tail consumes them directly as
+`prefix12_features` and `source_lengths`. Both graphs' `inputs` must declare this
+FP16 feature/int64 length interface, and `stitch.event_gpu_proof` must share the
+source proof's `runtimeBuildSha256`. This is not a precision retry or CPU
+neural-inference fallback. Its FP32 `[1,F,46]` CTC output must preserve the
+exact prefix12 frame grid/length. `event.temperature` and `event.event_bias` are explicit
+release-selected policy values. This is one ADDITIONAL prefix call per Original clip,
 not recognition-chunk or context2 acoustic-sweep reuse; selected-mix ASR words and
 preprocessing remain unchanged. Component training does not by itself prove the
 production row/clip, browser frontend or reviewed-quality gates.
@@ -423,7 +425,7 @@ Chunk-boundary stop/resume retains verified payload chunks.
 The n24 runtime requires explicit `paths.tokenizer`, `paths.tokenizerConfig`,
 `paths.morphologyManifest`, and `paths.gpuPlacement`. Every asset must belong to
 the release-pinned inventory, including morphology's complete resource closure.
-Its fresh placement policy names all six actual roles; legacy graph/resource
+Its fresh placement policy names `asr` plus all six graph roles; legacy graph/resource
 aliases and copied placement policies do not satisfy this contract. External
 tensor locations retain the actual ONNX basename, and acoustic tensor metadata
 uses canonical ORT dtypes such as `float32`, not ONNX's `float` spelling.
