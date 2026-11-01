@@ -55,7 +55,7 @@ export async function l0TaskRequest(taskId: string, body: unknown): Promise<Requ
 export async function lookupL0Timing(settings: ExtensionSettings, taskId: string): Promise<L0TimingResponse | null> {
   const response = await fetch(`${normalizeL0CustomBaseUrl(settings.l0CustomBaseUrl)}${L0_TIMING_LOOKUP_PATH}`,
     await l0TaskRequest(taskId, { taskId }));
-  if (response.status === 404) return null;
+  if (response.status === 404) { await response.body?.cancel(); return null; }
   const payload = await parseResponsePayload(response);
   if (!response.ok) throw new Error(`L0 timing lookup failed: ${responseError(response.status, payload)}`);
   return parseL0TimingResponse(payload, taskId);
@@ -294,12 +294,12 @@ async function pollQueueStatus(
         headers: { ...INFERENCE_HEADERS, Accept: 'application/json' },
         signal
       });
-      if (signal.aborted) {
-        return;
-      }
-      if (response.status === 404) {
-        emitL0QueueStatus(callbacks, { requestId, status: 'preparing' });
-      } else if (response.ok) {
+      if (signal.aborted || !response.ok) {
+        // Release bodies this poll never reads: missing or failed queue entries and replies after settlement.
+        await response.body?.cancel();
+        if (signal.aborted) return;
+        if (response.status === 404) emitL0QueueStatus(callbacks, { requestId, status: 'preparing' });
+      } else {
         const status = parseQueueStatus(await parseResponsePayload(response), requestId);
         if (status) {
           emitL0QueueStatus(callbacks, status);

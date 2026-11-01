@@ -292,3 +292,39 @@ test('timing requests reject mismatched background credentials before sending au
       /invalid timing credential response/);
   }
 });
+
+test('queue polls and timing-cache misses release the response bodies they never read', async () => {
+  const originalFetch = globalThis.fetch;
+  const postGate = Promise.withResolvers<Response>();
+  const polled = Promise.withResolvers<void>();
+  const bodies: Array<{ status: number; cancelled: boolean }> = [];
+  const unreadBody = (status: number) => {
+    const body = { status, cancelled: false };
+    bodies.push(body);
+    return new Response(new ReadableStream<Uint8Array>({ cancel() { body.cancelled = true; } }), { status });
+  };
+  let postHeaders: HeadersInit | undefined;
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).endsWith('/v1/transcribe')) {
+      postHeaders = init?.headers;
+      return await postGate.promise;
+    }
+    if (String(url).endsWith('/v1/timing/lookup')) return unreadBody(404);
+    if (bodies.length === 3) polled.resolve();
+    return unreadBody(bodies.length % 2 ? 503 : 404);
+  }) as typeof fetch;
+  try {
+    const pending = generateL0Timing({ ...DEFAULT_SETTINGS, l0CustomBaseUrl: 'https://engine.test' },
+      singleLaneJob, audioTracks, { pollIntervalMs: 1 });
+    await polled.promise;
+    postGate.resolve(new Response(JSON.stringify({
+      ...timingResponse, accessToken: new Headers(postHeaders).get('Authorization')?.slice(7)
+    }), { status: 200 }));
+    await pending;
+    assert.equal(await lookupL0Timing({ ...DEFAULT_SETTINGS, l0CustomBaseUrl: 'https://engine.test' }, canonicalTaskId), null);
+    assert.ok(bodies.some(({ status }) => status === 503));
+    assert.deepEqual(bodies.filter(({ cancelled }) => !cancelled), []);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
