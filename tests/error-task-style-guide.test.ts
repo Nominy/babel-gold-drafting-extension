@@ -47,3 +47,13 @@ test('each explicit initial fill reads the latest guide revision; cancellation p
   await assert.rejects(fetchErrorTaskStyleGuide('project-1', { ...options, signal: controller.signal }), { name: 'AbortError' });
   assert.equal(calls, 2);
 });
+
+test('cancellation while the guide body is read reports cancellation, not an invalid guide', async () => {
+  const controller = new AbortController();
+  const aborting = { ok: true, status: 200, json: async () => {
+    controller.abort();
+    throw new DOMException('The operation was aborted.', 'AbortError');
+  } } as unknown as Response;
+  await assert.rejects(fetchErrorTaskStyleGuide('project-1', { origin: 'https://dashboard.babel.audio',
+    signal: controller.signal, fetch: async () => aborting }), { name: 'AbortError' });
+});
