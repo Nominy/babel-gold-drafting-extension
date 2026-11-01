@@ -3,6 +3,7 @@ import { normalizeL0CustomBaseUrl } from './settings';
 import { assertL0WavAudio, type PreparedL0Track } from './l0-client';
 import { buildCanonicalTaskIdentity } from './transcript';
 import { isSha256Hex } from './sha256';
+import { sleepUnlessAborted } from './sleep';
 import {
   L0_TIMING_TOKEN_MESSAGE_TYPE,
   L0_TIMING_TOKEN_VERSION,
@@ -286,21 +287,6 @@ function parseQueueStatus(payload: unknown, requestId: string): L0TimingQueueSta
   return null;
 }
 
-function waitForNextPoll(delayMs: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted || delayMs <= 0) {
-    return Promise.resolve();
-  }
-  const { promise, resolve } = Promise.withResolvers<void>();
-  const finish = () => {
-    clearTimeout(timeoutId);
-    signal.removeEventListener('abort', finish);
-    resolve();
-  };
-  const timeoutId = setTimeout(finish, delayMs);
-  signal.addEventListener('abort', finish, { once: true });
-  return promise;
-}
-
 async function pollQueueStatus(
   settings: ExtensionSettings,
   requestId: string,
@@ -332,7 +318,7 @@ async function pollQueueStatus(
     if (callbacks.waitForPoll) {
       await callbacks.waitForPoll(signal);
     } else {
-      await waitForNextPoll(callbacks.pollIntervalMs ?? DEFAULT_QUEUE_POLL_INTERVAL_MS, signal);
+      await sleepUnlessAborted(callbacks.pollIntervalMs ?? DEFAULT_QUEUE_POLL_INTERVAL_MS, signal);
     }
   }
 }

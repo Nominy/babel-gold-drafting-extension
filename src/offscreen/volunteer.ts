@@ -14,6 +14,7 @@ import {
   type EnhancementModelDescriptor, type EnhancementSwarmPayload, type EnhancementWorkerProgress
 } from '../core/audio-enhancement-swarm-protocol';
 import { isRecord } from '../core/guards';
+import { sleepUnlessAborted } from '../core/sleep';
 
 const SCHEMA = INFERENCE_RELEASE.bundleSchema;
 const CONTROL_REQUEST_TIMEOUT_MS = 45_000;
@@ -89,16 +90,7 @@ export const defaultVolunteerDependencies: VolunteerDependencies = {
   draft: generateLocalL0DraftFromTiming,
   transcribe: generateLocalL0Timing,
   enhance: enhanceAudioTracks,
-  wait: (ms, signal) => new Promise<void>((resolve) => {
-    if (signal.aborted) { resolve(); return; }
-    const finish = () => {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', finish);
-      resolve();
-    };
-    const timer = setTimeout(finish, ms);
-    signal.addEventListener('abort', finish, { once: true });
-  })
+  wait: sleepUnlessAborted
 };
 
 function parseCredentials(value: unknown): Credentials {

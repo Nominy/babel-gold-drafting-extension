@@ -11,6 +11,7 @@ import type {
   BrokerRedistributeTextRequest,
   BrokerRedistributeTextResponse
 } from './types';
+import { sleepUnlessAborted } from './sleep';
 
 class DraftStreamHttpError extends Error {}
 
@@ -163,21 +164,6 @@ function normalizeError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
 }
 
-function delay(ms: number, signal?: AbortSignal): Promise<void> {
-  signal?.throwIfAborted();
-  const { promise, resolve, reject } = Promise.withResolvers<void>();
-  const abort = (): void => {
-    clearTimeout(timeout);
-    reject(signal?.reason ?? new DOMException('Draft cancelled', 'AbortError'));
-  };
-  const timeout = setTimeout(() => {
-    signal?.removeEventListener('abort', abort);
-    resolve();
-  }, ms);
-  signal?.addEventListener('abort', abort, { once: true });
-  return promise;
-}
-
 function isReconnectableGenerateError(error: Error): boolean {
   const message = error.message.toLowerCase();
   return (
@@ -202,7 +188,8 @@ async function reconcileDraftSession(
 
   for (let attempt = 0; attempt <= RECONCILE_RETRY_DELAYS_MS.length; attempt += 1) {
     if (attempt > 0) {
-      await delay(RECONCILE_RETRY_DELAYS_MS[attempt - 1], signal);
+      await sleepUnlessAborted(RECONCILE_RETRY_DELAYS_MS[attempt - 1], signal);
+      signal?.throwIfAborted();
       handlers.onReconnect?.(lastError);
     }
 
