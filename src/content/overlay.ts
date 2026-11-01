@@ -162,7 +162,6 @@ export class DraftingOverlayController {
     capturedJob: TranscriptJob;
     settings: ExtensionSettings;
     audioTracks: CapturedAudioTrack[];
-    issue: AudioCaptureIssue;
   } | null = null;
 
   mount(): void {
@@ -571,12 +570,7 @@ export class DraftingOverlayController {
       return;
     }
 
-    this.pendingAudioDraft = {
-      capturedJob,
-      settings,
-      audioTracks,
-      issue
-    };
+    this.pendingAudioDraft = { capturedJob, settings, audioTracks };
 
     const problem =
       issue.kind === 'missing'
@@ -614,7 +608,9 @@ export class DraftingOverlayController {
     this.setStatus('Audio capture needs review before generating.');
   }
 
-  private logCapturedAudioTracks(tracks: CapturedAudioTrack[]): void {
+  private async captureAudioTracksWithStatus(): Promise<CapturedAudioTrack[]> {
+    this.setStatus('Capturing available task audio...');
+    const tracks = await captureAudioTracksForDrafting();
     console.info(
       '[Babel Gold Drafting] captured audio tracks',
       tracks.map((track) => ({
@@ -625,16 +621,10 @@ export class DraftingOverlayController {
         bytes: track.blob.size
       }))
     );
-  }
-
-  private async captureAudioTracksWithStatus(): Promise<CapturedAudioTrack[]> {
-    this.setStatus('Capturing available task audio...');
-    const tracks = await captureAudioTracksForDrafting();
-    this.logCapturedAudioTracks(tracks);
     return tracks;
   }
 
-  private renderSummary(draftResponse: GenerateDraftResponse | null): void {
+  private renderSummary(): void {
     if (!this.summaryEl) {
       return;
     }
@@ -652,21 +642,16 @@ export class DraftingOverlayController {
       this.createSummaryPill(`${this.state.capturedJob.rows.length} rows captured`)
     );
 
-    if (draftResponse) {
+    const draftResponse = this.state.draftResponse;
+    const streaming = !draftResponse && this.streamedTotalRows > 0;
+    if (streaming) summary.append(this.createSummaryPill(`${this.streamedCompletedRows}/${this.streamedTotalRows} rows complete`));
+    const counts = draftResponse?.summary ?? (streaming ? this.streamedSummary : null);
+    if (counts) {
       summary.append(
-        this.createSummaryPill(`${draftResponse.summary.rewrittenRows} rewritten`),
-        this.createSummaryPill(`${draftResponse.summary.unchangedRows} unchanged`),
-        this.createSummaryPill(`${draftResponse.summary.failedRows} failed`)
+        this.createSummaryPill(`${counts.rewrittenRows} rewritten`),
+        this.createSummaryPill(`${counts.unchangedRows} unchanged`),
+        this.createSummaryPill(`${counts.failedRows} failed`)
       );
-    } else if (this.streamedTotalRows > 0) {
-      summary.append(this.createSummaryPill(`${this.streamedCompletedRows}/${this.streamedTotalRows} rows complete`));
-      if (this.streamedSummary) {
-        summary.append(
-          this.createSummaryPill(`${this.streamedSummary.rewrittenRows} rewritten`),
-          this.createSummaryPill(`${this.streamedSummary.unchangedRows} unchanged`),
-          this.createSummaryPill(`${this.streamedSummary.failedRows} failed`)
-        );
-      }
     }
 
     this.summaryEl.className = '';
@@ -727,12 +712,12 @@ export class DraftingOverlayController {
       const beforePane = createElement('div', 'bgd-diff-pane bui-diff-pane');
       beforePane.append(
         createElement('div', 'bgd-diff-label bui-diff-label', 'Before'),
-        this.createDiffContent(item.before)
+        createElement('div', 'bgd-diff-content bui-diff-text', item.before || '(empty)')
       );
       const afterPane = createElement('div', 'bgd-diff-pane bui-diff-pane');
       afterPane.append(
         createElement('div', 'bgd-diff-label bui-diff-label', 'After'),
-        this.createDiffContent(item.after)
+        createElement('div', 'bgd-diff-content bui-diff-text', item.after || '(empty)')
       );
       diffView.append(beforePane, afterPane);
       card.append(diffView);
@@ -757,15 +742,9 @@ export class DraftingOverlayController {
     list.scrollTop = previousListScrollTop;
   }
 
-  private createDiffContent(text: string): HTMLDivElement {
-    const content = createElement('div', 'bgd-diff-content bui-diff-text');
-    content.textContent = text || '(empty)';
-    return content;
-  }
-
   private render(): void {
     const dialogScrollTop = this.dialogEl?.scrollTop ?? 0;
-    this.renderSummary(this.state.draftResponse);
+    this.renderSummary();
     this.renderPreview();
     this.setBusy(this.busy);
     if (this.dialogEl) {
