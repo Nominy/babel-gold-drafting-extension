@@ -11,7 +11,7 @@ or when using a parent checkout. From this directory, for a fresh shared checkou
 mkdir -p ../../shared
 git clone --no-checkout -c "core.attributesfile=$PWD/.github/actions/checkout-private-dependencies/shared.gitattributes" \
   https://github.com/Nominy/babel-extension-platform.git ../../shared/babel-extension-platform
-git -C ../../shared/babel-extension-platform checkout --detach a2b0c47affc7a19ccda27aa420e0cc9e12ffd2b3
+git -C ../../shared/babel-extension-platform checkout --detach 5d50f7fb0931b0c9bd32a7bdb3b217cf89abab08
 ```
 
 For an existing shared checkout, do not discard local changes. After saving them, configure its
