@@ -3,6 +3,8 @@ import {
   AI_BROKER_INTERNAL_MESSAGE_TYPE,
   AI_BROKER_INTERNAL_PORT_NAME,
   brokerError,
+  isAiBrokerRequest,
+  isEnhanceAudioTaskOnly,
   providerAllowsLocalFallback,
   shouldUseRemoteBroker,
   type AiBrokerInternalRequest,
@@ -69,14 +71,6 @@ async function withBrokerBackendProgress<T>(
       clearInterval(intervalId);
     }
   }
-}
-
-function isBrokerRequest(message: unknown): message is AiBrokerInternalRequest {
-  return (
-    Boolean(message && typeof message === 'object') &&
-    (message as { type?: unknown }).type === AI_BROKER_INTERNAL_MESSAGE_TYPE &&
-    (message as { version?: unknown }).version === 1
-  );
 }
 
 function remoteRequestBase(settings: ExtensionSettings) {
@@ -181,8 +175,7 @@ async function handleBrokerRequest(
   isConnected: () => boolean = () => true
 ): Promise<AiBrokerResponse> {
   if (message.operation === 'enhanceAudio') {
-    if (!emit || typeof message.taskId !== 'string' || !message.taskId.trim() ||
-      Object.keys(message).some((key) => !['type', 'version', 'operation', 'requestId', 'taskId'].includes(key))) {
+    if (!emit || !isEnhanceAudioTaskOnly(message)) {
       return brokerError('invalid-request', 'Audio enhancement requires a streamed request with only the native taskId.', false);
     }
     const isCurrent = () => {
@@ -459,7 +452,7 @@ export function registerAiBrokerContentHandler(): void {
       port.onDisconnect.addListener(() => { connected = false; });
 
       port.onMessage.addListener((message: unknown) => {
-        if (!isBrokerRequest(message)) {
+        if (!isAiBrokerRequest(message, AI_BROKER_INTERNAL_MESSAGE_TYPE)) {
           port.postMessage({
             type: 'error',
             response: brokerError('invalid-request', 'Invalid Helper AI broker tab port request.', true)
@@ -488,7 +481,7 @@ export function registerAiBrokerContentHandler(): void {
   }
 
   runtime.onMessage.addListener((message: unknown, _sender: chrome.runtime.MessageSender, sendResponse: (response: AiBrokerResponse) => void) => {
-    if (!isBrokerRequest(message)) {
+    if (!isAiBrokerRequest(message, AI_BROKER_INTERNAL_MESSAGE_TYPE)) {
       return false;
     }
 

@@ -167,3 +167,17 @@ export function brokerError(
 ): AiBrokerUnavailableResponse {
   return { ok: false, reason, message, fallbackAllowed };
 }
+
+/** Envelope check for the external (Helper → background) and internal (background → tab) hops. */
+export function isAiBrokerRequest(message: unknown, type: typeof AI_BROKER_EXTERNAL_MESSAGE_TYPE): message is AiBrokerExternalRequest;
+export function isAiBrokerRequest(message: unknown, type: typeof AI_BROKER_INTERNAL_MESSAGE_TYPE): message is AiBrokerInternalRequest;
+export function isAiBrokerRequest(message: unknown, type: string): boolean {
+  return typeof message === 'object' && message !== null &&
+    'type' in message && message.type === type && 'version' in message && message.version === 1;
+}
+
+/** Enhancement names only the native task; Gold captures that task's original audio itself. */
+export function isEnhanceAudioTaskOnly(request: Omit<AiBrokerEnhanceAudioRequest, 'type'>): boolean {
+  return typeof request.taskId === 'string' && Boolean(request.taskId.trim()) &&
+    Object.keys(request).every((key) => ['type', 'version', 'operation', 'requestId', 'taskId'].includes(key));
+}

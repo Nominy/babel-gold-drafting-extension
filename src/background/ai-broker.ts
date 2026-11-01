@@ -8,6 +8,8 @@ import {
   AI_BROKER_INTERNAL_PORT_NAME,
   AI_BROKER_PORT_NAME,
   brokerError,
+  isAiBrokerRequest,
+  isEnhanceAudioTaskOnly,
   providerAllowsLocalFallback,
   shouldUseRemoteBroker,
   type AiBrokerExternalRequest,
@@ -54,14 +56,6 @@ export async function resolveBrokerCapabilities(
     redistributeText: settings.mode !== 'local' && remoteBrokerAvailable,
     enhanceAudio
   };
-}
-
-function isBrokerRequest(message: unknown): message is AiBrokerExternalRequest {
-  return (
-    Boolean(message && typeof message === 'object') &&
-    (message as { type?: unknown }).type === AI_BROKER_EXTERNAL_MESSAGE_TYPE &&
-    (message as { version?: unknown }).version === 1
-  );
 }
 
 /** Only Advanced-mode backend requests (never L0 or enhancement) may let Helper fall back to its local provider. */
@@ -154,8 +148,7 @@ async function admitBrokerRequest(
 ): Promise<BrokerAdmission> {
   if (request.operation === 'enhanceAudio') {
     onAccepted?.();
-    if (typeof request.taskId !== 'string' || !request.taskId.trim() ||
-      Object.keys(request).some((key) => !['type', 'version', 'operation', 'requestId', 'taskId'].includes(key))) {
+    if (!isEnhanceAudioTaskOnly(request)) {
       return { response: brokerError('invalid-request', 'Enhancement accepts only a native taskId; Gold captures original task audio.', false) };
     }
     const tabId = Number(sender?.tab?.id);
@@ -262,7 +255,7 @@ globalThis.chrome?.runtime?.onInstalled?.addListener(() => {
 });
 if (externalMessageHandler && typeof externalMessageHandler.addListener === 'function') {
   externalMessageHandler.addListener((message, sender, sendResponse) => {
-    if (!isBrokerRequest(message)) {
+    if (!isAiBrokerRequest(message, AI_BROKER_EXTERNAL_MESSAGE_TYPE)) {
       return false;
     }
 
@@ -281,7 +274,7 @@ if (externalConnectHandler && typeof externalConnectHandler.addListener === 'fun
     }
 
     port.onMessage.addListener((message: unknown) => {
-      if (!isBrokerRequest(message)) {
+      if (!isAiBrokerRequest(message, AI_BROKER_EXTERNAL_MESSAGE_TYPE)) {
         postPortMessage(port, {
           type: 'error',
           response: brokerError('invalid-request', 'Invalid Helper AI broker port request.', true)
