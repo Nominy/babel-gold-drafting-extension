@@ -304,6 +304,40 @@ test('offscreen recovery restarts an upload the replaced document never accepted
   assert.deepEqual(delivered, [0, 1, 2].map(chunkIndex => ({ document: 2, chunkIndex })));
 });
 
+test('an upload started while recovery is closing the broken document waits for its replacement', async () => {
+  const newHost = () => createLocalModelHost(async () => { throw new Error('Uploads never load the runtime'); });
+  let documentExists = true, documents = 1, crashed = false, host = newHost();
+  const closeStarted = Promise.withResolvers<void>(), closeGate = Promise.withResolvers<void>();
+  const delivered: Array<{ document: number; chunkIndex: number }> = [];
+  const bridge = createLocalModelOffscreenBridge({
+    hasDocument: async () => documentExists,
+    createDocument: async () => { documentExists = true; documents++; host = newHost(); },
+    closeDocument: async () => { closeStarted.resolve(); await closeGate.promise; documentExists = false; },
+    workersReason: 'WORKERS' as chrome.offscreen.Reason,
+    sendMessage: async request => {
+      if (request.operation === 'timing' && !crashed) { crashed = true; throw new Error('Offscreen document crashed'); }
+      if (request.operation === 'upload') delivered.push({ document: documents, chunkIndex: request.chunkIndex });
+      return host.handleRequest(request);
+    }
+  });
+  const chunks = [0, 1, 2].map(index => uploadRequest('during-recovery', index, 3,
+    LOCAL_MODEL_AUDIO_CHUNK_BYTES * 2 + 5, new Uint8Array(index === 2 ? 5 : LOCAL_MODEL_AUDIO_CHUNK_BYTES)));
+  const crashing = bridge.handleRequest(timingRequest('crash-trigger', 'unrelated-transfer'));
+  await closeStarted.promise;
+  const first = bridge.handleRequest(chunks[0]);
+  // Every fake is promise-based, so one macrotask drains the upload's whole microtask chain.
+  await delay(0);
+  closeGate.resolve();
+  await crashing;
+  assert.equal((await first).ok, true);
+  const responses = [];
+  for (const chunk of chunks.slice(1)) responses.push(await bridge.handleRequest(chunk));
+  assert.ok(responses.every(response => response.ok));
+  const last = responses.at(-1)!;
+  assert.equal(last.ok && last.operation === 'upload' && last.result.complete, true);
+  assert.deepEqual(delivered, [0, 1, 2].map(chunkIndex => ({ document: 2, chunkIndex })));
+});
+
 test('offscreen host serializes heavyweight inference and turns runtime failures into actionable responses', async () => {
   const timingGate = Promise.withResolvers<void>();
   const timingStarted = Promise.withResolvers<void>();

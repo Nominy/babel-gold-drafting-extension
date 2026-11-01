@@ -135,6 +135,9 @@ export function createLocalModelOffscreenBridge(dependencies: LocalModelOffscree
   }
 
   async function forwardRequest(request: LocalModelOffscreenRequest): Promise<LocalModelOffscreenResponse> {
+    // A request admitted mid-recovery would otherwise reach the document being
+    // closed, then attribute that loss to the replacement and close it in turn.
+    if (recoveryPromise) await recoveryPromise.catch(() => undefined);
     const generation = documentGeneration;
     try {
       return await forwardOnce(request);
