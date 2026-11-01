@@ -32,7 +32,7 @@ export interface ErrorTaskRequestEnvelope { type: 'request'; version: 1; request
 export interface ErrorTaskCancelEnvelope { type: 'cancel'; version: 1; requestId: string }
 export interface ErrorTaskProgress {
   phase: 'validating' | 'cache' | 'waiting-provider' | 'persisting' | 'adapting';
-  elapsedMs: number; completed: number; total: 1;
+  elapsedMs: number;
   // Decisions and local inference return complete responses, not token streams.
   providerStreaming: false;
 }

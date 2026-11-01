@@ -245,7 +245,7 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
     const publish = (phase: ErrorTaskProgress['phase']) => {
       flight.phase = phase;
       for (const listener of flight.listeners) {
-        try { listener({ phase, elapsedMs: Math.max(0, now() - flight.startedAt), completed: 0, total: 1, providerStreaming: false }); }
+        try { listener({ phase, elapsedMs: Math.max(0, now() - flight.startedAt), providerStreaming: false }); }
         catch { /* Progress consumers cannot fail provider work. */ }
       }
     };
@@ -353,7 +353,7 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
       assertErrorTaskSender(sender, deps.extensionId, deps.contentMatches);
       if (!isErrorTaskRequest(request)) throw new ErrorTaskError('invalid-request', 'Invalid error-task identity, audio, or comparison.');
       if (options.signal?.aborted) throw new ErrorTaskError('cancelled', 'Request cancelled before provider dispatch.');
-      options.onProgress?.({ phase: 'validating', elapsedMs: 0, completed: 0, total: 1, providerStreaming: false });
+      options.onProgress?.({ phase: 'validating', elapsedMs: 0, providerStreaming: false });
       const audio = await validateErrorTaskWav(request.audio);
       const decisionSchema = request.operation === 'draft'
         ? buildErrorTaskDraftBody(request.comparison!, { ...request.audio, wavBase64: '' }) : null;
