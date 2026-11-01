@@ -319,6 +319,30 @@ test('a busy volunteer does not request a second lease before finishing the firs
   worker.stop();
 });
 
+test('failed registration and lease responses release their unread bodies', async () => {
+  const harness = fixture([]);
+  const cancelled: string[] = [];
+  const failing = (label: string, status: number) =>
+    new Response(new ReadableStream({ cancel() { cancelled.push(label); } }), { status });
+  const registered = () => Response.json({ workerId: 'volunteer-1', token: 'worker-secret' });
+  const replies = [failing('register', 500), registered(), failing('lease-401', 401), registered(), failing('lease-503', 503)];
+  const drained = Promise.withResolvers<void>();
+  harness.dependencies.fetch = async () => replies.shift() ?? new Response(null, { status: 204 });
+  harness.dependencies.wait = async (_ms, signal) => {
+    if (replies.length) return;
+    drained.resolve();
+    if (signal.aborted) return;
+    const stopped = Promise.withResolvers<void>();
+    signal.addEventListener('abort', () => stopped.resolve(), { once: true });
+    await stopped.promise;
+  };
+  const worker = createVolunteer(harness.dependencies);
+  worker.start();
+  await drained.promise;
+  worker.stop();
+  assert.deepEqual(cancelled, ['register', 'lease-401', 'lease-503']);
+});
+
 test('service worker defers capability admission to offscreen and stops on disable', async () => {
   let enabled = true;
   let volunteerEnabled = true;

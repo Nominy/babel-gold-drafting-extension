@@ -289,7 +289,7 @@ export function createVolunteer(dependencies: VolunteerDependencies = defaultVol
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(registration)
           }, signal);
-          if (!response.ok) throw new Error(`Worker registration failed: HTTP ${response.status}`);
+          if (!response.ok) { await response.body?.cancel(); throw new Error(`Worker registration failed: HTTP ${response.status}`); }
           credentials = parseCredentials(await readBoundedSwarmJson(response, signal));
         }
         if (signal.aborted) return;
@@ -297,6 +297,7 @@ export function createVolunteer(dependencies: VolunteerDependencies = defaultVol
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(credentials)
         }, signal);
         if (response.status === 401 || response.status === 403 || response.status === 404) {
+          await response.body?.cancel();
           credentials = null;
           status = { state: 'connecting', detail: 'Re-registering with the coordinator.' };
           await dependencies.wait(2_000, signal);
@@ -308,7 +309,7 @@ export function createVolunteer(dependencies: VolunteerDependencies = defaultVol
           await dependencies.wait(IDLE_POLL_MS, signal);
           continue;
         }
-        if (!response.ok) throw new Error(`Worker lease failed: HTTP ${response.status}`);
+        if (!response.ok) { await response.body?.cancel(); throw new Error(`Worker lease failed: HTTP ${response.status}`); }
         const lease = parseLease(JSON.parse(await (await readBoundedSwarmBlob(response, LEASE_RESPONSE_BYTES, signal)).text()));
         status = { state: 'busy' };
         let completion: RequestInit;
