@@ -287,3 +287,46 @@ test('flush completes only after the replay and any audio body still being read'
   assert.deepEqual(events, ['audio:5,6,7', 'complete']);
   dom.window.close();
 });
+
+test('a reused XHR captures its completed audio response once, despite earlier aborted sends', async () => {
+  const dom = new JSDOM('<main></main>', { url: 'https://dashboard.babel.audio/transcription/RU-transcription' });
+  const audioUrl = 'https://audio.example.com/job-8/speaker-1.wav';
+  class FakeXhr extends EventTarget {
+    status = 0;
+    responseURL = '';
+    response: unknown = null;
+    open(): void {}
+    send(): void {}
+    getResponseHeader(name: string): string | null { return name === 'content-type' ? 'audio/wav' : null; }
+  }
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, XMLHttpRequest: FakeXhr });
+  // Reload the side-effect entrypoint so it patches this test's XHR prototype.
+  const moduleUrl = new URL('../src/content/audio-request-interceptor.ts', import.meta.url);
+  moduleUrl.search = '?case=xhr-reuse';
+  await import(moduleUrl.href);
+  let captures = 0;
+  const { promise: sentinel, resolve: sentinelSeen } = Promise.withResolvers<void>();
+  dom.window.addEventListener('message', (event) => {
+    if (event.data?.type === AUDIO_RESPONSE_MESSAGE_TYPE) captures += 1;
+    if (event.data?.type === 'test:sentinel') sentinelSeen();
+  });
+  dom.window.dispatchEvent(new dom.window.MessageEvent('message', {
+    source: dom.window as unknown as MessageEventSource, data: { type: AUDIO_ENABLE_CAPTURE_MESSAGE_TYPE }
+  }));
+
+  const fake = new FakeXhr();
+  const xhr = fake as unknown as XMLHttpRequest; // The patched prototype methods run against this page-owned fake.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    xhr.open('GET', audioUrl);
+    xhr.send();
+    fake.dispatchEvent(new Event('abort'));
+  }
+  xhr.open('GET', audioUrl);
+  xhr.send();
+  Object.assign(fake, { status: 200, responseURL: audioUrl, response: new Uint8Array([1, 2, 3]).buffer });
+  fake.dispatchEvent(new Event('load'));
+  dom.window.postMessage({ type: 'test:sentinel' }, '*');
+  await sentinel;
+  assert.equal(captures, 1);
+  dom.window.close();
+});

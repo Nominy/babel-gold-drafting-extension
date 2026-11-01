@@ -173,6 +173,9 @@ function installXhrInterceptor(): void {
   const originalOpen = XMLHttpRequest.prototype.open;
   const originalSend = XMLHttpRequest.prototype.send;
   const requestUrls = new WeakMap<XMLHttpRequest, string>();
+  // One persistent listener per XHR: a reused object's aborted or failed sends never fire
+  // `load`, so a listener per send would accumulate and repeat the next capture.
+  const observed = new WeakSet<XMLHttpRequest>();
 
   XMLHttpRequest.prototype.open = function interceptedOpen(
     method: string,
@@ -186,9 +189,9 @@ function installXhrInterceptor(): void {
   };
 
   XMLHttpRequest.prototype.send = function interceptedSend(body?: Document | XMLHttpRequestBodyInit | null): void {
-    this.addEventListener(
-      'load',
-      () => {
+    if (!observed.has(this)) {
+      observed.add(this);
+      this.addEventListener('load', () => {
         const url = this.responseURL || requestUrls.get(this) || '';
         const mimeType = this.getResponseHeader('content-type') || '';
         if (this.status < 200 || this.status >= 300 || !isLikelyAudioSource(url, mimeType)) {
@@ -202,9 +205,8 @@ function installXhrInterceptor(): void {
         } else if (this.response instanceof ArrayBuffer) {
           captureArrayBuffer({ url, mimeType, bytes: this.response, pageOwned: true });
         }
-      },
-      { once: true }
-    );
+      });
+    }
     return originalSend.call(this, body);
   };
 }
