@@ -32,7 +32,9 @@ const MAX_STORED_RESPONSES = 8;
 type StoredAudioResponse = Omit<AudioResponseMessage, 'type'>;
 type TrackMapping = Pick<AudioResponseMessage, 'trackId' | 'speakerKey' | 'trackLabel'>;
 
-const storedResponses: StoredAudioResponse[] = [];
+// Each capture keeps the editor task it was fetched under: a flush replays it
+// only to that task, or when the current editor maps its URL to a lane.
+const storedResponses: Array<{ record: StoredAudioResponse; reviewActionId: string }> = [];
 // Response bodies still being read; a flush completes only after they post.
 const pendingCaptures = new Set<Promise<void>>();
 
@@ -124,7 +126,7 @@ function captureArrayBuffer(args: {
     capturedAt: Date.now(),
     bytes: args.pageOwned ? args.bytes.slice(0) : args.bytes
   });
-  storedResponses.push(record);
+  storedResponses.push({ record, reviewActionId: readBabelEditorState()?.reviewActionId || '' });
   while (storedResponses.length > MAX_STORED_RESPONSES) {
     storedResponses.shift();
   }
@@ -252,10 +254,13 @@ function installFlushHandler(): void {
     }
     const mappings = collectEditorAudioMappings();
     postAudioSources(mappings);
-    for (let index = 0; index < storedResponses.length; index += 1) {
-      const record = enrichAudioRecord(storedResponses[index]!, mappings);
-      storedResponses[index] = record;
-      postAudioResponse(record);
+    const reviewActionId = readBabelEditorState()?.reviewActionId || '';
+    for (const stored of storedResponses) {
+      stored.record = enrichAudioRecord(stored.record, mappings);
+      // A previous task's audio must not stand in for a task whose lanes are not loaded yet.
+      if (stored.reviewActionId && stored.reviewActionId !== reviewActionId &&
+          !mappings.has(toAbsoluteUrl(stored.record.url))) continue;
+      postAudioResponse(stored.record);
     }
     const requestId = event.data.requestId;
     if (typeof requestId !== 'string') return;

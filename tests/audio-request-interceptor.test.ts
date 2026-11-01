@@ -388,3 +388,58 @@ test('a 206 fragment is not captured as the lane recording, while a full-range 2
   ].sort());
   dom.window.close();
 });
+
+test('a flush for a new task without lane sources yet does not replay the previous task\'s audio', async () => {
+  const dom = new JSDOM('<main><div id="wave"></div></main>', { url: 'https://dashboard.babel.audio/transcription/RU-transcription' });
+  const host = dom.window.document.getElementById('wave')!;
+  host.attachShadow({ mode: 'open' }).innerHTML = '<div part="wrapper"></div>';
+  const audioA = 'https://audio.example.com/task-a/speaker-1.wav';
+  const taskA = { reviewActionId: 'task-a', transcriptionChunkProcessedRecordings: [{ processedRecordingId: 'speaker-1', speaker: 1, processedRecordingUrl: audioA }] };
+  const editor: { memoizedProps: { reviewActionId: string; transcriptionChunkProcessedRecordings: unknown[] } } = { memoizedProps: taskA };
+  const root: { child: typeof editor; stateNode?: { current: unknown } } = { child: editor };
+  root.stateNode = { current: root };
+  Object.assign(dom.window.document.querySelector('main')!, { __reactFiber$test: root });
+  dom.window.fetch = (async () => new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'audio/wav' } })) as typeof fetch;
+  Object.assign(globalThis, {
+    window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement,
+    ShadowRoot: dom.window.ShadowRoot, XMLHttpRequest: dom.window.XMLHttpRequest
+  });
+  // A fresh side-effect entrypoint must patch this test's window.
+  const moduleUrl = new URL('../src/content/audio-request-interceptor.ts', import.meta.url);
+  moduleUrl.search = '?case=old-task-replay';
+  await import(moduleUrl.href);
+  const replayed: string[] = [];
+  const post = (data: Record<string, unknown>) => dom.window.dispatchEvent(new dom.window.MessageEvent('message', {
+    source: dom.window as unknown as MessageEventSource, data
+  }));
+  const flush = async () => {
+    const requestId = crypto.randomUUID();
+    const { promise: done, resolve } = Promise.withResolvers<void>();
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === AUDIO_RESPONSE_MESSAGE_TYPE) replayed.push(event.data.url);
+      if (event.data?.type !== AUDIO_FLUSH_COMPLETE_MESSAGE_TYPE || event.data.requestId !== requestId) return;
+      dom.window.removeEventListener('message', onMessage);
+      resolve();
+    };
+    dom.window.addEventListener('message', onMessage);
+    post({ type: AUDIO_FLUSH_REQUEST_MESSAGE_TYPE, requestId });
+    await done;
+  };
+  post({ type: AUDIO_ENABLE_CAPTURE_MESSAGE_TYPE });
+  await dom.window.fetch(audioA);
+  await flush();
+  assert.deepEqual(replayed, [audioA], 'the current task replays its own capture');
+
+  // SPA navigation: task B is mounted but its recordings are not loaded yet.
+  editor.memoizedProps = { reviewActionId: 'task-b', transcriptionChunkProcessedRecordings: [] };
+  replayed.length = 0;
+  await flush();
+  assert.deepEqual(replayed, []);
+
+  // Returning to task A replays its retained capture again.
+  editor.memoizedProps = taskA;
+  replayed.length = 0;
+  await flush();
+  assert.deepEqual(replayed, [audioA]);
+  dom.window.close();
+});
