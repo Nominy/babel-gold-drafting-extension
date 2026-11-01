@@ -89,6 +89,12 @@ export function isUsableL0TimingJob(job: TranscriptJob): boolean {
   return job.rows.some((row) => Boolean(row.speakerKey.trim()));
 }
 
+/** The Original-source identity of a (possibly slider-mix) canonical task identity. */
+function baseTaskIdentity(taskId: string): string {
+  const { audioVariantKey: _variant, ...base } = JSON.parse(taskId);
+  return JSON.stringify(base);
+}
+
 export class L0TimingService {
   private readonly taskStates = new Map<string, TimingTaskState>();
   private readonly taskChecks = new Set<() => void>();
@@ -158,7 +164,7 @@ export class L0TimingService {
       return;
     }
     if (state.failureCount > MAX_AUTOMATIC_RETRIES) {
-      publishL0TimingAvailability({ taskId, status: 'unavailable', ...(state.error ? { error: state.error.message } : {}) });
+      this.publishFailure(taskId, state);
       return;
     }
     if (state.retryScheduled) {
@@ -191,8 +197,7 @@ export class L0TimingService {
 
   private isBaseTaskCurrent(taskId: string): boolean {
     try {
-      const { audioVariantKey: _variant, ...identity } = JSON.parse(this.dependencies.currentTaskId());
-      return JSON.stringify(identity) === taskId;
+      return baseTaskIdentity(this.dependencies.currentTaskId()) === taskId;
     } catch {
       return false;
     }
@@ -208,12 +213,16 @@ export class L0TimingService {
     return this.isOwnerCurrent(taskId, state);
   }
 
+  private publishFailure(taskId: string, state: TimingTaskState): void {
+    publishL0TimingAvailability({ taskId, status: 'unavailable', ...(state.error ? { error: state.error.message } : {}) });
+  }
+
   private scheduleRetry(taskId: string, state: TimingTaskState): void {
     if (!this.isOwnerCurrent(taskId, state)) return;
     publishL0TimingAvailability({ taskId, status: 'retrying' });
     state.failureCount += 1;
     if (state.failureCount > MAX_AUTOMATIC_RETRIES) {
-      publishL0TimingAvailability({ taskId, status: 'unavailable', ...(state.error ? { error: state.error.message } : {}) });
+      this.publishFailure(taskId, state);
       return;
     }
     // At most MAX_AUTOMATIC_RETRIES doublings: 5, 10, 20 seconds.
@@ -320,10 +329,10 @@ export class L0TimingService {
       if (!(await this.verifyOwner(taskId, state))) return;
       state.error = error instanceof Error ? error : new Error(String(error));
       if (settings.mode === 'simple' || job.audioVariantKey) {
-        publishL0TimingAvailability({ taskId, status: 'unavailable', error: state.error.message });
+        this.publishFailure(taskId, state);
       } else if (settings.mode === 'local') {
         state.failureCount = MAX_AUTOMATIC_RETRIES + 1;
-        publishL0TimingAvailability({ taskId, status: 'unavailable', error: state.error.message });
+        this.publishFailure(taskId, state);
       } else {
         console.error(`[Babel Gold] word timing attempt ${state.failureCount + 1} failed for task ${taskId}.`, error);
         this.scheduleRetry(taskId, state);
@@ -372,8 +381,7 @@ export class L0TimingService {
     // none (notably Simple's free cache miss), an explicit Draft can provide the
     // first real playback pins, under its genuine selected-source identity.
     if (!state.publishPlayback) {
-      const { audioVariantKey: _variant, ...base } = JSON.parse(taskId);
-      const original = this.taskStates.get(`${this.activeEngine}:${JSON.stringify(base)}`);
+      const original = this.taskStates.get(`${this.activeEngine}:${baseTaskIdentity(taskId)}`);
       state.publishPlayback = !original || original.generation !== this.generation ||
         !(original.completed || original.inFlight || original.retryScheduled);
     }
@@ -411,6 +419,7 @@ export class L0TimingService {
       this.isOwnerCurrent(taskId, state);
     const changedError = () => signal?.aborted ? signal.reason as Error :
       new Error('The task changed or drafting mode changed while waiting for L0 timing.');
+    const unavailableError = () => state.error ?? new Error(`L0 timing for task ${taskId} is unavailable.`);
     if (!isCurrent()) throw changedError();
     // Explicit publication of pins retained by an earlier Draft-only preparation needs no new request.
     const publishRetained = () => {
@@ -431,8 +440,7 @@ export class L0TimingService {
         await this.waitWithOwnership(existing, isCurrent, changedError, signal);
         if (!isCurrent()) throw changedError();
         if (alreadyExplicit) {
-          if (state.error) throw state.error;
-          if (!state.completed) throw new Error(`L0 timing for task ${taskId} is unavailable.`);
+          if (state.error || !state.completed) throw unavailableError();
           // A joined Draft-only attempt leaves its pins unpublished; honor this caller's publication.
           if (!publishPlayback || state.publishPlayback || publishRetained()) return;
         }
@@ -444,8 +452,7 @@ export class L0TimingService {
       const attempt = this.startAttempt(job, taskId, saved, state, true, publishPlayback);
       await this.waitWithOwnership(attempt, isCurrent, changedError, signal);
       if (!isCurrent()) throw changedError();
-      if (state.error) throw state.error;
-      if (!state.completed) throw new Error(`L0 timing for task ${taskId} is unavailable.`);
+      if (state.error || !state.completed) throw unavailableError();
       return;
     }
     return new Promise<void>((resolve, reject) => {
@@ -462,7 +469,7 @@ export class L0TimingService {
       const checkTask = () => { if (!isCurrent()) finish(changedError()); };
       const onAvailability = (availability: L0TimingAvailability) => {
         if (!isCurrent() || availability.taskId !== taskId) return checkTask();
-        if (availability.status === 'unavailable') finish(state.error ?? new Error(`L0 timing for task ${taskId} is unavailable.`));
+        if (availability.status === 'unavailable') finish(unavailableError());
         else if (availability.status === 'available' ||
           (!isBrowserLocalMode(settings) && (availability.status === 'queued' || availability.status === 'running'))) finish();
       };
@@ -528,8 +535,7 @@ export class L0TimingService {
     let job: TranscriptJob;
     try { job = this.dependencies.captureTranscript(); } catch { return false; }
     const taskId = buildCanonicalTaskIdentity(job);
-    if (this.manualRequests.has(taskId)) return false;
-    if (!isUsableL0TimingJob(job) || !this.isTaskCurrent(taskId)) return false;
+    if (this.manualRequests.has(taskId) || !isUsableL0TimingJob(job) || !this.isTaskCurrent(taskId)) return false;
     const settings = this.currentSettings;
     if (settings) {
       const state = this.getTaskState(taskId, settings);
