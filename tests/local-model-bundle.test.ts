@@ -988,3 +988,33 @@ test('WebGPU activation is bound to bundle identity and is visible in the offscr
   assert.equal(offscreen?.identity, replacement.identity);
   assert.equal(offscreen?.tested, true);
 });
+
+test('a repair whose old-cache deletion fails still leaves exactly one usable bundle for offscreen', async () => {
+  const harness = installHarness();
+  const baseUrl = 'https://models.example.test/undeletable-old-cache';
+  const path = 'asr/v3_ctc.onnx';
+  const bundle = await createBundle('undeletable-old-cache');
+  harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
+  await setupLocalModels(baseUrl);
+  const oldCacheName = (await harness.cacheStorage.keys()).find(name => name.startsWith(`${LOCAL_MODEL_CACHE_NAME}:bundle:`))!;
+  const sha = bundle.manifest.files.find(file => file.path === path)!.sha256;
+  const chunk = installedModelCache(harness).entries.get(`https://babel-model-cache.invalid/chunks-v1/${sha}/0`)!;
+  const corrupted = new Uint8Array(chunk.body.slice(0));
+  corrupted[0] ^= 0xff;
+  chunk.body = corrupted.buffer;
+  const deleteCache = harness.cacheStorage.delete.bind(harness.cacheStorage);
+  harness.cacheStorage.delete = async (name: string) => {
+    if (name === oldCacheName) throw new DOMException('cache is busy', 'UnknownError');
+    return deleteCache(name);
+  };
+  assert.equal((await setupLocalModels(baseUrl)).state, 'ready');
+  assert.ok(harness.cacheStorage.caches.has(oldCacheName));
+  const options = await getCachedBundleDescriptor(baseUrl);
+  assert.ok(options);
+  enterOffscreenEnvironment();
+  const offscreen = await getCachedBundleDescriptor(baseUrl);
+  assert.equal(offscreen?.identity, options.identity);
+  const repaired = await getCachedLocalModelFile(path, baseUrl);
+  assert.ok(repaired);
+  assert.deepEqual(new Uint8Array(await repaired.arrayBuffer()), bundle.contents[path]);
+});
