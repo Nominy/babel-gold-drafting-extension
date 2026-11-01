@@ -1,64 +1,29 @@
 import { createLogMelFloat16Task } from '../core/local-asr-frontend';
 import type { AsrFrontendRequest, AsrFrontendResponse } from '../core/local-asr-frontend-protocol';
 
-// Eight complete frames are the cancellation boundary. Yielding never changes arithmetic order.
+// Progress is reported between eight-frame slices; the host cancels by terminating this worker.
 const FRAMES_PER_SLICE = 8;
 const scope = globalThis as unknown as {
   onmessage: ((event: MessageEvent<AsrFrontendRequest>) => void) | null;
   postMessage(message: AsrFrontendResponse, transfer?: Transferable[]): void;
 };
-let active: { id: number; cancelled: boolean } | null = null;
 
-const yieldChannel = new MessageChannel();
-let resumeSlice: (() => void) | null = null;
-yieldChannel.port1.onmessage = () => {
-  const resume = resumeSlice;
-  resumeSlice = null;
-  resume?.();
-};
-async function extract(request: Extract<AsrFrontendRequest, { type: 'extract' }>): Promise<void> {
-  if (active) {
-    scope.postMessage({ type: 'error', id: request.id, message: 'ASR frontend worker already has an active chunk.' });
-    return;
-  }
-  const job = { id: request.id, cancelled: false };
-  active = job;
+scope.onmessage = ({ data: { id, samples } }) => {
   const started = performance.now();
   let lastProgress = started;
   try {
-    const task = createLogMelFloat16Task(request.samples);
-    scope.postMessage({ type: 'progress', id: job.id, completed: 0, total: task.frames, elapsedMs: performance.now() - started });
+    const task = createLogMelFloat16Task(samples);
+    scope.postMessage({ type: 'progress', id, completed: 0, total: task.frames, elapsedMs: performance.now() - started });
     while (task.completed < task.frames) {
-      if (job.cancelled) {
-        scope.postMessage({ type: 'cancelled', id: job.id });
-        return;
-      }
       task.advance(FRAMES_PER_SLICE);
       const now = performance.now();
       if (now - lastProgress >= 100 || task.completed === task.frames) {
-        scope.postMessage({ type: 'progress', id: job.id, completed: task.completed, total: task.frames, elapsedMs: now - started });
+        scope.postMessage({ type: 'progress', id, completed: task.completed, total: task.frames, elapsedMs: now - started });
         lastProgress = now;
       }
-      // Receive cancel messages and release the worker event loop between bounded CPU slices.
-      const nextSlice = Promise.withResolvers<void>();
-      resumeSlice = nextSlice.resolve;
-      yieldChannel.port2.postMessage(null);
-      await nextSlice.promise;
     }
-    if (job.cancelled) scope.postMessage({ type: 'cancelled', id: job.id });
-    else scope.postMessage({ type: 'result', id: job.id, data: task.data, frames: task.frames }, [task.data.buffer]);
+    scope.postMessage({ type: 'result', id, data: task.data, frames: task.frames }, [task.data.buffer]);
   } catch (error) {
-    scope.postMessage({ type: 'error', id: job.id, message: error instanceof Error ? error.message : String(error) });
-  } finally {
-    if (active === job) active = null;
+    scope.postMessage({ type: 'error', id, message: error instanceof Error ? error.message : String(error) });
   }
-}
-
-scope.onmessage = event => {
-  const request = event.data;
-  if (request.type === 'cancel') {
-    if (active?.id === request.id) active.cancelled = true;
-    return;
-  }
-  void extract(request);
 };
