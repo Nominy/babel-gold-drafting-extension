@@ -5,10 +5,13 @@ import {
   type ErrorDiffAlignment, type ErrorDiffAudioInterval, type ErrorDiffNormalizedFields
 } from '@nominy/babel-babel-runtime';
 import { requestErrorTask } from '../core/error-task-client';
-import { isErrorTaskRequest, type ErrorTaskAudio, type ErrorTaskComparison, type ErrorTaskReceipt, type ErrorTaskProgress } from '../core/error-task-protocol';
+import { ErrorTaskError, isErrorTaskRequest, type ErrorTaskAudio, type ErrorTaskComparison, type ErrorTaskReceipt, type ErrorTaskProgress } from '../core/error-task-protocol';
 import { isRecord } from '../core/guards';
 import type { ErrorTaskSnapshot } from './error-task-native';
 import { fetchErrorTaskStyleGuide } from './error-task-style-guide';
+
+/** Native draft-capture codes meaning the saved alignment no longer owns the current native source. */
+const STALE_ALIGNMENT_CODES = ['stale-source', 'alignment-required'];
 
 interface NativeCapture { captureId: string; snapshot: ErrorTaskSnapshot; audio: ErrorTaskAudio }
 interface PendingCapture { pending: true; snapshot: ErrorTaskSnapshot }
@@ -38,7 +41,7 @@ function requestNativeErrorTask(payload: Record<string, unknown>, signal?: Abort
     if (!isRecord(value) || value.version !== 1 || value.requestId !== requestId) return;
     if (value.ok === true) finish(undefined, value.result);
     else if (isRecord(value.error) && typeof value.error.message === 'string') {
-      finish(new Error(value.error.message));
+      finish(typeof value.error.code === 'string' ? new ErrorTaskError(value.error.code, value.error.message) : new Error(value.error.message));
     } else finish(new Error('The native error-task bridge returned an invalid response.'));
   };
   const timer = window.setTimeout(() => finish(new Error('The native error-task bridge is unavailable. Reload Gold Drafting and Babel.')), 3000);
@@ -212,13 +215,26 @@ export async function runErrorTaskInitialFill(signal?: AbortSignal): Promise<boo
   if (scope.draftFlight) { await scope.draftFlight; return true; }
   const taskSignal = signal ? AbortSignal.any([signal, scope.controller.signal]) : scope.controller.signal;
   const flight = (async () => {
-    const alignment = await ensureAlignment(scope, true);
+    let alignment = await ensureAlignment(scope, true);
     taskSignal.throwIfAborted(); requireScope(scope);
     if (!alignment) throw new Error('The native audio is still loading. Initial fill will be available when alignment completes.');
     publish(scope, 'drafting', 'Initial fill: loading the current project’s style guide…');
     const styleGuide = await fetchErrorTaskStyleGuide(snapshot.projectId, { signal: taskSignal });
     taskSignal.throwIfAborted(); requireScope(scope);
-    const capture = parseCapture(await requestNativeErrorTask({ operation: 'capture', purpose: 'draft', identity: snapshot.identity }, taskSignal));
+    const captureDraft = () => requestNativeErrorTask({ operation: 'capture', purpose: 'draft', identity: snapshot.identity }, taskSignal);
+    let captured: unknown;
+    try { captured = await captureDraft(); }
+    catch (error) {
+      if (!(error instanceof ErrorTaskError) || !STALE_ALIGNMENT_CODES.includes(error.code)) throw error;
+      // Babel replaced the aligned source (e.g. re-decoded audio) under an unchanged snapshot: realign once.
+      requireScope(scope);
+      scope.alignment = undefined; scope.alignmentReceipt = undefined;
+      alignment = await ensureAlignment(scope, true);
+      taskSignal.throwIfAborted(); requireScope(scope);
+      if (!alignment) throw new Error('The native audio is still loading. Initial fill will be available when alignment completes.');
+      captured = await captureDraft();
+    }
+    const capture = parseCapture(captured);
     if ('pending' in capture) throw new Error('The aligned native audio source is no longer ready.');
     if (JSON.stringify(capture.snapshot) !== scope.signature) throw new Error('The project or diff changed while its style guide was loading.');
     if (Math.abs(capture.audio.startSeconds - alignment.contextStartSeconds) > 0.001 ||
