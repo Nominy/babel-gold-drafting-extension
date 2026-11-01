@@ -133,6 +133,20 @@ test('punctuation lease uses cached timing without downloading audio and complet
   assert.equal(worker.getStatus().state, 'disabled');
 });
 
+test('starting again while a stopped loop drains resumes volunteering', async () => {
+  const harness = fixture([]);
+  const worker = createVolunteer(harness.dependencies);
+  worker.start();
+  await harness.idle;
+  assert.equal(worker.getStatus().state, 'connected');
+  worker.stop();
+  assert.equal(worker.start().state, 'connecting');
+  const leases = () => harness.requests.filter((request) => request.url.endsWith('/v1/workers/lease')).length;
+  await until(() => leases() === 2 && worker.getStatus().state === 'connected');
+  worker.stop();
+  assert.equal(worker.getStatus().state, 'disabled');
+});
+
 for (const declaredLength of [true, false]) {
   test(`fresh transcription hands a large cached-word draft lease through to completion (${declaredLength ? 'declared' : 'streamed'} size)`, async () => {
     const words = Array.from({ length: 1000 }, (_, index) => ({

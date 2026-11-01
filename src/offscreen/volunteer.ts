@@ -178,6 +178,14 @@ async function request(dependencies: VolunteerDependencies, baseUrl: string, pat
   });
 }
 
+async function fetchLeasedAudio(dependencies: VolunteerDependencies, baseUrl: string, lease: TranscribeLease | EnhanceLease,
+  fieldName: string, label: string, signal: AbortSignal): Promise<Blob> {
+  const entry = lease.audio.find((audio) => audio.fieldName === fieldName)!;
+  const response = await request(dependencies, baseUrl, entry.url, { headers: { Authorization: `Bearer ${lease.leaseToken}` } }, signal);
+  if (!response.ok) { await response.body?.cancel(); throw new Error(`Leased ${label} fetch failed: HTTP ${response.status}`); }
+  return readBoundedSwarmBlob(response, ENHANCEMENT_MAX_TRACK_BYTES, signal);
+}
+
 async function executeLease(lease: Lease, settings: ExtensionSettings, readiness: VolunteerReadiness, credentials: Credentials,
   dependencies: VolunteerDependencies, baseUrl: string, signal: AbortSignal): Promise<L0DraftResponse | L0TimingResponse | EnhancedAudioBatch> {
   if (lease.operation === 'enhance') {
@@ -188,10 +196,7 @@ async function executeLease(lease: Lease, settings: ExtensionSettings, readiness
     const tracks: CapturedAudioTrack[] = [];
     for (const track of lease.payload.tracks) {
       signal.throwIfAborted();
-      const entry = lease.audio.find(audio => audio.fieldName === track.fieldName)!;
-      const response = await request(dependencies, baseUrl, entry.url, { headers: { Authorization: `Bearer ${lease.leaseToken}` } }, signal);
-      if (!response.ok) { await response.body?.cancel(); throw new Error(`Leased audio fetch failed: HTTP ${response.status}`); }
-      const blob = await readBoundedSwarmBlob(response, ENHANCEMENT_MAX_TRACK_BYTES, signal);
+      const blob = await fetchLeasedAudio(dependencies, baseUrl, lease, track.fieldName, 'audio', signal);
       await verifyEnhancementWav(await blob.arrayBuffer(), track, track.sourceSha256);
       tracks.push({ trackId: track.trackId, speakerKey: track.speakerKey, trackLabel: track.trackLabel,
         source: 'volunteer-lease', mimeType: 'audio/wav', blob });
@@ -224,14 +229,8 @@ async function executeLease(lease: Lease, settings: ExtensionSettings, readiness
     });
   }
   const prepared = await Promise.all(lease.payload.tracks.map(async (track): Promise<PreparedL0Track> => {
-    const entry = lease.audio.find((audio) => audio.fieldName === track.fieldName)!;
-    const response = await request(dependencies, baseUrl, entry.url, { headers: { Authorization: `Bearer ${lease.leaseToken}` } }, signal);
-    if (!response.ok) throw new Error(`Leased audio fetch failed: HTTP ${response.status}`);
-    const blob = await readBoundedSwarmBlob(response, ENHANCEMENT_MAX_TRACK_BYTES, signal);
-    const originalEntry = lease.audio.find(audio => audio.fieldName === track.originalFieldName)!;
-    const originalResponse = await request(dependencies, baseUrl, originalEntry.url, { headers: { Authorization: `Bearer ${lease.leaseToken}` } }, signal);
-    if (!originalResponse.ok) throw new Error(`Leased original audio fetch failed: HTTP ${originalResponse.status}`);
-    const originalBlob = await readBoundedSwarmBlob(originalResponse, ENHANCEMENT_MAX_TRACK_BYTES, signal);
+    const blob = await fetchLeasedAudio(dependencies, baseUrl, lease, track.fieldName, 'audio', signal);
+    const originalBlob = await fetchLeasedAudio(dependencies, baseUrl, lease, track.originalFieldName, 'original audio', signal);
     const audio: CapturedAudioTrack = {
       trackId: track.fieldName, speakerKey: track.lane, trackLabel: track.lane,
       source: 'volunteer-lease', blob, mimeType: 'audio/wav', originalBlob, originalSource: 'volunteer-lease-original'
@@ -378,7 +377,12 @@ export function createVolunteer(dependencies: VolunteerDependencies = defaultVol
 
   function start(): VolunteerStatus {
     if (controller) return getStatus();
-    if (loop) { restart = true; return { state: 'connecting' }; }
+    if (loop) {
+      // A stopped loop is still draining; start a fresh one once it exits.
+      restart = true;
+      status = { state: 'connecting' };
+      return getStatus();
+    }
     controller = new AbortController();
     status = { state: 'connecting' };
     const signal = controller.signal;
@@ -393,6 +397,7 @@ export function createVolunteer(dependencies: VolunteerDependencies = defaultVol
   function stop(): VolunteerStatus {
     restart = false;
     controller?.abort();
+    controller = null;
     status = { state: 'disabled' };
     return getStatus();
   }
