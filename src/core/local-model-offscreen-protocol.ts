@@ -137,13 +137,11 @@ export interface LocalModelLookupRequest extends LocalModelRequestBase {
 
 export interface LocalModelDraftRequest extends LocalModelRequestBase {
   operation: 'draft';
-  settings: ExtensionSettings;
   taskId: string;
 }
 
 export interface LocalModelSegmentRequest extends LocalModelRequestBase {
   operation: 'segment';
-  settings: ExtensionSettings;
   taskId: string;
   row: TranscriptRow;
 }
@@ -430,10 +428,10 @@ export function isLocalModelOffscreenRequest(
     typeof value.maxDurationSeconds === 'number' && Number.isFinite(value.maxDurationSeconds) &&
     value.maxDurationSeconds > 0 && value.maxDurationSeconds <= 15 &&
     (value.requireTestedBundle === undefined || typeof value.requireTestedBundle === 'boolean');
-  if (!isSettings(value.settings)) return false;
   if (value.operation === 'segment') return isNonEmptyString(value.taskId) && isTranscriptRow(value.row);
   if (value.operation === 'draft') return isNonEmptyString(value.taskId) && !('audioTracks' in value);
   return (
+    isSettings(value.settings) &&
     isTranscriptJob(value.job) &&
     Array.isArray(value.audioTracks) &&
     value.audioTracks.every(isWireCapturedAudioTrack)

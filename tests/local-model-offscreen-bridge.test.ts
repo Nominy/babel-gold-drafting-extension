@@ -335,7 +335,6 @@ test('offscreen host serializes heavyweight inference and turns runtime failures
     target: 'offscreen',
     requestId: 'host-draft',
     operation: 'draft',
-    settings: DEFAULT_SETTINGS,
     taskId: timingResult.taskId
   });
   await timingStarted.promise;
@@ -459,6 +458,8 @@ test('all operations JSON-roundtrip bounded chunks and restore exact Blob bytes,
     'segment'
   ]);
   assert.ok(received.every((request) => request.target === 'background'));
+  // Only timing consumes settings; cached draft/segment lookups must not ship the user's settings.
+  assert.deepEqual(received.filter((request) => 'settings' in request).map((request) => request.operation), ['timing']);
   assert.deepEqual(statuses, ['preparing', 'running', 'completed']);
   const uploads = received.filter(
     (request): request is LocalModelUploadRequest => request.operation === 'upload'
@@ -830,13 +831,13 @@ test('model replacement invalidates private timing before draft reuse and segmen
   current = false;
   const draft = await host.handleRequest({
     type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION, target: 'offscreen',
-    operation: 'draft', requestId: 'after-update', settings: DEFAULT_SETTINGS, taskId: timingResult.taskId
+    operation: 'draft', requestId: 'after-update', taskId: timingResult.taskId
   });
   assert.equal(draft.ok, false);
   if (!draft.ok) assert.equal(draft.error.code, 'timing-unavailable');
   const segment = await host.handleRequest({
     type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION, target: 'offscreen',
-    operation: 'segment', requestId: 'after-private-eviction', settings: DEFAULT_SETTINGS, taskId: timingResult.taskId, row
+    operation: 'segment', requestId: 'after-private-eviction', taskId: timingResult.taskId, row
   });
   assert.equal(segment.ok, false);
   if (!segment.ok) assert.equal(segment.error.code, 'timing-unavailable');

@@ -350,25 +350,23 @@ export function createLocalModelClient(
     },
 
     async generateLocalL0Draft(
-      settings: ExtensionSettings,
+      _settings: ExtensionSettings,
       job: TranscriptJob
     ): Promise<L0DraftResponse> {
       const message: LocalModelDraftRequest = {
         ...envelope('draft'),
-        settings,
         taskId: buildCanonicalTaskIdentity(job)
       };
       return request<L0DraftResponse>(message);
     },
 
     async generateLocalL0SegmentDraft(
-      settings: ExtensionSettings,
+      _settings: ExtensionSettings,
       taskId: string,
       row: TranscriptRow
     ): Promise<string> {
       const message: LocalModelSegmentRequest = {
         ...envelope('segment'),
-        settings,
         taskId,
         row
       };
