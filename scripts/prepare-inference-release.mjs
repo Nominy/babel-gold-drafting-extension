@@ -1,10 +1,9 @@
 #!/usr/bin/env node
-import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
 import { copyFile, cp, mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sha256File } from './build-cache.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const argumentsMap = new Map();
@@ -33,15 +32,10 @@ if (!coordinatorEvidence.pass || coordinatorEvidence.release !== release.id || c
 for (const [name, expected] of Object.entries(release.graphs)) {
   if (manifest.files.find(file => file.path === name)?.sha256 !== expected) throw new Error(`Wrong released graph: ${name}`);
 }
-async function hash(filename) {
-  const digest = createHash('sha256');
-  for await (const bytes of createReadStream(filename)) digest.update(bytes);
-  return digest.digest('hex');
-}
 for (const file of manifest.files) {
   if (typeof file.path !== 'string' || path.isAbsolute(file.path) || file.path.split(/[\\/]/).some(part => part === '..' || !part)) throw new Error('Unsafe bundle path');
   const source = await realpath(path.join(bundle, file.path));
-  if (!source.startsWith(`${bundle}${path.sep}`) || (await stat(source)).size !== file.bytes || await hash(source) !== file.sha256) throw new Error(`Bundle integrity failed: ${file.path}`);
+  if (!source.startsWith(`${bundle}${path.sep}`) || (await stat(source)).size !== file.bytes || await sha256File(source) !== file.sha256) throw new Error(`Bundle integrity failed: ${file.path}`);
 }
 const environment = { ...process.env };
 delete environment.BABEL_DEV_C_DENOISE_MODEL_URL;
@@ -100,7 +94,7 @@ async function inventory(directory) {
   for (const item of await readdir(directory, { withFileTypes: true })) {
     const filename = path.join(directory, item.name);
     if (item.isDirectory()) await inventory(filename);
-    else checksums.push({ path: path.relative(output, filename).replaceAll('\\', '/'), bytes: (await stat(filename)).size, sha256: await hash(filename) });
+    else checksums.push({ path: path.relative(output, filename).replaceAll('\\', '/'), bytes: (await stat(filename)).size, sha256: await sha256File(filename) });
   }
 }
 await inventory(output);
