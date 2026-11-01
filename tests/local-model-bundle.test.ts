@@ -1035,3 +1035,66 @@ test('Stop pressed during the final completeness check does not activate the bun
   enterOffscreenEnvironment();
   assert.equal(await getCachedBundleDescriptor(baseUrl), null);
 });
+
+async function installCorruptedForRepair(label: string) {
+  const harness = installHarness();
+  const baseUrl = `https://models.example.test/${label}`;
+  const bundle = await createBundle(label);
+  harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
+  await setupLocalModels(baseUrl);
+  const oldCacheName = (await harness.cacheStorage.keys()).find(name => name.startsWith(`${LOCAL_MODEL_CACHE_NAME}:bundle:`))!;
+  const sha = bundle.manifest.files.find(file => file.path === 'asr/v3_ctc.onnx')!.sha256;
+  const chunk = installedModelCache(harness).entries.get(`https://babel-model-cache.invalid/chunks-v1/${sha}/0`)!;
+  const corrupted = new Uint8Array(chunk.body.slice(0));
+  corrupted[0] ^= 0xff;
+  chunk.body = corrupted.buffer;
+  return { harness, baseUrl, oldCacheName, pointerUrl: `${baseUrl}/__bundle-pointer.json` };
+}
+
+test('a replacement whose pointer copy cannot be written restores the previous bundle for offscreen', async () => {
+  const { harness, baseUrl, oldCacheName, pointerUrl } = await installCorruptedForRepair('pointer-put-fails');
+  const open = harness.cacheStorage.open.bind(harness.cacheStorage);
+  harness.cacheStorage.open = async (name: string) => {
+    const cache = await open(name);
+    if (name !== oldCacheName) {
+      const memory = cache as unknown as MemoryCache, put = memory.put.bind(memory);
+      memory.put = async (request, response) => {
+        if (requestKey(request) === pointerUrl) throw new DOMException('quota exceeded', 'QuotaExceededError');
+        return put(request, response);
+      };
+    }
+    return cache;
+  };
+  await assert.rejects(setupLocalModels(baseUrl), /quota exceeded/);
+  harness.cacheStorage.open = open;
+  assert.ok(harness.cacheStorage.caches.get(oldCacheName)!.entries.has(pointerUrl), 'the previous pointer copy is restored');
+  enterOffscreenEnvironment();
+  assert.ok(await getCachedBundleDescriptor(baseUrl), 'offscreen still has exactly one usable bundle');
+});
+
+test('a replacement whose storage pointer cannot be written restores the previous pointer copy and removes its own', async () => {
+  const { harness, baseUrl, oldCacheName, pointerUrl } = await installCorruptedForRepair('pointer-storage-fails');
+  const set = harness.storageArea.set.bind(harness.storageArea);
+  harness.storageArea.set = async (items: Record<string, unknown>) => {
+    if ('babel_gold_local_model_bundle_pointer' in items) throw new Error('storage write failed');
+    return set(items);
+  };
+  await assert.rejects(setupLocalModels(baseUrl), /storage write failed/);
+  harness.storageArea.set = set;
+  const pointerHolders = [...harness.cacheStorage.caches].filter(([, cache]) => cache.entries.has(pointerUrl)).map(([name]) => name);
+  assert.deepEqual(pointerHolders, [oldCacheName]);
+  enterOffscreenEnvironment();
+  assert.ok(await getCachedBundleDescriptor(baseUrl));
+});
+
+test('Download on an intact bundle restores a missing offscreen pointer copy', async () => {
+  const harness = installHarness();
+  const baseUrl = 'https://models.example.test/missing-pointer-copy';
+  const bundle = await createBundle('missing-pointer-copy');
+  harness.setBundle(baseUrl, bundle.manifest, bundle.contents);
+  await setupLocalModels(baseUrl);
+  assert.equal(installedModelCache(harness).entries.delete(`${baseUrl}/__bundle-pointer.json`), true);
+  assert.equal((await setupLocalModels(baseUrl)).state, 'ready');
+  enterOffscreenEnvironment();
+  assert.ok(await getCachedBundleDescriptor(baseUrl));
+});

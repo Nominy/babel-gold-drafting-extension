@@ -727,6 +727,8 @@ export async function setupLocalModels(
         completedBytes += file.bytes; currentFileBytes = 0;
       }
       if (intact) {
+        // A lost offscreen pointer copy would leave this verified bundle invisible to offscreen.
+        if (!(await activeCache.match(fileUrl(active.baseUrl, CACHED_POINTER_PATH)))) await putCachedPointer(activeCache, active);
         await publish();
         await clearStatus(operationId);
         return { state: 'ready', completedBytes: totalBytes, totalBytes, tested: await cacheHasWebGpuTest(active), source: manifest.source };
@@ -793,15 +795,29 @@ export async function setupLocalModels(
     // Offscreen documents accept only a unique cache holding a pointer copy, and
     // deleting a superseded cache below is best-effort: retire every other
     // cache's copy first so a surviving old cache can never make the new one ambiguous.
-    for (const name of previousCacheNames) {
-      if (name === cacheName) continue;
-      const previous = await cacheStorage.open(name);
-      for (const request of await previous.keys()) {
-        if (new URL(request.url).pathname.endsWith(`/${CACHED_POINTER_PATH}`)) await previous.delete(request);
+    // Until the storage pointer commits, a failure restores the retired copies and
+    // removes the replacement's, so the previous bundle stays usable everywhere.
+    const retired: Array<{ cache: Cache; request: Request; body: ArrayBuffer; headers: Headers }> = [];
+    try {
+      for (const name of previousCacheNames) {
+        if (name === cacheName) continue;
+        const previous = await cacheStorage.open(name);
+        for (const request of await previous.keys()) {
+          if (!new URL(request.url).pathname.endsWith(`/${CACHED_POINTER_PATH}`)) continue;
+          const response = await previous.match(request);
+          if (response) retired.push({ cache: previous, request, body: await response.arrayBuffer(), headers: response.headers });
+          await previous.delete(request);
+        }
       }
+      await putCachedPointer(stageCache, pointer);
+      await storage.set({ [POINTER_STORAGE_KEY]: pointer });
+    } catch (error) {
+      await stageCache.delete(fileUrl(normalizedBaseUrl, CACHED_POINTER_PATH)).catch(() => false);
+      for (const { cache, request, body, headers } of retired) {
+        await cache.put(request, new Response(body, { headers })).catch(() => undefined);
+      }
+      throw error;
     }
-    await putCachedPointer(stageCache, pointer);
-    await storage.set({ [POINTER_STORAGE_KEY]: pointer });
     await clearStatus(operationId).catch(() => undefined);
     await Promise.all(previousCacheNames.filter(name => name !== cacheName).map(name => cacheStorage.delete(name).catch(() => false)));
     validatedGenerations.clear();
