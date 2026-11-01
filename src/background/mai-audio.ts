@@ -1,5 +1,6 @@
 import { MaiError } from '../core/mai-protocol';
 import { sha256Hex } from '../core/sha256';
+import { PCM16_WAV_HEADER_BYTES, writePcm16WavHeader } from '../core/pcm16-wav';
 
 export const MAI_PROVIDER_AUDIO_BYTES = 24 * 1024 * 1024;
 const MAI_CHUNK_SECONDS = 180;
@@ -70,24 +71,12 @@ export async function parseMaiPcmWav(bytes: Uint8Array<ArrayBuffer>): Promise<Ma
 }
 function chunkWav(audio: MaiPcmAudio, start: number, end: number): Blob {
   const pcm = audio.pcm.subarray(start * audio.blockAlign, end * audio.blockAlign);
-  const header = new ArrayBuffer(44);
-  const view = new DataView(header);
-  for (const [offset, name] of [[0, 'RIFF'], [8, 'WAVE'], [12, 'fmt '], [36, 'data']] as const) {
-    for (let index = 0; index < name.length; index += 1) view.setUint8(offset + index, name.charCodeAt(index));
-  }
-  view.setUint32(4, 36 + pcm.length, true);
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, audio.channels, true);
-  view.setUint32(24, audio.sampleRate, true);
-  view.setUint32(28, audio.sampleRate * audio.blockAlign, true);
-  view.setUint16(32, audio.blockAlign, true);
-  view.setUint16(34, 16, true);
-  view.setUint32(40, pcm.length, true);
+  const header = new ArrayBuffer(PCM16_WAV_HEADER_BYTES);
+  writePcm16WavHeader(new DataView(header), audio.sampleRate, audio.channels, pcm.length);
   return new Blob([header, pcm], { type: 'audio/wav' });
 }
 export function splitMaiAudio(audio: MaiPcmAudio): MaiAudioChunk[] {
-  const maxFrames = Math.min(Math.floor((MAI_PROVIDER_AUDIO_BYTES - 44) / audio.blockAlign), audio.sampleRate * MAI_CHUNK_SECONDS);
+  const maxFrames = Math.min(Math.floor((MAI_PROVIDER_AUDIO_BYTES - PCM16_WAV_HEADER_BYTES) / audio.blockAlign), audio.sampleRate * MAI_CHUNK_SECONDS);
   const chunks: MaiAudioChunk[] = [];
   const pcmView = new DataView(audio.pcm.buffer, audio.pcm.byteOffset, audio.pcm.byteLength);
   for (let start = 0; start < audio.frameCount;) {

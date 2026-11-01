@@ -7,14 +7,10 @@ import { enhanceAudioTracks, getAudioEnhancementModel } from '../core/audio-enha
 import { parseEnhancementPayload, parseEnhancementTrackMetadata, parseEnhancementWorkerProgress, sameEnhancementModel, verifyEnhancementWav } from '../core/audio-enhancement-swarm-protocol';
 import type { EnhancementWorkerProgress } from '../core/audio-enhancement-swarm-protocol';
 import { encodeAudioChunk, LOCAL_MODEL_AUDIO_CHUNK_BYTES } from '../core/local-model-offscreen-protocol';
+import { base64ToBytes } from '../core/base64';
 
 type BackendEvent = { progress: EnhancementWorkerProgress } | { fieldName: string; offset: number; audio: string };
 type BackendEmit = (event: BackendEvent) => Promise<void>;
-
-/** Whole-file base64 from the trusted backend RPC (larger than one offscreen audio chunk). */
-export function decodeBase64(value: string): Uint8Array<ArrayBuffer> {
-  return Uint8Array.from(atob(value), char => char.charCodeAt(0));
-}
 
 async function prepare() {
   let descriptor = await getCachedBundleDescriptor(LOCAL_MODEL_BASE_URL);
@@ -50,8 +46,8 @@ async function transcribe(payload: { taskId: string; tracks: Array<{ lane: strin
     if (!track.originalFieldName || typeof audio[track.originalFieldName] !== 'string') throw new Error(`Original event audio is missing for ${track.lane}.`);
     return {
       trackId: track.fieldName, speakerKey: track.lane, trackLabel: track.lane, source: 'trusted-backend', mimeType: 'audio/wav',
-      blob: new Blob([decodeBase64(audio[track.fieldName])], { type: 'audio/wav' }),
-      originalBlob: new Blob([decodeBase64(audio[track.originalFieldName])], { type: 'audio/wav' }),
+      blob: new Blob([base64ToBytes(audio[track.fieldName])], { type: 'audio/wav' }),
+      originalBlob: new Blob([base64ToBytes(audio[track.originalFieldName])], { type: 'audio/wav' }),
       originalSource: 'trusted-backend-original'
     };
   });
@@ -62,7 +58,7 @@ async function enhance(value: unknown, audio: Record<string, string>, emit: Back
   const payload = parseEnhancementPayload(value);
   if (!sameEnhancementModel(payload.model, getAudioEnhancementModel())) throw new Error('Backend enhancement model identity mismatch.');
   const tracks = await Promise.all(payload.tracks.map(async track => {
-    const bytes = decodeBase64(audio[track.fieldName]);
+    const bytes = base64ToBytes(audio[track.fieldName]);
     await verifyEnhancementWav(bytes.buffer, track, track.sourceSha256);
     return { trackId: track.trackId, speakerKey: track.speakerKey, trackLabel: track.trackLabel,
       source: 'trusted-backend', mimeType: 'audio/wav', blob: new Blob([bytes], { type: 'audio/wav' }) };

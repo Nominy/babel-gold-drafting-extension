@@ -1,5 +1,6 @@
 import { isAudioEnhancementProgress, type AudioEnhancementChunk, type AudioEnhancementProgress, type AudioEnhancementResult, type AudioEnhancementTrackMetadata } from '@nominy/babel-babel-runtime';
 import type { LocalTranscriptResult } from './local-model-runtime';
+import { base64ToBytes, bytesToBase64 } from './base64';
 import { buildCanonicalTaskIdentity } from './transcript';
 import type {
   ExtensionSettings,
@@ -45,7 +46,6 @@ export interface WireCapturedAudioTrack {
   originalSource?: string;
 }
 
-const BASE64_STRING_CHUNK_BYTES = 0x8000;
 const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 function base64DecodedLength(base64: string): number {
@@ -89,35 +89,14 @@ export function encodeAudioChunk(bytes: Uint8Array): string {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength > LOCAL_MODEL_AUDIO_CHUNK_BYTES) {
     throw new TypeError(`Audio chunks must be Uint8Array values no larger than ${LOCAL_MODEL_AUDIO_CHUNK_BYTES} bytes.`);
   }
-  const nativeEncoder = (bytes as Uint8Array & { toBase64?: () => string }).toBase64;
-  if (typeof nativeEncoder === 'function') return nativeEncoder.call(bytes);
-  if (typeof globalThis.btoa !== 'function') {
-    throw new Error('This environment cannot encode base64 audio.');
-  }
-  const chunks: string[] = [];
-  for (let offset = 0; offset < bytes.length; offset += BASE64_STRING_CHUNK_BYTES) {
-    chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + BASE64_STRING_CHUNK_BYTES)));
-  }
-  return globalThis.btoa(chunks.join(''));
+  return bytesToBase64(bytes);
 }
 
 export function decodeAudioChunk(base64: string): Uint8Array<ArrayBuffer> {
   if (!isBoundedBase64Chunk(base64)) {
     throw new TypeError(`Audio chunks must be valid base64 values no larger than ${LOCAL_MODEL_AUDIO_CHUNK_BYTES} bytes.`);
   }
-  const nativeDecoder = (
-    Uint8Array as typeof Uint8Array & { fromBase64?: (value: string) => Uint8Array }
-  ).fromBase64;
-  if (typeof nativeDecoder === 'function') return nativeDecoder(base64) as Uint8Array<ArrayBuffer>;
-  if (typeof globalThis.atob !== 'function') {
-    throw new Error('This environment cannot decode base64 audio.');
-  }
-  const binary = globalThis.atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return bytes;
+  return base64ToBytes(base64);
 }
 
 interface LocalModelRequestBase {

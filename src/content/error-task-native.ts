@@ -5,6 +5,8 @@ import {
   type ErrorDiffAlignment, type ErrorDiffAudioInterval, type ErrorDiffNormalizedFields, type BabelNativePlaybackBindings
 } from '@nominy/babel-babel-runtime';
 import { isRecord, parseErrorLabelDraft, validErrorTaskCategories, type ErrorTaskIdentity, type ErrorTaskAudio } from '../core/error-task-protocol';
+import { bytesToBase64 } from '../core/base64';
+import { PCM16_WAV_HEADER_BYTES, writePcm16WavHeader } from '../core/pcm16-wav';
 
 type NativeHook = { memoizedState?: unknown; next?: NativeHook; queue?: { dispatch?: unknown } };
 type NativeFiber = { child?: NativeFiber; sibling?: NativeFiber; memoizedProps?: Record<string, unknown>; memoizedState?: NativeHook };
@@ -123,23 +125,16 @@ function encodeErrorTaskWav(buffer: AudioBuffer, range: { startSeconds: number; 
   }
   const first = Math.floor(range.startSeconds * rate), last = Math.min(buffer.length, Math.floor(range.endSeconds * rate), first + rate * 10);
   if (last <= first) throw new NativeErrorTaskError('invalid-audio', 'The selected native audio window is empty.');
-  const bytes = new Uint8Array(44 + (last - first) * 2), view = new DataView(bytes.buffer);
-  for (const [offset, text] of [[0, 'RIFF'], [8, 'WAVE'], [12, 'fmt '], [36, 'data']] as const) {
-    for (let index = 0; index < text.length; index++) bytes[offset + index] = text.charCodeAt(index);
-  }
-  view.setUint32(4, bytes.length - 8, true); view.setUint32(16, 16, true); view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true); view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true);
-  view.setUint16(32, 2, true); view.setUint16(34, 16, true); view.setUint32(40, bytes.length - 44, true);
+  const bytes = new Uint8Array(PCM16_WAV_HEADER_BYTES + (last - first) * 2), view = new DataView(bytes.buffer);
+  writePcm16WavHeader(view, rate, 1, bytes.length - PCM16_WAV_HEADER_BYTES);
   const channels = Array.from({ length: buffer.numberOfChannels }, (_, index) => buffer.getChannelData(index));
   for (let sample = first; sample < last; sample++) {
     let value = 0;
     for (const channel of channels) value += channel[sample];
     value = Math.max(-1, Math.min(1, value / channels.length));
-    view.setInt16(44 + (sample - first) * 2, Math.round(value * (value < 0 ? 32768 : 32767)), true);
+    view.setInt16(PCM16_WAV_HEADER_BYTES + (sample - first) * 2, Math.round(value * (value < 0 ? 32768 : 32767)), true);
   }
-  const chunks: string[] = [];
-  for (let offset = 0; offset < bytes.length; offset += 32768) chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 32768)));
-  return { wavBase64: btoa(chunks.join('')), startSeconds: first / rate, endSeconds: last / rate };
+  return { wavBase64: bytesToBase64(bytes), startSeconds: first / rate, endSeconds: last / rate };
 }
 
 export function registerErrorTaskNativeBridge(documentRef: Document = document): () => void {
