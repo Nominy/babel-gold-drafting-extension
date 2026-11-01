@@ -260,8 +260,8 @@ export function denoiseForActivity(samples: Float32Array, sampleRate: number): F
       else if (amount > trackedMinVar) gain[i] = limitGain(gain[i], Math.sqrt(trackedAbsVar / amount));
       else gain[i] = limitGain(gain[i], maxGain);
       const g = Math.fround(gain[i]);
-      re[i] = Math.fround(Math.fround(re[i]) * g);
-      im[i] = Math.fround(Math.fround(im[i]) * g);
+      re[i] = Math.fround(re[i] * g); // re/im bins were already rounded to FLTP above.
+      im[i] = Math.fround(im[i] * g);
     }
     for (let i = 1; i < fftLength / 2; i++) {
       re[fftLength - i] = re[i];

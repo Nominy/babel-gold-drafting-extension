@@ -162,7 +162,8 @@ function resampleFloat(samples: Float32Array, sampleRate: number, outputFrames: 
         next = f32(next + x * bank[filter + stride + j]);
       }
       value = f32(value + f32(next - value) * (1 / sourceIncr) * fraction);
-    } else if (taps >= 8) {
+    } else {
+      // makeKaiserBank always yields at least 32 taps, so the NEON path applies.
       // arm64 resample.S accumulates four fused float lanes over a multiple
       // of EIGHT taps, reduces them with two pairwise FADDP instructions,
       // and finishes the remaining taps with scalar FMADD in C. The 44.1k
@@ -185,10 +186,6 @@ function resampleFloat(samples: Float32Array, sampleRate: number, outputFrames: 
       }
       value = f32(f32(p0 + p1) + f32(p2 + p3));
       for (let j = simdTaps; j < taps; j++) {
-        value = f32(value + samples[reflect(source + j, last)] * bank[filter + j]);
-      }
-    } else {
-      for (let j = 0; j < taps; j++) {
         value = f32(value + samples[reflect(source + j, last)] * bank[filter + j]);
       }
     }
