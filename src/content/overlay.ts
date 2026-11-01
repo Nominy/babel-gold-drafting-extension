@@ -73,6 +73,13 @@ export interface DialogTask {
   reviewActionId: string;
 }
 
+/** A draft the audio guard holds until the user retries capture or continues without full audio. */
+interface PendingAudioDraft {
+  capturedJob: TranscriptJob;
+  settings: ExtensionSettings;
+  audioTracks: CapturedAudioTrack[];
+}
+
 /**
  * A dialog belongs to the task it was opened on. Search and hash are router
  * noise on live; only a different pathname or a different, non-empty published
@@ -100,6 +107,18 @@ function createElement<K extends keyof HTMLElementTagNameMap>(
     element.textContent = textContent;
   }
   return element;
+}
+
+function createButton(className: string, text: string, onClick: () => void): HTMLButtonElement {
+  const button = createElement('button', className, text);
+  button.type = 'button';
+  button.addEventListener('click', onClick);
+  return button;
+}
+
+function renderEmpty(element: HTMLElement, text: string): void {
+  element.className = 'bgd-empty bui-empty';
+  element.textContent = text;
 }
 
 function ensureStyles(): void {
@@ -158,11 +177,7 @@ export class DraftingOverlayController {
   private busy = false;
   private draftAbort: AbortController | null = null;
   private mutationBusy = false;
-  private pendingAudioDraft: {
-    capturedJob: TranscriptJob;
-    settings: ExtensionSettings;
-    audioTracks: CapturedAudioTrack[];
-  } | null = null;
+  private pendingAudioDraft: PendingAudioDraft | null = null;
 
   mount(): void {
     ensureStyles();
@@ -185,9 +200,7 @@ export class DraftingOverlayController {
       this.cancelDraft();
       this.dialogTask = null;
       if (this.overlay) this.overlay.hidden = true;
-      this.cancelTimingPanelHide();
-      if (this.button) { this.button.dataset.timingOpen = 'false'; this.button.dataset.attachedOpen = 'false'; }
-      if (this.timingPanel) this.timingPanel.dataset.open = 'false';
+      this.setTimingPanelOpen(false);
     }
     this.ensureButton();
     this.syncErrorTaskButton();
@@ -287,9 +300,7 @@ export class DraftingOverlayController {
     activity.append(createElement('div', 'bui-progress-fill'));
     activity.hidden = true;
     state.append(activity);
-    const retry = createElement('button', 'bgd-timing-retry bui-button', 'Regenerate timestamp data');
-    retry.type = 'button';
-    retry.addEventListener('click', () => {
+    const retry = createButton('bgd-timing-retry bui-button', 'Regenerate timestamp data', () => {
       void loadSettings().then(async (settings) => {
         if (settings.mode === 'simple') {
           await waitForCurrentL0Timing(captureTranscriptJob(), settings);
@@ -299,7 +310,7 @@ export class DraftingOverlayController {
         }
       }).catch((error) => {
         this.openDialog();
-        this.setStatus(error instanceof Error ? error.message : String(error), true);
+        this.showError(error);
       });
     });
     panel.addEventListener('mouseenter', () => this.cancelTimingPanelHide());
@@ -312,30 +323,32 @@ export class DraftingOverlayController {
   }
 
   private showTimingPanel(): void {
-    this.cancelTimingPanelHide();
     const panel = this.ensureTimingPanel();
     const buttonRect = this.button?.getBoundingClientRect();
     if (buttonRect) {
       panel.style.top = `${buttonRect.top}px`;
       panel.style.left = `${buttonRect.right - 1}px`;
     }
-    if (this.button) { this.button.dataset.timingOpen = 'true'; this.button.dataset.attachedOpen = 'true'; }
-    panel.dataset.open = 'true';
+    this.setTimingPanelOpen(true);
   }
 
   private scheduleTimingPanelHide(): void {
     this.cancelTimingPanelHide();
-    this.timingPanelHideTimer = window.setTimeout(() => {
-      this.timingPanelHideTimer = null;
-      if (this.button) { this.button.dataset.timingOpen = 'false'; this.button.dataset.attachedOpen = 'false'; }
-      if (this.timingPanel) this.timingPanel.dataset.open = 'false';
-    }, 180);
+    this.timingPanelHideTimer = window.setTimeout(() => this.setTimingPanelOpen(false), 180);
   }
 
   private cancelTimingPanelHide(): void {
     if (this.timingPanelHideTimer === null) return;
     window.clearTimeout(this.timingPanelHideTimer);
     this.timingPanelHideTimer = null;
+  }
+
+  /** Settles any pending hide, then opens or closes the panel and its attached button. */
+  private setTimingPanelOpen(open: boolean): void {
+    this.cancelTimingPanelHide();
+    const value = String(open);
+    if (this.button) { this.button.dataset.timingOpen = value; this.button.dataset.attachedOpen = value; }
+    if (this.timingPanel) this.timingPanel.dataset.open = value;
   }
 
   private renderTimingPanel(): void {
@@ -434,9 +447,7 @@ export class DraftingOverlayController {
     supportLink.rel = 'noopener noreferrer';
     titleRow.append(createElement('div', 'bgd-header-title bui-title', 'Gold Draft'), supportLink);
     titleWrap.append(titleRow, createElement('div', 'bgd-header-subtitle bui-subtitle', 'Generated transcript; review before saving or submitting.'));
-    const closeButton = createElement('button', 'bgd-close bui-button', 'Close');
-    closeButton.type = 'button';
-    closeButton.addEventListener('click', () => this.closeDialog());
+    const closeButton = createButton('bgd-close bui-button', 'Close', () => this.closeDialog());
     header.append(titleWrap, closeButton);
 
     const main = createElement('div', 'bgd-main bui-body');
@@ -467,13 +478,9 @@ export class DraftingOverlayController {
     main.append(statusEl, activity, audioGuardEl, summaryBlock, previewBlock);
 
     const footer = createElement('div', 'bgd-footer bui-footer');
-    const restoreButton = createElement('button', 'bgd-button bui-button', 'Restore Original');
-    restoreButton.type = 'button';
-    restoreButton.addEventListener('click', () => void this.restoreOriginal());
-    const applyButton = createElement('button', 'bgd-button bui-button', 'Apply Draft');
-    applyButton.type = 'button';
+    const restoreButton = createButton('bgd-button bui-button', 'Restore Original', () => void this.restoreOriginal());
+    const applyButton = createButton('bgd-button bui-button', 'Apply Draft', () => void this.applyDraft());
     applyButton.dataset.variant = 'primary';
-    applyButton.addEventListener('click', () => void this.applyDraft());
     footer.append(restoreButton, applyButton);
 
     dialog.append(header, main, footer);
@@ -525,6 +532,12 @@ export class DraftingOverlayController {
     this.button.setAttribute('aria-label', label);
   }
 
+  /** Shows a finished outcome on the button, then returns it to idle (successes briefly, failures longer). */
+  private flashButtonState(mode: 'done' | 'error', label: string): void {
+    this.setButtonState(mode, label);
+    window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), mode === 'done' ? 1600 : 2200);
+  }
+
   private setBusy(nextBusy: boolean): void {
     this.busy = nextBusy;
     const activity = this.overlay?.querySelector<HTMLElement>('.bgd-activity');
@@ -550,6 +563,10 @@ export class DraftingOverlayController {
       this.statusEl.textContent = message;
       this.statusEl.dataset.error = isError ? 'true' : 'false';
     }
+  }
+
+  private showError(error: unknown): void {
+    this.setStatus(error instanceof Error ? error.message : String(error), true);
   }
 
   private clearAudioGuard(): void {
@@ -581,27 +598,19 @@ export class DraftingOverlayController {
       '',
       `${problem} Audio cues may miss laughter or other events if the draft starts now.`
     );
-    const actions = createElement('div', 'bgd-audio-actions bui-row');
-    const retryButton = createElement('button', 'bgd-button bui-button', 'Retry Audio');
-    retryButton.type = 'button';
-    retryButton.dataset.bgdAudioAction = 'retry';
-    retryButton.addEventListener('click', () => void this.retryPendingAudioCapture());
-
-    actions.append(retryButton);
-
+    const choices: Array<[action: string, label: string, run: () => Promise<void>]> = [
+      ['retry', 'Retry Audio', () => this.retryPendingAudioCapture()]
+    ];
     if (issue.kind === 'partial' && audioTracks.length) {
-      const usePartialButton = createElement('button', 'bgd-button bui-button', 'Use Captured Audio');
-      usePartialButton.type = 'button';
-      usePartialButton.dataset.bgdAudioAction = 'use-partial';
-      usePartialButton.addEventListener('click', () => void this.continuePendingDraft('captured-audio'));
-      actions.append(usePartialButton);
+      choices.push(['use-partial', 'Use Captured Audio', () => this.continuePendingDraft('captured-audio')]);
     }
-
-    const textOnlyButton = createElement('button', 'bgd-button bui-button', 'Continue Text Only');
-    textOnlyButton.type = 'button';
-    textOnlyButton.dataset.bgdAudioAction = 'text-only';
-    textOnlyButton.addEventListener('click', () => void this.continuePendingDraft('text-only'));
-    actions.append(textOnlyButton);
+    choices.push(['text-only', 'Continue Text Only', () => this.continuePendingDraft('text-only')]);
+    const actions = createElement('div', 'bgd-audio-actions bui-row');
+    actions.append(...choices.map(([action, label, run]) => {
+      const button = createButton('bgd-button bui-button', label, () => void run());
+      button.dataset.bgdAudioAction = action;
+      return button;
+    }));
 
     this.audioGuardEl.hidden = false;
     this.audioGuardEl.replaceChildren(message, actions);
@@ -630,8 +639,7 @@ export class DraftingOverlayController {
     }
 
     if (!this.state.capturedJob) {
-      this.summaryEl.className = 'bgd-empty bui-empty';
-      this.summaryEl.textContent = 'No transcript captured yet.';
+      renderEmpty(this.summaryEl, 'No transcript captured yet.');
       return;
     }
 
@@ -679,22 +687,19 @@ export class DraftingOverlayController {
     const captured = this.state.capturedJob;
     const draft = this.state.draftResponse;
     if (!captured) {
-      this.previewEl.className = 'bgd-empty bui-empty';
-      this.previewEl.textContent = 'The diff will appear here after generation.';
+      renderEmpty(this.previewEl, 'The diff will appear here after generation.');
       return;
     }
 
     const sourceRows = draft ? draft.draftRows : this.streamedRows;
     if (!sourceRows.length) {
-      this.previewEl.className = 'bgd-empty bui-empty';
-      this.previewEl.textContent = 'Waiting for the first completed row...';
+      renderEmpty(this.previewEl, 'Waiting for the first completed row...');
       return;
     }
 
     const diffItems = buildDiffPreviewItems(captured.rows, sourceRows);
     if (!diffItems.length) {
-      this.previewEl.className = 'bgd-empty bui-empty';
-      this.previewEl.textContent = draft ? 'No row text changed.' : 'Completed rows have no visible text changes yet.';
+      renderEmpty(this.previewEl, draft ? 'No row text changed.' : 'Completed rows have no visible text changes yet.');
       return;
     }
 
@@ -709,17 +714,14 @@ export class DraftingOverlayController {
       card.append(top);
 
       const diffView = createElement('div', 'bgd-diff-view bui-diff');
-      const beforePane = createElement('div', 'bgd-diff-pane bui-diff-pane');
-      beforePane.append(
-        createElement('div', 'bgd-diff-label bui-diff-label', 'Before'),
-        createElement('div', 'bgd-diff-content bui-diff-text', item.before || '(empty)')
-      );
-      const afterPane = createElement('div', 'bgd-diff-pane bui-diff-pane');
-      afterPane.append(
-        createElement('div', 'bgd-diff-label bui-diff-label', 'After'),
-        createElement('div', 'bgd-diff-content bui-diff-text', item.after || '(empty)')
-      );
-      diffView.append(beforePane, afterPane);
+      for (const [label, text] of [['Before', item.before], ['After', item.after]]) {
+        const pane = createElement('div', 'bgd-diff-pane bui-diff-pane');
+        pane.append(
+          createElement('div', 'bgd-diff-label bui-diff-label', label),
+          createElement('div', 'bgd-diff-content bui-diff-text', text || '(empty)')
+        );
+        diffView.append(pane);
+      }
       card.append(diffView);
 
       if (item.warnings.length) {
@@ -810,8 +812,7 @@ export class DraftingOverlayController {
         capturedJob = await this.runL0Replacement(capturedJob, settings);
         this.state.capturedJob = capturedJob;
         if (!shouldRunGoldLlmAfterL0(settings)) {
-          this.setButtonState('done', settings.mode === 'local' ? 'Local Ensemble Draft Ready' : settings.mode === 'simple' ? 'Cloud Draft Ready' : 'L0 Replacement Ready');
-          window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 1600);
+          this.flashButtonState('done', settings.mode === 'local' ? 'Local Ensemble Draft Ready' : settings.mode === 'simple' ? 'Cloud Draft Ready' : 'L0 Replacement Ready');
           return;
         }
         this.state.draftResponse = null;
@@ -825,16 +826,7 @@ export class DraftingOverlayController {
       }
       if (settings.audioInputEnabled) capturedJob = await this.prepareSelectedAudio(capturedJob);
       const audioTracks = settings.audioInputEnabled ? await this.captureAudioTracksWithStatus() : [];
-      const audioIssue = settings.audioInputEnabled ? assessAudioCaptureForDrafting(capturedJob, audioTracks) : null;
-      this.requireCurrentTask(capturedJob);
-      if (audioIssue) {
-        this.showAudioGuard(capturedJob, settings, audioTracks, audioIssue);
-        this.setButtonState('error', 'Audio Capture Needs Review');
-        window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 2200);
-        return;
-      }
-
-      await this.generateDraftFromCapture(capturedJob, settings, audioTracks);
+      await this.draftUnlessAudioNeedsReview(capturedJob, settings, audioTracks);
     } catch (error) {
       this.failDraft(controller.signal, error);
     } finally {
@@ -853,9 +845,24 @@ export class DraftingOverlayController {
   /** A cancelled draft leaves the dialog to its successor; otherwise surface the failure. */
   private failDraft(signal: AbortSignal | undefined, error: unknown): void {
     if (signal?.aborted) return;
-    this.setStatus(error instanceof Error ? error.message : String(error), true);
-    this.setButtonState('error', 'Draft Failed');
-    window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 2200);
+    this.showError(error);
+    this.flashButtonState('error', 'Draft Failed');
+  }
+
+  /** Holds a draft whose speaker-lane audio is incomplete for review; otherwise streams it. */
+  private async draftUnlessAudioNeedsReview(
+    capturedJob: TranscriptJob,
+    settings: ExtensionSettings,
+    audioTracks: CapturedAudioTrack[]
+  ): Promise<void> {
+    const audioIssue = settings.audioInputEnabled ? assessAudioCaptureForDrafting(capturedJob, audioTracks) : null;
+    this.requireCurrentTask(capturedJob);
+    if (audioIssue) {
+      this.showAudioGuard(capturedJob, settings, audioTracks, audioIssue);
+      this.flashButtonState('error', 'Audio Capture Needs Review');
+      return;
+    }
+    await this.generateDraftFromCapture(capturedJob, settings, audioTracks);
   }
 
   private settleDraft(signal: AbortSignal | undefined): void {
@@ -1064,56 +1071,38 @@ export class DraftingOverlayController {
     this.setStatus(
       `Draft ready. ${draftResponse.summary.rewrittenRows} rewritten, ${draftResponse.summary.failedRows} failed fallback rows.`
     );
-    this.setButtonState('done', 'Draft Ready');
-    window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 1600);
+    this.flashButtonState('done', 'Draft Ready');
   }
 
-  private async retryPendingAudioCapture(): Promise<void> {
-    const pending = this.pendingAudioDraft;
-    if (!pending) {
-      this.setStatus('No pending audio capture to retry.', true);
-      return;
-    }
-    const signal = this.draftAbort?.signal;
-
-    try {
-      this.setBusy(true);
-      this.setButtonState('loading', 'Retrying audio...');
+  private retryPendingAudioCapture(): Promise<void> {
+    return this.runPendingDraft('No pending audio capture to retry.', 'Retrying audio...', async (pending) => {
       pending.capturedJob = await this.prepareSelectedAudio(pending.capturedJob);
       const audioTracks = await this.captureAudioTracksWithStatus();
-      this.requireCurrentTask(pending.capturedJob);
-      const audioIssue = assessAudioCaptureForDrafting(pending.capturedJob, audioTracks);
-      if (audioIssue) {
-        this.showAudioGuard(pending.capturedJob, pending.settings, audioTracks, audioIssue);
-        this.setButtonState('error', 'Audio Capture Needs Review');
-        window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 2200);
-        return;
-      }
-
-      await this.generateDraftFromCapture(pending.capturedJob, pending.settings, audioTracks);
-    } catch (error) {
-      this.failDraft(signal, error);
-    } finally {
-      this.settleDraft(signal);
-    }
+      await this.draftUnlessAudioNeedsReview(pending.capturedJob, pending.settings, audioTracks);
+    });
   }
 
-  private async continuePendingDraft(mode: 'captured-audio' | 'text-only'): Promise<void> {
+  private continuePendingDraft(mode: 'captured-audio' | 'text-only'): Promise<void> {
+    return this.runPendingDraft('No pending draft to continue.', 'Generating...', (pending) =>
+      this.generateDraftFromCapture(pending.capturedJob, pending.settings, mode === 'captured-audio' ? pending.audioTracks : []));
+  }
+
+  /** Resumes the draft held by the audio guard under the current draft's cancellation signal. */
+  private async runPendingDraft(
+    missingMessage: string,
+    loadingLabel: string,
+    run: (pending: PendingAudioDraft) => Promise<void>
+  ): Promise<void> {
     const pending = this.pendingAudioDraft;
     if (!pending) {
-      this.setStatus('No pending draft to continue.', true);
+      this.setStatus(missingMessage, true);
       return;
     }
     const signal = this.draftAbort?.signal;
-
     try {
       this.setBusy(true);
-      this.setButtonState('loading', 'Generating...');
-      await this.generateDraftFromCapture(
-        pending.capturedJob,
-        pending.settings,
-        mode === 'captured-audio' ? pending.audioTracks : []
-      );
+      this.setButtonState('loading', loadingLabel);
+      await run(pending);
     } catch (error) {
       this.failDraft(signal, error);
     } finally {
@@ -1131,11 +1120,10 @@ export class DraftingOverlayController {
     await this.runMutation(this.state.capturedJob, async (capturedJob) => {
       const result = await applyDraftRows(draftResponse.draftRows, capturedJob);
       this.setStatus(`Applied draft to ${result.appliedCount} rows.`);
-      this.setButtonState('done', 'Applied');
+      this.flashButtonState('done', 'Applied');
       this.mutationBusy = false;
       this.setBusy(false);
       this.closeDialog();
-      window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 1600);
     });
   }
 
@@ -1147,8 +1135,7 @@ export class DraftingOverlayController {
     await this.runMutation(this.state.capturedJob, async (capturedJob) => {
       const result = await restoreCapturedRows(capturedJob, captureTranscriptJob());
       this.setStatus(`Restored ${result.appliedCount} original rows.`);
-      this.setButtonState('done', 'Restored');
-      window.setTimeout(() => this.setButtonState('idle', 'Gold Draft'), 1600);
+      this.flashButtonState('done', 'Restored');
     });
   }
 
@@ -1159,7 +1146,7 @@ export class DraftingOverlayController {
       this.setBusy(true);
       await mutate(capturedJob);
     } catch (error) {
-      this.setStatus(error instanceof Error ? error.message : String(error), true);
+      this.showError(error);
     } finally {
       this.mutationBusy = false;
       this.setBusy(false);
