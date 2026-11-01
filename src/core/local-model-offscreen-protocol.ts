@@ -63,6 +63,12 @@ function isBoundedBase64Chunk(value: unknown): value is string {
   );
 }
 
+/** Chunk `chunkIndex` of a `totalBytes` transfer: every chunk but the last carries LOCAL_MODEL_AUDIO_CHUNK_BYTES. */
+function isChunkPayload(value: unknown, chunkIndex: number, totalBytes: number): value is string {
+  return isBoundedBase64Chunk(value) &&
+    base64DecodedLength(value) === Math.min(LOCAL_MODEL_AUDIO_CHUNK_BYTES, totalBytes - chunkIndex * LOCAL_MODEL_AUDIO_CHUNK_BYTES);
+}
+
 export function encodeAudioChunk(bytes: Uint8Array): string {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength > LOCAL_MODEL_AUDIO_CHUNK_BYTES) {
     throw new TypeError(`Audio chunks must be Uint8Array values no larger than ${LOCAL_MODEL_AUDIO_CHUNK_BYTES} bytes.`);
@@ -289,7 +295,8 @@ export type LocalModelSuccessResponse =
   | LocalModelDownloadSuccessResponse
   | LocalModelReleaseSuccessResponse;
 
-export type LocalModelErrorCode = 'invalid-request' | 'offscreen-unavailable' | 'inference-failed' | 'timing-unavailable';
+const LOCAL_MODEL_ERROR_CODES = ['invalid-request', 'offscreen-unavailable', 'inference-failed', 'timing-unavailable'] as const;
+export type LocalModelErrorCode = typeof LOCAL_MODEL_ERROR_CODES[number];
 
 export interface LocalModelFailureResponse extends LocalModelResponseBase {
   ok: false;
@@ -310,8 +317,25 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
 function isFiniteNumberOrNull(value: unknown): value is number | null {
-  return value === null || (typeof value === 'number' && Number.isFinite(value));
+  return value === null || isFiniteNumber(value);
+}
+
+function isSha256Hex(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+}
+
+function hasOnlyKeys(value: object, keys: readonly string[]): boolean {
+  return Object.keys(value).every((key) => keys.includes(key));
+}
+
+/** A word or row span: text with finite start/end seconds. */
+function isTimedText(value: unknown): value is Record<string, unknown> & { text: string; startSeconds: number; endSeconds: number } {
+  return isRecord(value) && typeof value.text === 'string' && isFiniteNumber(value.startSeconds) && isFiniteNumber(value.endSeconds);
 }
 
 function isTranscriptRow(value: unknown): value is TranscriptRow {
@@ -368,29 +392,19 @@ function hasValidEnvelope(value: Record<string, unknown>): boolean {
 }
 
 function isUploadRequest(value: Record<string, unknown>): value is Record<string, unknown> & LocalModelUploadRequest {
-  if (
-    typeof value.transferId !== 'string' ||
-    value.transferId.length === 0 ||
-    !Number.isInteger(value.chunkIndex) ||
-    !Number.isInteger(value.chunkCount) ||
-    !Number.isSafeInteger(value.totalBytes) ||
-    typeof value.mimeType !== 'string' ||
-    !isBoundedBase64Chunk(value.dataBase64)
-  ) {
+  if (!isNonEmptyString(value.transferId) || !Number.isInteger(value.chunkIndex) ||
+      !Number.isSafeInteger(value.totalBytes) || typeof value.mimeType !== 'string') {
     return false;
   }
   const chunkIndex = value.chunkIndex as number;
-  const chunkCount = value.chunkCount as number;
   const totalBytes = value.totalBytes as number;
-  const decodedBytes = base64DecodedLength(value.dataBase64);
-  // Chunks are index-addressed so the host can assemble pipelined uploads in
-  // order; every chunk but the last carries exactly LOCAL_MODEL_AUDIO_CHUNK_BYTES.
+  // Chunks are index-addressed so the host can assemble pipelined uploads in order.
   return (
     chunkIndex >= 0 &&
-    chunkIndex < chunkCount &&
+    chunkIndex < (value.chunkCount as number) &&
     totalBytes >= 0 &&
-    chunkCount === Math.max(1, Math.ceil(totalBytes / LOCAL_MODEL_AUDIO_CHUNK_BYTES)) &&
-    decodedBytes === Math.min(LOCAL_MODEL_AUDIO_CHUNK_BYTES, totalBytes - chunkIndex * LOCAL_MODEL_AUDIO_CHUNK_BYTES)
+    value.chunkCount === Math.max(1, Math.ceil(totalBytes / LOCAL_MODEL_AUDIO_CHUNK_BYTES)) &&
+    isChunkPayload(value.dataBase64, chunkIndex, totalBytes)
   );
 }
 
@@ -457,9 +471,9 @@ export function isLocalModelEnhancementProgress(
   request?: LocalModelEnhanceAudioRequest
 ): value is LocalModelEnhancementProgressMessage {
   if (!isProgressEnvelope(value, 'enhancement-progress', 'enhanceAudio', target) ||
-    Object.keys(value).some((key) => !['type', 'version', 'target', 'event', 'operation', 'requestId', 'taskId', 'progress'].includes(key)) ||
+    !hasOnlyKeys(value, ['type', 'version', 'target', 'event', 'operation', 'requestId', 'taskId', 'progress']) ||
     !isAudioEnhancementProgress(value.progress) ||
-    Object.keys(value.progress).some((key) => !['phase', 'trackId', 'trackIndex', 'trackCount', 'completedChunks', 'totalChunks', 'backend', 'backendReason'].includes(key))) {
+    !hasOnlyKeys(value.progress, ['phase', 'trackId', 'trackIndex', 'trackCount', 'completedChunks', 'totalChunks', 'backend', 'backendReason'])) {
     return false;
   }
   return request === undefined || (
@@ -472,48 +486,25 @@ export function isLocalModelEnhancementProgress(
 function isTimingReceipt(value: unknown): value is L0TimingReceipt {
   return (
     isRecord(value) &&
-    Object.keys(value).every((key) => key === 'taskId' || key === 'tracks') &&
+    hasOnlyKeys(value, ['taskId', 'tracks']) &&
     typeof value.taskId === 'string' &&
     Array.isArray(value.tracks) &&
-    value.tracks.every(
-      (track) =>
-        isRecord(track) &&
-        Object.keys(track).every((key) => key === 'lane' || key === 'tokens') &&
-        typeof track.lane === 'string' &&
-        Array.isArray(track.tokens) &&
-        track.tokens.every(
-          (token) =>
-            isRecord(token) &&
-            typeof token.id === 'string' &&
-            typeof token.text === 'string' &&
-            typeof token.startSeconds === 'number' &&
-            Number.isFinite(token.startSeconds) &&
-            typeof token.endSeconds === 'number' &&
-            Number.isFinite(token.endSeconds)
-        )
-    )
+    value.tracks.every((track) =>
+      isRecord(track) &&
+      hasOnlyKeys(track, ['lane', 'tokens']) &&
+      typeof track.lane === 'string' &&
+      Array.isArray(track.tokens) &&
+      track.tokens.every((token) => isTimedText(token) && typeof token.id === 'string'))
   );
 }
 
 function isDraftResult(value: unknown): value is L0DraftResponse {
-  if (
-    !isRecord(value) ||
-    !Array.isArray(value.rows) ||
-    !isRecord(value.summary) ||
-    !isRecord(value.models)
-  ) {
-    return false;
-  }
-  return value.rows.every(
-    (row) =>
-      isRecord(row) &&
-      typeof row.id === 'string' &&
-      typeof row.lane === 'string' &&
-      typeof row.startSeconds === 'number' &&
-      Number.isFinite(row.startSeconds) &&
-      typeof row.endSeconds === 'number' &&
-      Number.isFinite(row.endSeconds) &&
-      typeof row.text === 'string'
+  return (
+    isRecord(value) &&
+    Array.isArray(value.rows) &&
+    isRecord(value.summary) &&
+    isRecord(value.models) &&
+    value.rows.every((row) => isTimedText(row) && typeof row.id === 'string' && typeof row.lane === 'string')
   );
 }
 
@@ -534,10 +525,7 @@ export function isLocalModelOffscreenResponse(
   if (!value.ok) {
     return (
       isRecord(value.error) &&
-      (value.error.code === 'invalid-request' ||
-        value.error.code === 'offscreen-unavailable' ||
-        value.error.code === 'timing-unavailable' ||
-        value.error.code === 'inference-failed') &&
+      (LOCAL_MODEL_ERROR_CODES as readonly unknown[]).includes(value.error.code) &&
       typeof value.error.name === 'string' &&
       isNonEmptyString(value.error.message)
     );
@@ -556,47 +544,42 @@ export function isLocalModelOffscreenResponse(
   if (request.operation === 'download') {
     const chunk = value.result;
     return isRecord(chunk) && chunk.type === 'audio-chunk' && typeof chunk.trackId === 'string' &&
-      chunk.chunkIndex === request.chunkIndex && Number.isSafeInteger(chunk.chunkCount) &&
+      chunk.chunkIndex === request.chunkIndex &&
       Number.isSafeInteger(chunk.totalBytes) && (chunk.totalBytes as number) > 0 &&
       chunk.chunkCount === Math.ceil((chunk.totalBytes as number) / LOCAL_MODEL_AUDIO_CHUNK_BYTES) &&
-      (chunk.chunkCount as number) > request.chunkIndex && isBoundedBase64Chunk(chunk.dataBase64) &&
-      base64DecodedLength(chunk.dataBase64) === Math.min(LOCAL_MODEL_AUDIO_CHUNK_BYTES,
-        (chunk.totalBytes as number) - request.chunkIndex * LOCAL_MODEL_AUDIO_CHUNK_BYTES);
+      (chunk.chunkCount as number) > request.chunkIndex &&
+      isChunkPayload(chunk.dataBase64, request.chunkIndex, chunk.totalBytes as number);
   }
   if (request.operation === 'enhanceAudio') {
     const result = value.result;
     return isRecord(result) && result.ok === true && (result.provider === 'browser-local' || result.provider === 'swarm') &&
-      Object.keys(value).every((key) => ['type', 'version', 'requestId', 'operation', 'ok', 'result'].includes(key)) &&
-      result.taskId === request.taskId && isNonEmptyString(result.model) &&
-      typeof result.modelSha256 === 'string' && /^[a-f0-9]{64}$/.test(result.modelSha256) &&
-      Object.keys(result).every((key) => ['ok', 'provider', 'taskId', 'model', 'modelSha256', 'tracks', 'cacheStatus', 'cacheMessage'].includes(key)) &&
+      hasOnlyKeys(value, ['type', 'version', 'requestId', 'operation', 'ok', 'result']) &&
+      result.taskId === request.taskId && isNonEmptyString(result.model) && isSha256Hex(result.modelSha256) &&
+      hasOnlyKeys(result, ['ok', 'provider', 'taskId', 'model', 'modelSha256', 'tracks', 'cacheStatus', 'cacheMessage']) &&
       (result.cacheStatus === undefined || result.cacheStatus === 'hit' || result.cacheStatus === 'stored' || result.cacheStatus === 'unavailable') &&
-      (result.cacheMessage === undefined || typeof result.cacheMessage === 'string' && result.cacheMessage.trim().length > 0) &&
-      (result.cacheMessage === undefined || result.cacheStatus === 'unavailable') &&
-      (result.cacheStatus !== 'unavailable' || typeof result.cacheMessage === 'string' && result.cacheMessage.trim().length > 0) &&
+      // Exactly an unavailable cache carries its non-blank reason.
+      (result.cacheStatus === 'unavailable'
+        ? typeof result.cacheMessage === 'string' && result.cacheMessage.trim().length > 0
+        : result.cacheMessage === undefined) &&
       Array.isArray(result.tracks) && result.tracks.length === request.audioTracks.length &&
       result.tracks.every((track, index) => isRecord(track) && track.trackId === request.audioTracks[index].trackId &&
-        Object.keys(track).every((key) => ['trackId', 'speakerKey', 'trackLabel', 'mimeType', 'sampleRate', 'frameCount', 'sourceSha256', 'wavSha256', 'totalBytes', 'chunkCount', 'audioTransferId'].includes(key)) &&
+        hasOnlyKeys(track, ['trackId', 'speakerKey', 'trackLabel', 'mimeType', 'sampleRate', 'frameCount', 'sourceSha256', 'wavSha256', 'totalBytes', 'chunkCount', 'audioTransferId']) &&
         typeof track.speakerKey === 'string' && typeof track.trackLabel === 'string' && track.mimeType === 'audio/wav' &&
         Number.isSafeInteger(track.sampleRate) && (track.sampleRate as number) > 0 &&
         Number.isSafeInteger(track.frameCount) && (track.frameCount as number) > 0 &&
-        typeof track.sourceSha256 === 'string' && /^[a-f0-9]{64}$/.test(track.sourceSha256) &&
-        typeof track.wavSha256 === 'string' && /^[a-f0-9]{64}$/.test(track.wavSha256) &&
+        isSha256Hex(track.sourceSha256) && isSha256Hex(track.wavSha256) &&
         track.totalBytes === 44 + (track.frameCount as number) * 2 &&
         track.chunkCount === Math.ceil((track.totalBytes as number) / LOCAL_MODEL_AUDIO_CHUNK_BYTES) &&
         isNonEmptyString(track.audioTransferId));
   }
   if (request.operation === 'sampleTest') {
+    // Options validates the complete current-bundle execution proof before marking it tested.
     const result = value.result;
     return isRecord(result) && typeof result.text === 'string' &&
-      typeof result.durationSeconds === 'number' && Number.isFinite(result.durationSeconds) &&
+      isFiniteNumber(result.durationSeconds) &&
       result.durationSeconds >= 0 && result.durationSeconds <= request.maxDurationSeconds &&
-      Array.isArray(result.tokens) && result.tokens.every(token => isRecord(token) &&
-        typeof token.text === 'string' && typeof token.startSeconds === 'number' &&
-        Number.isFinite(token.startSeconds) && typeof token.endSeconds === 'number' &&
-        Number.isFinite(token.endSeconds) && token.startSeconds >= 0 &&
-        token.endSeconds >= token.startSeconds);
-    // Options validates the complete current-bundle execution proof before marking it tested.
+      Array.isArray(result.tokens) && result.tokens.every(token => isTimedText(token) &&
+        token.startSeconds >= 0 && token.endSeconds >= token.startSeconds);
   }
   if (request.operation === 'timing') {
     return isTimingReceipt(value.result) && value.result.taskId === buildCanonicalTaskIdentity(request.job);
