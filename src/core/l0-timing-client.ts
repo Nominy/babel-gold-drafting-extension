@@ -4,6 +4,7 @@ import { assertL0WavAudio, type PreparedL0Track } from './l0-client';
 import { buildCanonicalTaskIdentity } from './transcript';
 import { isSha256Hex } from './sha256';
 import { sleepUnlessAborted } from './sleep';
+import { emitL0QueueStatus } from './l0-queue-status';
 import {
   L0_TIMING_TOKEN_MESSAGE_TYPE,
   L0_TIMING_TOKEN_VERSION,
@@ -241,14 +242,6 @@ export function getL0QueueEndpoint(settings: ExtensionSettings, requestId: strin
   return `${normalizeL0CustomBaseUrl(settings.l0CustomBaseUrl)}${L0_QUEUE_PATH}/${encodeURIComponent(requestId)}`;
 }
 
-function emitQueueStatus(callbacks: L0TimingRequestCallbacks, status: L0TimingQueueStatus): void {
-  try {
-    callbacks.onQueueStatus?.(status);
-  } catch {
-    // Queue presentation is observational and must never affect transcription.
-  }
-}
-
 function parseQueueStatus(payload: unknown, requestId: string): L0TimingQueueStatus | null {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload) || !('requestId' in payload) || !('status' in payload)) {
     return null;
@@ -305,11 +298,11 @@ async function pollQueueStatus(
         return;
       }
       if (response.status === 404) {
-        emitQueueStatus(callbacks, { requestId, status: 'preparing' });
+        emitL0QueueStatus(callbacks, { requestId, status: 'preparing' });
       } else if (response.ok) {
         const status = parseQueueStatus(await parseResponsePayload(response), requestId);
         if (status) {
-          emitQueueStatus(callbacks, status);
+          emitL0QueueStatus(callbacks, status);
         }
       }
     } catch {

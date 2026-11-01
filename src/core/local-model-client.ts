@@ -1,6 +1,7 @@
 import type { AudioEnhancementChunk, AudioEnhancementProgress, AudioEnhancementResult } from '@nominy/babel-babel-runtime';
-import type { L0TimingRequestCallbacks, L0TimingQueueStatus } from './l0-timing-client';
+import type { L0TimingRequestCallbacks } from './l0-timing-client';
 import { buildCanonicalTaskIdentity } from './transcript';
+import { emitL0QueueStatus } from './l0-queue-status';
 import {
   LOCAL_MODEL_AUDIO_CHUNK_BYTES,
   LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
@@ -90,17 +91,6 @@ function defaultProgressSubscriber(listener: (message: unknown) => void): () => 
   };
   runtime.onMessage.addListener(handleMessage);
   return () => runtime.onMessage.removeListener(handleMessage);
-}
-
-function emitQueueStatus(
-  callbacks: L0TimingRequestCallbacks | undefined,
-  status: L0TimingQueueStatus
-): void {
-  try {
-    callbacks?.onQueueStatus?.(status);
-  } catch {
-    // Queue status is observational; callback failures must not abort inference.
-  }
 }
 
 export function createLocalModelClient(
@@ -313,7 +303,7 @@ export function createLocalModelClient(
       callbacks?: L0TimingRequestCallbacks
     ): Promise<L0TimingReceipt> {
       const requestId = nextRequestId('timing');
-      emitQueueStatus(callbacks, { requestId, status: 'preparing' });
+      emitL0QueueStatus(callbacks, { requestId, status: 'preparing' });
       const transferIds: string[] = [];
       const disposeProgress = subscribeProgress(message => {
         if (!isLocalModelTimingProgress(message, 'content') ||
@@ -327,9 +317,9 @@ export function createLocalModelClient(
           job,
           audioTracks: await uploadCapturedAudioTracks(audioTracks, 'timing', transferIds)
         };
-        emitQueueStatus(callbacks, { requestId, status: 'running', position: 0, queuedCount: 0 });
+        emitL0QueueStatus(callbacks, { requestId, status: 'running', position: 0, queuedCount: 0 });
         const result = await request<L0TimingReceipt>(message);
-        emitQueueStatus(callbacks, { requestId, status: 'completed', position: 0, queuedCount: 0 });
+        emitL0QueueStatus(callbacks, { requestId, status: 'completed', position: 0, queuedCount: 0 });
         return result;
       } catch (error) {
         // A failure halfway through paired selected/original upload must not retain large orphaned buffers.
