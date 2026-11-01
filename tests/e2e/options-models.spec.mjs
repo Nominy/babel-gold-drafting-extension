@@ -19,7 +19,7 @@ async function openOptions(babel) {
 }
 async function install(options) {
   await download(options).click();
-  await expect(options.locator(STATUS)).toContainText('Download complete and verified.', { timeout: 120_000 });
+  await expect(options.locator(STATUS)).toContainText('Installation complete and verified; audio test not yet run.', { timeout: 120_000 });
   await expect(remove(options)).toBeEnabled();
 }
 async function cachesIn(options) {
@@ -133,7 +133,7 @@ test.describe('Gold actual options, cache, and offscreen controls', () => {
     await expect(sample(options)).toBeDisabled();
     await expect(options.locator('#localModelsEnabled')).not.toBeChecked();
     await options.reload();
-    await expect(options.locator(STATUS)).toContainText('Not downloaded');
+    await expect(options.locator(STATUS)).toContainText('Not installed.');
     await options.close();
   });
 
