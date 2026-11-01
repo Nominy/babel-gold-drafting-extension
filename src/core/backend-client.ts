@@ -57,7 +57,7 @@ function getErrorMessage(status: number, payload: unknown): string {
 
 function createRequestFormData(
   payload: GenerateDraftRequest | BrokerTranscribeSegmentRequest | BrokerRedistributeTextRequest,
-  audioTracks: CapturedAudioTrack[] = []
+  audioTracks: CapturedAudioTrack[]
 ): FormData {
   const body = new FormData();
   body.set('payload', JSON.stringify(payload));
@@ -77,15 +77,28 @@ function createRequestFormData(
   return body;
 }
 
-async function parseObjectResponse<T>(response: Response): Promise<T> {
-  const payload = await parseJsonResponse(response);
+async function postFormJson<T>(
+  endpointUrl: string,
+  payload: GenerateDraftRequest | BrokerTranscribeSegmentRequest | BrokerRedistributeTextRequest,
+  audioTracks: CapturedAudioTrack[],
+  signal?: AbortSignal
+): Promise<T> {
+  const response = await fetch(endpointUrl, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json'
+    },
+    body: createRequestFormData(payload, audioTracks),
+    signal
+  });
+  const body = await parseJsonResponse(response);
   if (!response.ok) {
-    throw new Error(getErrorMessage(response.status, payload));
+    throw new Error(getErrorMessage(response.status, body));
   }
-  if (!payload || typeof payload !== 'object') {
+  if (!body || typeof body !== 'object') {
     throw new Error('Backend returned non-JSON payload.');
   }
-  return payload as T;
+  return body as T;
 }
 
 function getBrokerRequestTimeoutMs(options: BrokerRequestOptions | undefined, fallbackMs: number): number {
@@ -107,24 +120,10 @@ async function fetchBrokerJsonResponse<T>(
   }, timeoutMs);
 
   try {
-    const response = await fetch(endpointUrl, {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json'
-      },
-      body: createRequestFormData(payload, audioTracks),
-      signal: controller.signal
-    });
-
-    return await parseObjectResponse<T>(response);
+    return await postFormJson<T>(endpointUrl, payload, audioTracks, controller.signal);
   } catch (error) {
-    if (controller.signal.aborted) {
-      const reason = (controller.signal as AbortSignal & { reason?: unknown }).reason;
-      throw reason instanceof Error
-        ? reason
-        : new Error(`Gold Drafting broker request to ${endpointUrl} timed out after ${timeoutMs}ms.`);
-    }
-    throw error;
+    // The only abort is the timeout above, whose reason names the endpoint.
+    throw controller.signal.aborted ? controller.signal.reason : error;
   } finally {
     clearTimeout(timeoutId);
   }
@@ -158,26 +157,6 @@ export async function redistributeTextWithBroker(
     audioTracks,
     getBrokerRequestTimeoutMs(options, BROKER_REDISTRIBUTE_TIMEOUT_MS)
   );
-}
-
-async function reconcileDraftWithFormPayload(
-  backendBaseUrl: string,
-  payload: GenerateDraftRequest,
-  audioTracks: CapturedAudioTrack[] = [],
-  signal?: AbortSignal
-): Promise<GenerateDraftResponse> {
-  const body = createRequestFormData(payload, audioTracks);
-
-  const response = await fetch(getEndpointUrl(backendBaseUrl, '/api/draft/generate'), {
-    method: 'POST',
-    headers: {
-      Accept: 'application/json'
-    },
-    body,
-    signal
-  });
-
-  return parseObjectResponse<GenerateDraftResponse>(response);
 }
 
 function normalizeError(error: unknown): Error {
@@ -214,7 +193,7 @@ async function reconcileDraftSession(
   payload: GenerateDraftRequest,
   handlers: GenerateDraftStreamHandlers,
   streamError: Error,
-  audioTracks: CapturedAudioTrack[] = [],
+  audioTracks: CapturedAudioTrack[],
   signal?: AbortSignal
 ): Promise<GenerateDraftResponse> {
   let lastError = streamError;
@@ -229,7 +208,9 @@ async function reconcileDraftSession(
 
     try {
       signal?.throwIfAborted();
-      const response = await reconcileDraftWithFormPayload(backendBaseUrl, payload, audioTracks, signal);
+      const response = await postFormJson<GenerateDraftResponse>(
+        getEndpointUrl(backendBaseUrl, '/api/draft/generate'), payload, audioTracks, signal
+      );
       signal?.throwIfAborted();
       return response;
     } catch (error) {
@@ -249,7 +230,7 @@ async function generateDraftStreamCore(
   backendBaseUrl: string,
   payload: GenerateDraftRequest,
   handlers: GenerateDraftStreamHandlers,
-  audioTracks: CapturedAudioTrack[] = [],
+  audioTracks: CapturedAudioTrack[],
   signal?: AbortSignal
 ): Promise<GenerateDraftResponse> {
   signal?.throwIfAborted();
