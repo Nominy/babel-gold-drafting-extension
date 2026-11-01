@@ -1,6 +1,6 @@
 import { MaiError } from '../core/mai-protocol';
 import { sha256Hex } from '../core/sha256';
-import { PCM16_WAV_HEADER_BYTES, writePcm16WavHeader } from '../core/pcm16-wav';
+import { hasRiffWaveSignature, PCM16_WAV_HEADER_BYTES, riffTag, writePcm16WavHeader } from '../core/pcm16-wav';
 
 export const MAI_PROVIDER_AUDIO_BYTES = 24 * 1024 * 1024;
 const MAI_CHUNK_SECONDS = 180;
@@ -19,11 +19,8 @@ export interface MaiAudioChunk {
   endSample: number;
   wav: Blob;
 }
-function tag(bytes: Uint8Array, offset: number): string {
-  return String.fromCharCode(...bytes.subarray(offset, offset + 4));
-}
 export async function parseMaiPcmWav(bytes: Uint8Array<ArrayBuffer>): Promise<MaiPcmAudio> {
-  if (bytes.length < 44 || tag(bytes, 0) !== 'RIFF' || tag(bytes, 8) !== 'WAVE') {
+  if (bytes.length < PCM16_WAV_HEADER_BYTES || !hasRiffWaveSignature(bytes)) {
     throw new MaiError('invalid-audio', 'MAI transcription requires a real PCM16 WAV file.');
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -40,7 +37,7 @@ export async function parseMaiPcmWav(bytes: Uint8Array<ArrayBuffer>): Promise<Ma
     const length = view.getUint32(offset + 4, true);
     const start = offset + 8;
     if (start + length > riffEnd) throw new MaiError('invalid-audio', 'WAV chunk extends beyond the actual file.');
-    const kind = tag(bytes, offset);
+    const kind = riffTag(bytes, offset);
     if (kind === 'fmt ') {
       if (formatSeen || length < 16) throw new MaiError('invalid-audio', 'WAV format chunk is invalid.');
       formatSeen = true;

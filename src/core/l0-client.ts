@@ -1,6 +1,7 @@
 import { normalizeL0CustomBaseUrl } from './settings';
 import { l0TaskRequest, parseResponsePayload } from './l0-timing-client';
 import { buildCanonicalTaskIdentity } from './transcript';
+import { hasRiffWaveSignature } from './pcm16-wav';
 import type {
   CapturedAudioTrack,
   ExtensionSettings,
@@ -84,11 +85,7 @@ export async function assertL0WavAudio(track: PreparedL0Track): Promise<void> {
     throw new Error(`L0 audio track for "${track.lane}" is empty.`);
   }
   const header = new Uint8Array(await track.audio.blob.slice(0, WAV_HEADER_BYTES).arrayBuffer());
-  const isWav =
-    header.length === WAV_HEADER_BYTES &&
-    String.fromCharCode(...header.slice(0, 4)) === 'RIFF' &&
-    String.fromCharCode(...header.slice(8, 12)) === 'WAVE';
-  if (!isWav) {
+  if (!hasRiffWaveSignature(header)) {
     throw new Error(`L0 audio track for "${track.lane}" is not a WAV file.`);
   }
 }
