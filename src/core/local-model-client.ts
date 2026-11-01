@@ -33,10 +33,10 @@ import type {
   TranscriptRow
 } from './types';
 
-export type LocalModelMessageSender = (message: LocalModelOffscreenRequest) => Promise<unknown>;
+type LocalModelMessageSender = (message: LocalModelOffscreenRequest) => Promise<unknown>;
 
-export type LocalModelProgressSubscriber = (listener: (message: unknown) => void) => () => void;
-export interface LocalAudioEnhancementCallbacks {
+type LocalModelProgressSubscriber = (listener: (message: unknown) => void) => () => void;
+interface LocalAudioEnhancementCallbacks {
   onAudioChunk: (chunk: AudioEnhancementChunk) => void | Promise<void>;
   onProgress?: (progress: AudioEnhancementProgress) => void;
   isCurrent: () => boolean;
@@ -139,12 +139,12 @@ export function createLocalModelClient(
    * LOCAL_MODEL_UPLOAD_MAX_IN_FLIGHT_CHUNKS unacknowledged at once; the host
    * assembles them in index order. The first failure stops new chunks.
    */
-  async function uploadAudioBlob(blob: Blob, parentOperation: LocalModelOperation, transferIds?: string[]): Promise<string> {
+  async function uploadAudioBlob(blob: Blob, parentOperation: LocalModelOperation, transferIds: string[]): Promise<string> {
     if (!blob || typeof blob.type !== 'string' || typeof blob.size !== 'number' || typeof blob.slice !== 'function') {
       throw new LocalModelBridgeError(parentOperation, 'invalid-request', 'Audio payload must be a Blob.');
     }
     const transferId = nextRequestId('upload');
-    transferIds?.push(transferId);
+    transferIds.push(transferId);
     const chunkCount = Math.max(1, Math.ceil(blob.size / LOCAL_MODEL_AUDIO_CHUNK_BYTES));
     let nextChunk = 0;
     let failure: { error: unknown } | undefined;
