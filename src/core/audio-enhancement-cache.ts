@@ -1,12 +1,14 @@
 import type { AudioEnhancementProgress } from '@nominy/babel-babel-runtime';
 import { readEnhancementWavHeader } from './audio-enhancement-dsp';
 import { LOCAL_MODEL_AUDIO_CHUNK_BYTES } from './local-model-offscreen-protocol';
+import { sha256Hex } from './sha256';
 import type { EnhancedAudioBatch, EnhancedAudioTrack } from './audio-enhancement-runtime';
 import type { CapturedAudioTrack } from './types';
 
 export const AUDIO_ENHANCEMENT_CACHE_DATABASE = 'babel-gold-drafting-audio-enhancement';
 export const AUDIO_ENHANCEMENT_CACHE_STORE = 'current';
 export const AUDIO_ENHANCEMENT_CACHE_KEY = 'pair';
+const REPLACED_LEASE_MESSAGE = 'A newer recording selection replaced this local cache entry; these enhanced recordings were not retained.';
 const SHA256 = /^[a-f0-9]{64}$/;
 
 export interface EnhancementCacheLane {
@@ -89,9 +91,7 @@ function matchesIdentity(lanes: CachedEnhancementLane[], identity: EnhancementCa
   });
 }
 
-export async function enhancementSha256(bytes: ArrayBuffer): Promise<string> {
-  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
+export const enhancementSha256: (bytes: ArrayBuffer) => Promise<string> = sha256Hex;
 async function validLaneBytes(lanes: CachedEnhancementLane[], identity: EnhancementCacheIdentity): Promise<boolean> {
   if (!lanes.every(isCachedLane) || !matchesIdentity(lanes, identity)) return false;
   try {
@@ -138,7 +138,8 @@ export function createAudioEnhancementPairCache(options: EnhancementPairCacheOpt
     void promise.catch(() => { if (database === promise) database = undefined; });
     return promise;
   }
-  async function mutate<T>(action: (store: IDBObjectStore, result: (value: T) => void, fail: (error: unknown) => void) => void, signal?: AbortSignal): Promise<T> {
+  /** One strict read-modify-write of the fixed row; `action` sees the current value and may abort by throwing. */
+  async function mutate<T>(action: (store: IDBObjectStore, current: unknown) => T, signal?: AbortSignal): Promise<T> {
     signal?.throwIfAborted();
     const db = await open();
     signal?.throwIfAborted();
@@ -170,37 +171,35 @@ export function createAudioEnhancementPairCache(options: EnhancementPairCacheOpt
         reject(new Error(`Local enhanced-audio storage transaction failed${cause instanceof Error ? `: ${cause.message}` : '.'}`, { cause }));
       };
       const store = transaction.objectStore(AUDIO_ENHANCEMENT_CACHE_STORE);
-      const result = (next: T) => { value = next; };
       const fail = (error: unknown) => { failure = error; transaction.abort(); };
-      try { action(store, result, fail); } catch (error) { fail(error); }
+      try {
+        const request = store.get(AUDIO_ENHANCEMENT_CACHE_KEY);
+        request.onsuccess = () => {
+          try { value = action(store, request.result as unknown); } catch (error) { fail(error); }
+        };
+      } catch (error) { fail(error); }
     } catch (error) { reject(new Error('Local enhanced-audio storage transaction could not start.', { cause: error })); }
     return promise;
-  }
-  function readCurrent<T>(store: IDBObjectStore, action: (value: unknown) => T, result: (value: T) => void, fail: (error: unknown) => void): void {
-    const request = store.get(AUDIO_ENHANCEMENT_CACHE_KEY);
-    request.onsuccess = () => {
-      try { result(action(request.result as unknown)); } catch (error) { fail(error); }
-    };
   }
   return {
     async select(identity) {
       const lease = { key: identity.key, modelSha256: identity.modelSha256, nonce: crypto.randomUUID() };
-      return mutate<EnhancementCacheSelection>((store, result, fail) => readCurrent(store, (current) => {
+      return mutate<EnhancementCacheSelection>((store, current) => {
         if (isReadyPair(current) && current.key === identity.key && current.modelSha256 === identity.modelSha256 && matchesIdentity(current.lanes, identity)) {
           return { lease: { key: current.key, modelSha256: current.modelSha256, nonce: current.nonce }, ready: current };
         }
         store.clear();
         store.put(pending(lease), AUDIO_ENHANCEMENT_CACHE_KEY);
         return { lease };
-      }, result, fail));
+      });
     },
     async invalidate(lease) {
-      return mutate<boolean>((store, result, fail) => readCurrent(store, (current) => {
+      return mutate<boolean>((store, current) => {
         if (!matchesLease(current, lease)) return false;
         store.clear();
         store.put(pending(lease), AUDIO_ENHANCEMENT_CACHE_KEY);
         return true;
-      }, result, fail));
+      });
     },
     async commit(lease, identity, lanes, signal) {
       signal?.throwIfAborted();
@@ -208,14 +207,14 @@ export function createAudioEnhancementPairCache(options: EnhancementPairCacheOpt
         throw new Error('Local enhanced-audio cache requires both complete, verified recording lanes.');
       }
       signal?.throwIfAborted();
-      return mutate<boolean>((store, result, fail) => readCurrent(store, (current) => {
+      return mutate<boolean>((store, current) => {
         if (!matchesLease(current, lease) || current.state !== 'pending') return false;
         const ready: ReadyEnhancementPair = { ...pending(lease), state: 'ready', lanes: [lanes[0], lanes[1]] };
         store.put(ready, AUDIO_ENHANCEMENT_CACHE_KEY);
         return true;
-      }, result, fail), signal);
+      }, signal);
     },
-    async clear() { await mutate<void>((store, result) => { store.clear(); result(undefined); }); },
+    async clear() { await mutate<void>((store) => { store.clear(); }); },
     close() {
       const previous = database;
       database = undefined;
@@ -276,7 +275,7 @@ export async function runWithAudioEnhancementPairCache(
           });
         } else if (!await cache.invalidate(lease)) {
           lease = undefined;
-          cacheMessage = 'A newer recording selection replaced this local cache entry; these enhanced recordings were not retained.';
+          cacheMessage = REPLACED_LEASE_MESSAGE;
         }
       }
     } catch (error) {
@@ -308,7 +307,7 @@ export async function runWithAudioEnhancementPairCache(
       if (await cache.commit(lease, identity, lanes, signal)) {
         return { model: model.id, modelSha256: model.sha256, tracks: enhanced, cacheStatus: 'stored' };
       }
-      cacheMessage = 'A newer recording selection replaced this local cache entry; these enhanced recordings were not retained.';
+      cacheMessage = REPLACED_LEASE_MESSAGE;
     } catch (error) { signal?.throwIfAborted(); cacheMessage = cacheFailureMessage(error); }
   }
   return { model: model.id, modelSha256: model.sha256, tracks: enhanced, ...(cache ? { cacheStatus: 'unavailable' as const, cacheMessage } : {}) };
