@@ -181,7 +181,8 @@ export function registerErrorTaskNativeBridge(documentRef: Document = document):
         baseline = questionnaire(task).state;
       }
       const audio = encodeErrorTaskWav(buffer, range), captureId = crypto.randomUUID();
-      if (leases.size >= 8) leases.delete(leases.keys().next().value!);
+      // Every draft capture depends on the aligned capture's lease; evict the oldest other one.
+      if (leases.size >= 8) leases.delete([...leases.keys()].find(id => id !== aligned?.captureId)!);
       leases.set(captureId, { task, binding, wave: wave!, buffer, audio, baseline });
       return { captureId, snapshot: task.snapshot, audio };
     }
