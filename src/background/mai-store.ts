@@ -11,7 +11,14 @@ export function createMaiResultStore(): MaiStore {
       const { promise, resolve, reject } = Promise.withResolvers<IDBDatabase>();
       const request = indexedDB.open('babel-gold-drafting-mai', 1);
       request.onupgradeneeded = () => { request.result.createObjectStore('results'); };
-      request.onsuccess = () => { resolve(request.result); };
+      request.onsuccess = () => {
+        const db = request.result;
+        // A connection the browser closed (storage cleared, crash) or another context
+        // needs to upgrade/delete must not stay cached: the next call reopens it.
+        db.onversionchange = () => { db.close(); if (database === promise) database = undefined; };
+        db.onclose = () => { if (database === promise) database = undefined; };
+        resolve(db);
+      };
       request.onerror = () => { reject(new Error('MAI result storage is unavailable.')); };
       database = promise;
       database.catch(() => { database = undefined; });
