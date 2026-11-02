@@ -32,6 +32,17 @@ Load `babel-gold-drafting-extension/` unpacked in `chrome://extensions`. Run `np
 
 `build` preserves the version. Use `npm run version:patch` explicitly when preparing a new release. The manifest includes the official public identity key so the unpacked extension keeps its normal broker identity.
 
+### 0.4.3
+
+- Drafting with only one speaker's Original audio (timing allows a missing peer) no longer deletes the other lane:
+  the replacement writes the untimed lane's native rows back unchanged, stops with an error if such a row has no
+  times, and the partial-audio decision before refinement shows again (`src/content/overlay.ts`; e2e
+  `drafting.spec.mjs` "partial audio requires an explicit decision"). The hole dates back to the 0.2.56 import.
+- Faster kernels with unchanged precision: the audio-connector Gemm is register-tiled (vec4 f16 loads, 2×2 outputs
+  per thread, two K slices, fp32 sums rounded once), and LayerNorm runs one 64-thread workgroup per row with the same
+  anchor-centred two-pass maths. Real e2e graph GPU time: lane window −15.5%, LLM piece −23%; stress harness vs
+  float64 passes for every shipped family (fp16 MatMulNBits stays outside the GPU allowlist).
+
 ### 0.4.0
 
 Local model `local-lfm3-llm-text-2026-10-31-r1` (bundle about 2.56 GB; `bundleTargetBytes` 2.8 GB): row text now
