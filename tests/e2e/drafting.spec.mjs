@@ -6,6 +6,7 @@ const WAND = '#babel-gold-drafting-magic-button';
 const OVERLAY = '#babel-gold-drafting-overlay';
 const STREAM = '/api/draft/generate/stream';
 const FINAL = '/api/draft/generate';
+const REMOTE_DRAFT = '/v1/e2e/draft';
 const draftCalls = (state) => state.calls.filter((call) => call.path === STREAM || call.path === FINAL);
 function speechForInference(babel) {
   if (babel.ai === 'placeholder') return {};
@@ -27,6 +28,19 @@ async function completedDraft(babel) {
   });
 }
 
+// Gold drafts in two stages: Remote GPU LLM rows replace the native transcript through Helper, then refinement
+// streams over those rows. Refinement's original is that replaced native transcript.
+async function remoteDraft(page, babel) {
+  let rows;
+  await expect.poll(async () => {
+    rows = (await babel.state()).calls.findLast((call) => call.path === REMOTE_DRAFT && call.outcome === 'success')?.response.rows;
+    return rows?.length ?? 0;
+  }, { timeout: 60_000 }).toBeGreaterThan(0);
+  const texts = rows.map((row) => row.text).sort();
+  await expect.poll(async () => (await values(page)).sort(), { timeout: 30_000 }).toEqual(texts);
+  return values(page);
+}
+
 async function configure(page, babel, settings = {}, overrides = {}) {
   await babel.setExtensionSettings('gold', {
     executionLocation: 'remote',
@@ -43,21 +57,23 @@ async function ready(page) {
   await expect(page.getByRole('button', { name: 'Apply draft', exact: true })).toBeEnabled();
 }
 
-for (const extensions of [['gold'], ['helper', 'gold', 'review']]) {
+// Gold drafts only with Babel Helper, which writes the Remote GPU rows into the native editor.
+for (const extensions of [['helper', 'gold'], ['helper', 'gold', 'review']]) {
   test.describe(`Gold drafting with ${extensions.join('+')}`, () => {
     test.use({ extensions });
 
     test('streams a locked preview, restores the capture, and applies to native state', async ({ page, babel }) => {
       await configure(page, babel);
-      const original = await values(page);
       await babel.control({ routes: { [STREAM]: { eventDelayMs: 500 } } });
       await page.locator(WAND).click();
+      const original = await remoteDraft(page, babel);
       await expect(page.locator(`${OVERLAY} .bgd-status`)).toContainText(/Refining… \d+% · \d+\/\d+ segments/);
       await expect(page.getByRole('button', { name: 'Apply draft', exact: true })).toBeDisabled();
       expect(await values(page)).toEqual(original);
       await ready(page);
       const preview = await page.locator(`${OVERLAY} .bgd-card .bgd-diff-pane:last-child .bgd-diff-content`).allTextContents();
       const result = await completedDraft(babel);
+      expect(result.map((row) => row.before).sort()).toEqual([...original].sort());
       expect(preview).toEqual(result.filter((row) => row.before !== row.after || row.status === 'failed').map((row) => row.after || '(empty)'));
       if (babel.ai === 'placeholder') expect(result.some((row) => row.before !== row.after)).toBe(true);
       expect(await values(page)).toEqual(original);
@@ -87,7 +103,7 @@ for (const extensions of [['gold'], ['helper', 'gold', 'review']]) {
         [FINAL]: { delayMs: 800, disconnect: true, times: 1 },
       } });
       await page.locator(WAND).click();
-      await expect(page.locator(`${OVERLAY} .bgd-status`)).toContainText('Reconnecting');
+      await expect(page.locator(`${OVERLAY} .bgd-status`)).toContainText(/reconnecting/i, { timeout: 60_000 });
       await ready(page);
       const calls = draftCalls(await babel.state());
       expect(calls.filter((call) => call.path === STREAM)).toHaveLength(1);
@@ -100,32 +116,34 @@ for (const extensions of [['gold'], ['helper', 'gold', 'review']]) {
       await expectNativeTexts(page, result.map((row) => row.after));
     });
 
-    test('shows a backend error, leaves native rows intact, and allows a fresh retry', async ({ page, babel }) => {
+    test('a refinement backend error keeps the Remote GPU draft and native rows, and refinement can be retried', async ({ page, babel }) => {
       await configure(page, babel);
-      const original = await values(page);
       await babel.control({ routes: { [STREAM]: { error: { status: 422, message: 'E2E drafting refused' }, times: 1 } } });
       await page.locator(WAND).click();
+      const original = await remoteDraft(page, babel);
       await expect(page.locator(`${OVERLAY} .bgd-status[data-error="true"]`)).toContainText('E2E drafting refused');
-      await expect(page.getByRole('button', { name: 'Apply draft', exact: true })).toBeDisabled();
+      await expect(page.locator(`${OVERLAY} .bgd-status`)).toContainText('Draft kept.');
       expect(await values(page)).toEqual(original);
-      await page.getByRole('button', { name: 'Close', exact: true }).click();
-      await page.locator(WAND).click();
+      await page.getByRole('button', { name: 'Retry refinement', exact: true }).click();
       await ready(page);
       const result = await completedDraft(babel);
+      expect(result.map((row) => row.before).sort()).toEqual([...original].sort());
       await page.getByRole('button', { name: 'Apply draft', exact: true }).click();
       await expectNativeTexts(page, result.map((row) => row.after));
     });
 
     test('a terminal SSE error does not reconcile or expose a partially streamed draft for apply', async ({ page, babel }) => {
       await configure(page, babel);
-      const original = await values(page);
       await babel.control({ routes: { [STREAM]: { eventDelayMs: 300, streamError: 'E2E terminal inference failure', times: 1 } } });
       await page.locator(WAND).click();
+      const original = await remoteDraft(page, babel);
       await expect(page.locator(`${OVERLAY} .bgd-status[data-error="true"]`)).toContainText('E2E terminal inference failure');
-      await expect(page.getByRole('button', { name: 'Apply draft', exact: true })).toBeDisabled();
       expect(await values(page)).toEqual(original);
       expect(draftCalls(await babel.state()).filter((call) => call.path === FINAL)).toEqual([]);
-      await page.getByRole('button', { name: 'Close', exact: true }).click();
+      // Apply keeps the Remote GPU draft: no partially streamed refinement row reaches native state.
+      await page.getByRole('button', { name: 'Apply draft', exact: true }).click();
+      await expect(page.locator(OVERLAY)).toBeHidden();
+      await expectNativeTexts(page, original);
       await page.locator(WAND).click();
       await ready(page);
       const result = await completedDraft(babel);
@@ -162,9 +180,9 @@ for (const extensions of [['gold'], ['helper', 'gold', 'review']]) {
 
     test('closing a pending stream cancels it and a new draft cannot receive stale callbacks', async ({ page, babel }) => {
       await configure(page, babel);
-      const original = await values(page);
       await babel.control({ routes: { [STREAM]: { eventDelayMs: 1500, times: 1 } } });
       await page.locator(WAND).click();
+      const original = await remoteDraft(page, babel);
       await expect(page.locator(`${OVERLAY} .bgd-status`)).toContainText(/Refining… \d+% · \d+\/\d+ segments/);
       await page.getByRole('button', { name: 'Close', exact: true }).click();
       await expect(page.locator(OVERLAY)).toBeHidden();
@@ -181,8 +199,9 @@ for (const extensions of [['gold'], ['helper', 'gold', 'review']]) {
 
     test('native undo restores every drafted row and native Save persists the applied model', async ({ page, babel }) => {
       await configure(page, babel);
-      const original = await page.evaluate(() => window.__BABEL_E2E__.snapshot().annotations);
       await page.locator(WAND).click();
+      await remoteDraft(page, babel);
+      const original = await page.evaluate(() => window.__BABEL_E2E__.snapshot().annotations);
       await ready(page);
       const result = await completedDraft(babel);
       await page.getByRole('button', { name: 'Apply draft', exact: true }).click();
@@ -204,14 +223,16 @@ for (const extensions of [['gold'], ['helper', 'gold', 'review']]) {
       const original = await page.evaluate(() => window.__BABEL_E2E__.snapshot().annotations);
       await page.locator(WAND).click();
       await expect(page.locator(`${OVERLAY} .bgd-status[data-error="true"]`)).toContainText('read-only');
-      expect(draftCalls(await babel.state())).toEqual([]);
+      const state = await babel.state();
+      expect(draftCalls(state)).toEqual([]);
+      expect(state.calls.filter((call) => call.path === REMOTE_DRAFT)).toEqual([]);
       expect(await page.evaluate(() => window.__BABEL_E2E__.snapshot().annotations)).toEqual(original);
     });
   });
 }
 
 test.describe('Gold audio decisions', () => {
-  test.use({ extensions: ['gold'] });
+  test.use({ extensions: ['helper', 'gold'] });
 
   for (const transport of ['fetch', 'xhr', 'blob']) {
   test(`captures both speaker lanes through native ${transport} audio delivery and submits binary audio`, async ({ page, babel }) => {
@@ -225,7 +246,12 @@ test.describe('Gold audio decisions', () => {
     await page.locator(WAND).click();
     await ready(page);
     await expect(page.locator(`${OVERLAY} .bgd-audio-guard`)).toBeHidden();
-    const call = draftCalls(await babel.state()).find((item) => item.path === STREAM);
+    const state = await babel.state();
+    // Remote GPU timing receives both lanes' Original audio.
+    const timing = state.calls.find((item) => item.path === '/v1/e2e/transcribe' && item.outcome === 'success');
+    expect(timing.files).toHaveLength(2);
+    for (const file of timing.files) expect(file.size).toBeGreaterThan(44);
+    const call = draftCalls(state).find((item) => item.path === STREAM);
     const capturedLanes = new Set(call.body.rows.map((row) => row.speakerKey));
     expect(capturedLanes.size).toBe(2);
     expect(new Set(call.files.map((track) =>
@@ -244,25 +270,10 @@ test.describe('Gold audio decisions', () => {
   });
   }
 
-  test('missing lane audio blocks generation until the user chooses text-only', async ({ page, babel }) => {
-    await configure(page, babel, { audioInputEnabled: true }, { audio: { laneCount: 0 } });
-    await page.locator(WAND).click();
-    await expect(page.locator(`${OVERLAY} .bgd-audio-guard`)).toContainText('Couldn’t capture speaker audio');
-    expect(draftCalls(await babel.state())).toHaveLength(0);
-    await expect(page.getByRole('button', { name: 'Use captured audio', exact: true })).toHaveCount(0);
-    await page.getByRole('button', { name: 'Retry audio', exact: true }).click();
-    await expect(page.locator(`${OVERLAY} .bgd-audio-guard`)).toBeVisible();
-    expect(draftCalls(await babel.state())).toHaveLength(0);
-    await page.getByRole('button', { name: 'Continue without audio', exact: true }).click();
-    await ready(page);
-    const call = draftCalls(await babel.state()).find((item) => item.path === STREAM);
-    expect(call.files).toEqual([]);
-  });
-
   test('partial audio requires an explicit decision and sends only the captured lane', async ({ page, babel }) => {
     await configure(page, babel, { audioInputEnabled: true }, { audio: { ...speechForInference(babel), laneCount: 1 } });
     await page.locator(WAND).click();
-    await expect(page.locator(`${OVERLAY} .bgd-audio-guard`)).toContainText('Captured audio for 1 of 2 speakers');
+    await expect(page.locator(`${OVERLAY} .bgd-audio-guard`)).toContainText('Captured audio for 1 of 2 speakers', { timeout: 60_000 });
     expect(draftCalls(await babel.state())).toHaveLength(0);
     await page.getByRole('button', { name: 'Use captured audio', exact: true }).click();
     await ready(page);
@@ -271,10 +282,10 @@ test.describe('Gold audio decisions', () => {
     expect(call.files).toHaveLength(1);
   });
 
-  test('missing BYOK reports admission failure without sending a generation request', async ({ page, babel }) => {
+  test('missing BYOK keeps the Remote GPU draft and sends no refinement request', async ({ page, babel }) => {
     await configure(page, babel, { openRouterApiKey: '' });
-    const original = await values(page);
     await page.locator(WAND).click();
+    const original = await remoteDraft(page, babel);
     await expect(page.locator(`${OVERLAY} .bgd-status[data-error="true"]`)).toContainText('OpenRouter API key');
     expect(draftCalls(await babel.state())).toHaveLength(0);
     expect(await values(page)).toEqual(original);

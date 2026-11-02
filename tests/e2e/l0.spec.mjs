@@ -5,6 +5,12 @@ import { expectNativeTexts } from './native-transcript.mjs';
 const WAND = '#babel-gold-drafting-magic-button';
 const STATUS = '#babel-gold-drafting-overlay .bgd-status';
 const PANEL = '.bgd-timing-hover-panel';
+const TIMING = '/v1/e2e/transcribe';
+const REMOTE_DRAFT = '/v1/e2e/draft';
+const LOOKUP = '/v1/e2e/timing/lookup';
+const QUEUE = '/v1/e2e/queue/';
+const remoteDrafts = (state) => state.calls.filter((call) => call.path === REMOTE_DRAFT);
+const remoteDraft = (state) => remoteDrafts(state).findLast((call) => call.outcome === 'success');
 const nativeAnnotations = (page) => page.evaluate(() => window.__BABEL_E2E__.snapshot().annotations);
 const byAnnotationTime = (left, right) => left.startTimeInSeconds - right.startTimeInSeconds
   || left.endTimeInSeconds - right.endTimeInSeconds || left.id.localeCompare(right.id);
@@ -30,61 +36,34 @@ async function configure(page, babel, settings = {}, overrides = {}) {
   return state;
 }
 
-
-// An unanswered ready ping permits older Helpers to handle the direct request.
-// With no Helper installed, that request must eventually fail without mutation.
-test.describe('Gold without a replacement consumer', () => {
+// Gold drafts only through Babel Helper's native replacement consumer: without Helper it says so and uploads nothing.
+test.describe('Gold without Babel Helper', () => {
   test.use({ extensions: ['gold'] });
 
-  test('shared-model drafting requires its native replacement consumer before uploading audio', async ({ page, context, babel }) => {
-    let transcriptionRequests = 0;
+  test('drafting reports that Gold needs Babel Helper and preserves every native row without drafting', async ({ page, context, babel }) => {
+    let draftRequests = 0;
     context.on('request', (request) => {
-      if (request.url().includes('/v1/e2e/transcribe')) transcriptionRequests += 1;
+      if (request.url().includes(REMOTE_DRAFT)) draftRequests += 1;
     });
     await configure(page, babel);
     const original = annotationData(await nativeAnnotations(page));
     await page.locator(WAND).click();
-    await expect(page.locator(STATUS)).toHaveAttribute('data-error', 'true');
+    await expect(page.locator(`${STATUS}[data-error="true"]`))
+      .toContainText('Gold Drafting needs Babel Helper. Install or enable it, then reload this task.');
     await expect(page.locator(WAND)).toBeEnabled();
-    expect(transcriptionRequests).toBe(0);
+    expect(draftRequests).toBe(0);
     expect(annotationData(await nativeAnnotations(page))).toEqual(original);
     await expect(page.getByRole('button', { name: 'Apply draft', exact: true })).toBeDisabled();
-  });
-  test('unanswered L0 replacement reports Helper timeout and preserves every native row @local-engine', async ({ page, babel }) => {
-    if (babel.ai !== 'placeholder') test.setTimeout(180_000);
-    await configure(page, babel, {}, speechAudio(babel));
-    const original = await texts(page);
-    const originalAnnotations = annotationData(await nativeAnnotations(page));
-    await page.locator(WAND).click();
-    await expect(page.locator(STATUS)).toContainText('Writing', {
-      timeout: babel.ai === 'placeholder' ? 30_000 : 150_000,
-    });
-    await expect(page.locator(WAND)).toBeDisabled();
-    expect(annotationData(await nativeAnnotations(page))).toEqual(originalAnnotations);
-
-    // Chromium virtual time reaches the real replacement deadline, including
-    // extension isolated-world timers, without a five-minute wall-clock wait.
-    const clock = await page.context().newCDPSession(page);
-    try {
-      await clock.send('Emulation.setVirtualTimePolicy', { policy: 'advance', budget: 300_001 });
-      await expect(page.locator(`${STATUS}[data-error="true"]`)).toContainText(/Timed out.*Babel Helper/i);
-    } finally {
-      await clock.detach();
-    }
-    await expect(page.locator(WAND)).toBeEnabled();
-    await expect(page.getByRole('button', { name: 'Apply draft', exact: true })).toBeDisabled();
-    expect(await texts(page)).toEqual(original);
-    expect(annotationData(await nativeAnnotations(page))).toEqual(originalAnnotations);
     const state = await babel.state();
+    expect(remoteDrafts(state)).toEqual([]);
     expect(state.calls.filter((call) => call.path.startsWith('/api/draft/'))).toEqual([]);
-    expect(state.calls.filter((call) => call.path === '/v1/draft')).toHaveLength(1);
   });
 });
 
-test.describe('Gold and Helper L0 integration', () => {
+test.describe('Gold and Helper Remote GPU integration', () => {
   test.use({ extensions: ['helper', 'gold'] });
 
-  test('L0 creates and saves native segments from shared timing with an empty transcript @local-engine', async ({ page, babel }) => {
+  test('Remote GPU drafting creates and saves native segments from shared timing with an empty transcript @local-engine', async ({ page, babel }) => {
     if (babel.ai !== 'placeholder') test.setTimeout(180_000);
     await configure(page, babel, {}, { ...speechAudio(babel), action: { annotations: [] } });
     await expect(page.locator(ROW)).toHaveCount(0);
@@ -93,7 +72,7 @@ test.describe('Gold and Helper L0 integration', () => {
       timeout: babel.ai === 'placeholder' ? 60_000 : 150_000,
     });
     const state = await babel.state();
-    const generated = state.calls.find(call => call.path === '/v1/draft').response.rows;
+    const generated = remoteDraft(state).response.rows;
     expect(generated.length).toBeGreaterThan(0);
     await page.getByRole('button', { name: 'Close', exact: true }).click();
     const annotations = await nativeAnnotations(page);
@@ -107,8 +86,7 @@ test.describe('Gold and Helper L0 integration', () => {
     await expectNativeTexts(page, generated.map(row => row.text), { sorted: true });
   });
 
-
-  test('L0 replaces native rows and timings without running an optional LLM @local-engine', async ({ page, babel }) => {
+  test('Remote GPU LLM rows replace native rows and timings after one Original audio re-send, without refinement @local-engine', async ({ page, babel }) => {
     if (babel.ai !== 'placeholder') test.setTimeout(180_000);
     await page.addInitScript(() => {
       window.__goldL0Replacements = [];
@@ -124,12 +102,23 @@ test.describe('Gold and Helper L0 integration', () => {
     const originalIds = (await nativeAnnotations(page)).map((row) => row.id);
     await page.locator(WAND).click();
     await expect(page.locator(STATUS)).toContainText('Draft ready:', { timeout: babel.ai === 'placeholder' ? 60_000 : 150_000 });
-    await expect(page.locator(STATUS)).toContainText('LLM drafting was skipped');
+    await expect(page.locator(STATUS)).not.toContainText('Refining');
     const state = await babel.state();
-    const replacement = state.calls.find((call) => call.path === '/v1/draft');
-    expect(replacement).toBeDefined();
-    expect(replacement.files).toHaveLength(0);
-    expect(replacement.body.taskId).toBeTruthy();
+    // Drafting is LLM row text only: the server asks once for the task's Original audio, which Gold re-sends.
+    const [requested, replacement, ...rest] = remoteDrafts(state);
+    expect(rest).toEqual([]);
+    expect(requested.body).toEqual({ taskId: replacement.body.taskId, text: 'llm' });
+    expect(requested.files).toEqual([]);
+    expect(requested.error).toMatchObject({ status: 428, code: 'original-audio-required' });
+    expect(replacement.outcome).toBe('success');
+    expect(replacement.body.text).toBe('llm');
+    expect(replacement.body.tracks.map((track) => track.lane).sort()).toEqual(['speaker-1', 'speaker-2']);
+    expect(replacement.files).toHaveLength(2);
+    const timing = state.calls.find((call) => call.path === TIMING && call.outcome === 'success');
+    expect(replacement.files.map((file) => file.size).sort()).toEqual(timing.files.map((file) => file.size).sort());
+    expect(replacement.response.models.e2e).toMatchObject({ audio: 'original', llm: true });
+    expect(replacement.response.models.execution).toMatchObject({ provider: 'webgpu', observedNeuralCpuFallback: false });
+    expect(timing.response.models.e2e).toMatchObject({ audio: 'original', llm: false });
     expect(state.calls.filter((call) => call.path.startsWith('/api/draft/'))).toEqual([]);
     if (babel.ai === 'placeholder') await expect.poll(() => texts(page)).not.toEqual(original);
     await page.getByRole('button', { name: 'Close', exact: true }).click();
@@ -160,7 +149,7 @@ test.describe('Gold and Helper L0 integration', () => {
     await expectNativeTexts(page, annotations.map((row) => row.content), { sorted: true });
   });
 
-  test('L0 replacement can recapture its created rows before Gold stream apply', async ({ page, babel }) => {
+  test('Remote GPU replacement can recapture its created rows before Gold stream apply', async ({ page, babel }) => {
     if (babel.ai !== 'placeholder') test.setTimeout(180_000);
     await configure(page, babel, { llmRefinementEnabled: true, audioInputEnabled: false },
       speechAudio(babel));
@@ -193,16 +182,16 @@ test.describe('Gold and Helper L0 integration', () => {
     await saved(page, babel);
     await expect.poll(async () => annotationData((await babel.state()).action.annotations))
       .toEqual(annotationData(applied));
-    const transcriptionsBeforeReload = state.calls.filter((call) => call.path === '/v1/transcribe').length;
-    const lookupsBeforeReload = state.calls.filter((call) => call.path === '/v1/timing/lookup').length;
+    const transcriptionsBeforeReload = state.calls.filter((call) => call.path === TIMING).length;
+    const lookupsBeforeReload = state.calls.filter((call) => call.path === LOOKUP).length;
     expect(transcriptionsBeforeReload).toBe(1);
     await page.reload();
     await expect.poll(() => page.evaluate(() => window.__BABEL_E2E__?.snapshot().ready === true)).toBe(true);
     await expect.poll(async () => annotationData(await nativeAnnotations(page))).toEqual(annotationData(applied));
     await expectNativeTexts(page, applied.map((row) => row.content), { sorted: true });
-    await expect.poll(async () => (await babel.state()).calls.filter((call) => call.path === '/v1/timing/lookup').length)
+    await expect.poll(async () => (await babel.state()).calls.filter((call) => call.path === LOOKUP).length)
       .toBeGreaterThan(lookupsBeforeReload);
-    expect((await babel.state()).calls.filter((call) => call.path === '/v1/transcribe')).toHaveLength(transcriptionsBeforeReload);
+    expect((await babel.state()).calls.filter((call) => call.path === TIMING)).toHaveLength(transcriptionsBeforeReload);
   });
 
   test('queue progression publishes current per-lane timestamps only after real timing completion @local-engine', async ({ page, babel }) => {
@@ -217,7 +206,7 @@ test.describe('Gold and Helper L0 integration', () => {
     });
     const state = await configure(page, babel, {}, {
       ...speechAudio(babel),
-      controls: { routes: { '/v1/transcribe': { queuedMs: 1800, runningMs: 1800 } } }
+      controls: { routes: { [TIMING]: { queuedMs: 1800, runningMs: 1800 } } }
     });
     await page.locator(WAND).hover();
     if (babel.ai === 'placeholder') {
@@ -233,7 +222,7 @@ test.describe('Gold and Helper L0 integration', () => {
     expect(updates[0].taskId).toBe(await page.locator(PANEL).getAttribute('data-task-id'));
     expect(updates[0].tracks).toHaveLength(2);
     const completed = await babel.state();
-    const timing = completed.calls.find((call) => call.path === '/v1/transcribe' && call.outcome === 'success');
+    const timing = completed.calls.find((call) => call.path === TIMING && call.outcome === 'success');
     expect(timing).toBeDefined();
     expect(timing.response.taskId).toBe(timing.body.taskId);
     expect(JSON.parse(timing.response.taskId).baseTaskId).toBe(state.action.reviewActionId);
@@ -263,7 +252,9 @@ test.describe('Gold and Helper L0 integration', () => {
         expect(Math.abs(segment.endSeconds - segment.endSample / segment.sampleRate)).toBeLessThanOrEqual(1e-5);
       }
     }
-    for (const call of completed.calls.filter((call) => call.path.startsWith('/v1/queue/') && call.outcome === 'success')) {
+    const polls = completed.calls.filter((call) => call.path.startsWith(QUEUE) && call.outcome === 'success');
+    if (babel.ai === 'placeholder') expect(polls.map((call) => call.response.status)).toContain('running');
+    for (const call of polls) {
       const queued = call.response;
       expect(queued.requestId).toBe(decodeURIComponent(call.path.split('/').at(-1)));
       expect(['queued', 'running', 'completed']).toContain(queued.status);
@@ -293,7 +284,7 @@ test.describe('Gold and Helper L0 integration', () => {
     test.setTimeout(babel.ai === 'placeholder' ? 90_000 : 210_000);
     await configure(page, babel, {}, {
       ...speechAudio(babel),
-      controls: { routes: { '/v1/transcribe': { error: { status: 503, message: 'E2E timing unavailable' } } } }
+      controls: { routes: { [TIMING]: { error: { status: 503, message: 'E2E timing unavailable' } } } }
     });
     await page.locator(WAND).hover();
     await expect(page.locator(PANEL)).toHaveAttribute('data-status', 'retrying', { timeout: 15_000 });
@@ -324,7 +315,7 @@ test.describe('Gold and Helper L0 integration', () => {
     await expect(page.locator(STATUS)).toHaveAttribute('data-error', 'false');
     await expect(page.getByRole('button', { name: 'Apply draft', exact: true })).toBeDisabled();
     await expect(page.locator(WAND)).toBeDisabled();
-    expect((await babel.state()).calls.filter((call) => call.path === '/v1/transcribe' || call.path === '/v1/draft')).toEqual([]);
+    expect((await babel.state()).calls.filter((call) => call.path === TIMING || call.path === REMOTE_DRAFT)).toEqual([]);
 
     expect(annotationData(await nativeAnnotations(page))).toEqual(annotationData(initial.action.annotations));
     await page.goBack();
@@ -333,7 +324,7 @@ test.describe('Gold and Helper L0 integration', () => {
     await expect(page.locator('#babel-gold-drafting-overlay')).toBeHidden();
     await expect(page.getByRole('button', { name: 'Apply draft', exact: true, includeHidden: true })).toBeDisabled();
     const cancelled = await babel.state();
-    expect(cancelled.calls.filter((call) => call.path === '/v1/transcribe' || call.path === '/v1/draft')).toEqual([]);
+    expect(cancelled.calls.filter((call) => call.path === TIMING || call.path === REMOTE_DRAFT)).toEqual([]);
     expect(annotationData(cancelled.action.annotations)).toEqual(annotationData(initial.action.annotations));
 
     const nextId = '66666666-6666-4666-8666-666666666666';
@@ -357,17 +348,18 @@ test.describe('Gold and Helper L0 integration', () => {
       timeout: babel.ai === 'placeholder' ? 60_000 : 150_000
     });
     await expect(page.locator(WAND)).toBeEnabled();
-    const replacement = (await babel.state()).calls.find((call) => call.path === '/v1/draft');
+    const replacement = remoteDraft(await babel.state());
     expect(JSON.parse(replacement.body.taskId).baseTaskId).toBe(nextId);
   });
 
-  test('pending L0 work cannot populate a newly navigated task @local-engine', async ({ page, babel, request }) => {
+  test('pending Remote GPU work cannot populate a newly navigated task @local-engine', async ({ page, babel, request }) => {
     if (babel.ai !== 'placeholder') test.setTimeout(180_000);
-    const hold = 'stale-l0-draft';
+    const hold = 'stale-remote-draft';
     const audio = speechAudio(babel);
+    // The first draft request answers 428 (Original audio required); the hold applies to the re-sent request.
     const initial = await configure(page, babel, {}, {
       ...audio,
-      controls: { routes: { '/v1/draft': { holdResponse: hold, times: 1 } } }
+      controls: { routes: { [REMOTE_DRAFT]: { holdResponse: hold, times: 2 } } }
     });
     await page.goto(`${babel.baseURL}/projects`);
     const documentToken = await page.evaluate(() => window.__goldNavigationDocumentToken = crypto.randomUUID());
@@ -382,7 +374,7 @@ test.describe('Gold and Helper L0 integration', () => {
     await expect(page.locator(WAND)).toBeDisabled();
     const nextId = '55555555-5555-4555-8555-555555555555';
     const state = await babel.state();
-    const heldResponse = state.calls.find((call) => call.path === '/v1/draft' && call.outcome === 'held')?.response;
+    const heldResponse = state.calls.find((call) => call.path === REMOTE_DRAFT && call.outcome === 'held')?.response;
     expect(heldResponse).toBeDefined();
     const nextRows = state.action.annotations.map((row, index) => ({
       ...row, id: `next-row-${index}`, reviewActionId: nextId, content: `Новая задача ${index + 1}.`
@@ -404,7 +396,7 @@ test.describe('Gold and Helper L0 integration', () => {
     await expect(page.locator('#babel-gold-drafting-overlay')).toBeHidden();
     await expect(page.locator(WAND)).toBeEnabled();
     const [staleResponse] = await Promise.all([
-      page.waitForResponse((response) => new URL(response.url()).pathname === '/v1/draft'),
+      page.waitForResponse((response) => new URL(response.url()).pathname === REMOTE_DRAFT),
       babel.control({ release: { [hold]: true } })
     ]);
     await staleResponse.finished();
@@ -421,5 +413,55 @@ test.describe('Gold and Helper L0 integration', () => {
     await editText(page, 0, 'Новая задача остаётся редактируемой.');
     await expect(page.locator(ROW).first()).toHaveText('Новая задача остаётся редактируемой.');
   });
+});
+
+// Remote GPU discovery decides drafting before any audio leaves the browser: LLM drafting needs LLM capacity, and a
+// server serving another model release (or none ready) is refused.
+test.describe('Gold Remote GPU readiness', () => {
+  test.use({ extensions: ['helper', 'gold'] });
+
+  test('without LLM drafting capacity timing still completes, drafting sends no audio, and recovers once capacity returns', async ({ page, babel }) => {
+    test.skip(babel.ai !== 'placeholder', 'Remote GPU capacity is switched on the placeholder coordinator only.');
+    await configure(page, babel, {}, { remoteGpu: { drafting: false } });
+    const original = annotationData(await nativeAnnotations(page));
+    await page.locator(WAND).click();
+    await expect(page.locator(`${STATUS}[data-error="true"]`))
+      .toContainText(/Remote drafting needs a volunteer or server with the LLM text model.*No audio was sent\./, { timeout: 60_000 });
+    await expect(page.locator(WAND)).toBeEnabled();
+    const refused = await babel.state();
+    expect(refused.calls.filter((call) => call.path === TIMING && call.outcome === 'success')).toHaveLength(1);
+    expect(remoteDrafts(refused)).toEqual([]);
+    expect(annotationData(await nativeAnnotations(page))).toEqual(original);
+    await expect(page.getByRole('button', { name: 'Apply draft', exact: true })).toBeDisabled();
+
+    await babel.control({ remoteGpu: { drafting: true } });
+    await page.getByRole('button', { name: 'Close', exact: true }).click();
+    await page.locator(WAND).click();
+    await expect(page.locator(STATUS)).toContainText('Draft ready:', { timeout: 60_000 });
+    const drafted = await babel.state();
+    expect(drafted.calls.filter((call) => call.path === TIMING)).toHaveLength(1);
+    await expect.poll(async () => (await texts(page)).sort()).toEqual(remoteDraft(drafted).response.rows.map((row) => row.text).sort());
+  });
+
+  for (const [name, remoteGpu, message, status] of [
+    ['a server of another model release', { release: 'e2e-older-release-r0' }, /doesn.t serve this Gold version.s model .*No audio was sent/, 426],
+    ['a server with no ready worker', { ready: false }, /Remote GPU server isn.t responding properly\. No audio was sent\..*HTTP 503/, 503],
+  ]) {
+    test(`${name} is refused before any audio upload and every native row is kept`, async ({ page, babel }) => {
+      test.skip(babel.ai !== 'placeholder', 'Remote GPU readiness is switched on the placeholder coordinator only.');
+      await configure(page, babel, {}, { remoteGpu });
+      const original = annotationData(await nativeAnnotations(page));
+      await page.locator(WAND).click();
+      await expect(page.locator(`${STATUS}[data-error="true"]`)).toContainText(message, { timeout: 60_000 });
+      await expect(page.locator(WAND)).toBeEnabled();
+      const state = await babel.state();
+      expect(state.calls.filter((call) => [TIMING, REMOTE_DRAFT, LOOKUP].includes(call.path))).toEqual([]);
+      const discovery = state.calls.filter((call) => call.path === '/v1/e2e/capabilities');
+      expect(discovery.length).toBeGreaterThan(0);
+      expect(discovery.every((call) => call.error?.status === status)).toBe(true);
+      expect(annotationData(await nativeAnnotations(page))).toEqual(original);
+      await expect(page.getByRole('button', { name: 'Apply draft', exact: true })).toBeDisabled();
+    });
+  }
 });
 

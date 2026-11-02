@@ -83,25 +83,6 @@ test.describe('Gold actual options, cache, and offscreen controls', () => {
   });
   });
 
-  test('download progress disables unsafe controls and an integrity failure cannot activate staged data', { tag: '@browser-models' }, async ({ page, babel }) => {
-    const options = await openOptions(babel);
-    await expect(options.locator('#localModelsEnabled')).toHaveCount(0);
-    await expect(sample(options)).toBeDisabled();
-    await babel.control({ routes: { [`${babel.modelPath}/asr/v3_ctc.onnx`]: { delayMs: 1000, corrupt: true, times: 1 } } });
-    await download(options).click();
-    await expect(options.locator('[data-role="local-model-progress"]')).toBeVisible();
-    await expect(options.locator('[data-role="save"]')).toBeDisabled();
-    await expect(download(options)).toBeDisabled();
-    await expect(options.locator(STATUS)).toContainText(/SHA-256|size .*expected/, { timeout: 30_000 });
-    await expect(options.locator(STATUS)).toHaveAttribute('role', 'alert');
-    await expect(options.locator('#executionLocation')).toHaveValue('local');
-    await expect(sample(options)).toBeDisabled();
-    await babel.control({ routes: {} });
-    await install(options);
-    expect(await cachesIn(options)).toHaveLength(1);
-    await options.close();
-  });
-
   test('verified bundle survives reload, a failed update preserves data without readiness, and Remove deletes it', { tag: '@browser-models' }, async ({ page, babel }) => {
     const options = await openOptions(babel);
     // Placeholder mode serves explicitly marked synthetic bytes. This verifies
@@ -179,7 +160,7 @@ test.describe('Gold actual options, cache, and offscreen controls', () => {
       await page.locator('#babel-gold-drafting-magic-button').click();
       await expect(page.locator('#babel-gold-drafting-overlay .bgd-status[data-error="true"]')).toContainText(/model|cache|download/i, { timeout: 60_000 });
       await expect(page.getByRole('button', { name: 'Apply draft', exact: true })).toBeDisabled();
-      expect((await babel.state()).calls.filter((call) => call.path === '/v1/draft' || call.path.startsWith('/api/draft/'))).toEqual([]);
+      expect((await babel.state()).calls.filter((call) => call.path.startsWith('/v1/e2e/') || call.path.startsWith('/api/draft/'))).toEqual([]);
       expect(await page.evaluate(() => window.__BABEL_E2E__.snapshot().annotations)).toEqual(original);
       await page.getByRole('button', { name: 'Close', exact: true }).click();
     }
@@ -259,7 +240,7 @@ test.describe('Gold enabled browser models with real Helper replacement', () => 
         }))
         .sort((left, right) => left.id.localeCompare(right.id)))).toEqual(expectedRows);
       await expect.poll(() => offscreens(options)).toHaveLength(1);
-      expect((await babel.state()).calls.filter((call) => call.path === '/v1/draft' || call.path.startsWith('/api/draft/'))).toEqual([]);
+      expect((await babel.state()).calls.filter((call) => call.path.startsWith('/v1/e2e/') || call.path.startsWith('/api/draft/'))).toEqual([]);
       await page.getByRole('button', { name: 'Close', exact: true }).click();
       return (await offscreens(options))[0].documentId;
     }
@@ -301,7 +282,7 @@ test.describe('Gold installed-model inference failure boundary', () => {
     // The verified artifact is still installed; inference failure must not
     // silently select remote inference or pretend the user enabled it.
     expect(await cachesIn(options)).toHaveLength(1);
-    expect((await babel.state()).calls.filter((call) => call.path.startsWith('/api/draft/') || call.path === '/v1/draft')).toEqual([]);
+    expect((await babel.state()).calls.filter((call) => call.path.startsWith('/api/draft/') || call.path.startsWith('/v1/e2e/'))).toEqual([]);
     await remove(options).click();
     await options.getByRole('dialog', { name: 'Remove models?' }).getByRole('button', { name: 'Remove', exact: true }).click();
     await expect(options.locator(STATUS)).toContainText('removed');

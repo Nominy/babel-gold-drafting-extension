@@ -3,7 +3,11 @@ import { TEXT as ROW } from '@nominy/babel-extension-e2e/native-helpers';
 
 const TYPE = 'babel-gold-drafting:ai-broker';
 const PORT = 'babel-gold-drafting:ai-broker-port';
-const ENDPOINT = '/api/broker/transcribe-segment';
+// Segment transcription is Remote GPU LLM drafting of the task (shared E2E), never OpenRouter; the provider setting
+// governs Helper AI text redistribution only.
+const OPENROUTER_SEGMENT = '/api/broker/transcribe-segment';
+const TIMING = '/v1/e2e/transcribe';
+const REMOTE_DRAFT = '/v1/e2e/draft';
 const segment = { rowId: 'row-1', speakerKey: 'speaker-1', startSeconds: 0.5, endSeconds: 2.5 };
 const request = (operation, fields = {}) => ({ type: TYPE, version: 1, operation, ...fields });
 
@@ -79,6 +83,8 @@ async function configure(page, babel, inference = false, settings = {}) {
 async function chooseProvider(babel, provider, key) {
   const options = await babel.options('gold');
   await options.locator('#aiBrokerProvider').selectOption(provider);
+  // The OpenRouter key is entered with AI polish, which Helper AI shares.
+  await options.locator('#llmRefinementEnabled').check();
   await options.locator('#openRouterApiKey').fill(key);
   await options.locator('[data-role="save"]').click();
   await expect(options.locator('[data-role="status"]')).toContainText('Saved.');
@@ -88,53 +94,66 @@ async function chooseProvider(babel, provider, key) {
 test.describe('Gold public broker transports with real installed Helper', () => {
   test.use({ extensions: ['helper', 'gold'] });
 
-  test('provider selection in options changes admission and fallback without backend egress', async ({ page, context, babel }) => {
+  test('provider selection in options changes Helper AI admission and fallback without backend egress', async ({ page, context, babel }) => {
     await configure(page, babel);
     const world = await helperWorld(context, page, babel.extensionIds.helper);
     try {
+      // Admission decides before any group is read or any backend is called.
+      const redistribute = request('redistributeText', { groups: [] });
       await chooseProvider(babel, 'remote-openrouter', '');
-      const remote = await send(world, babel.extensionIds.gold, request('transcribeSegment', { segment }));
+      const remote = await send(world, babel.extensionIds.gold, redistribute);
       expect(remote).toMatchObject({ ok: false, reason: 'remote-not-configured', fallbackAllowed: false });
       await chooseProvider(babel, 'auto', '');
-      const automatic = await stream(world, babel.extensionIds.gold, request('transcribeSegment', { segment }));
+      const automatic = await stream(world, babel.extensionIds.gold, redistribute);
       expect(automatic.at(-1).response).toMatchObject({ ok: false, reason: 'remote-not-configured', fallbackAllowed: true });
       await chooseProvider(babel, 'local-gemini-nano', 'e2e-non-secret-admission-key');
-      const local = await send(world, babel.extensionIds.gold, request('transcribeSegment', { segment }));
+      const local = await send(world, babel.extensionIds.gold, redistribute);
       expect(local).toMatchObject({ ok: false, reason: 'provider-local-gemini-nano', fallbackAllowed: true });
+      // Segment transcription stays on the Remote GPU whatever the Helper AI provider is.
       const capabilities = await send(world, babel.extensionIds.gold, request('ping'));
-      expect(capabilities.capabilities).toMatchObject({ transcribeSegment: false, redistributeText: false, transcribeSegmentL0: true });
+      expect(capabilities.capabilities).toMatchObject({ transcribeSegment: true, redistributeText: false, transcribeSegmentL0: true });
       expect((await babel.state()).calls.filter((call) => call.path.startsWith('/api/broker/'))).toEqual([]);
     } finally { await world.close(); }
   });
 
-  test('message and port requests traverse real worker, tab capture, and backend with ordered progress', async ({ page, context, babel }) => {
+  test('message and port requests traverse real worker, tab capture, Remote GPU timing and LLM drafting with ordered progress', async ({ page, context, babel }) => {
     const segment = await configure(page, babel, true);
     const world = await helperWorld(context, page, babel.extensionIds.helper);
     try {
-      // Both real public transports capture the same loaded task concurrently.
+      // Both real public transports draft the same loaded task concurrently.
       // Neither consumer may clear the other's speaker-lane audio.
       const [messageResult, events] = await Promise.all([
         send(world, babel.extensionIds.gold, request('transcribeSegment', { segment })),
         stream(world, babel.extensionIds.gold, request('transcribeSegment', { segment })),
       ]);
-      expect(messageResult.ok).toBe(true);
-      expect(messageResult.provider).toBe('remote-openrouter');
+      expect(messageResult).toMatchObject({ ok: true, provider: 'remote-e2e' });
       const progress = events.filter((event) => event.type === 'event').map((event) => event.event);
       expect(progress.indexOf('accepted')).toBeGreaterThanOrEqual(0);
-      expect(progress.indexOf('capturing-audio')).toBeGreaterThan(progress.indexOf('accepted'));
-      expect(progress.indexOf('calling-backend')).toBeGreaterThan(progress.indexOf('capturing-audio'));
+      expect(progress.indexOf('calling-backend')).toBeGreaterThan(progress.indexOf('accepted'));
       expect(events.filter((event) => event.type === 'result')).toHaveLength(1);
-      expect(events.at(-1).response).toMatchObject({ ok: true, provider: 'remote-openrouter' });
-      const calls = (await babel.state()).calls.filter((call) => call.path === ENDPOINT);
-      expect(calls).toHaveLength(2);
-      for (const call of calls) {
-        expect(call.files).toHaveLength(2);
-        expect(new Set(call.files.map((file) => file.speakerKey)).size).toBe(2);
-        for (const file of call.files) expect(file.size).toBeGreaterThan(44);
+      expect(events.at(-1).response).toMatchObject({ ok: true, provider: 'remote-e2e' });
+      const state = await babel.state();
+      // One shared timing of the task's two Original lanes serves both requests.
+      const timing = state.calls.filter((call) => call.path === TIMING);
+      expect(timing).toHaveLength(1);
+      expect(timing[0].files).toHaveLength(2);
+      for (const file of timing[0].files) expect(file.size).toBeGreaterThan(44);
+      // Each request drafts LLM text for exactly its segment; Original audio is re-sent only when the server asks.
+      const drafts = state.calls.filter((call) => call.path === REMOTE_DRAFT);
+      const drafted = drafts.filter((call) => call.outcome === 'success');
+      expect(drafted).toHaveLength(2);
+      for (const call of drafts) {
+        expect(call.body.text).toBe('llm');
+        expect(call.body.options.preserveRows.map((row) => row.rowId)).toEqual([segment.rowId]);
+        if (call.outcome === 'error') expect(call.error).toMatchObject({ status: 428, code: 'original-audio-required' });
+        else expect(call.files.length === 0 || call.files.length === 2).toBe(true);
       }
-      expect(calls.every((call) => call.body.segment.rowId === segment.rowId)).toBe(true);
+      for (const call of drafted) expect(call.response.rows.map((row) => row.id)).toEqual([segment.rowId]);
+      expect(drafted.some((call) => call.files.length === 2)).toBe(true);
+      expect(state.calls.filter((call) => call.path === OPENROUTER_SEGMENT)).toEqual([]);
       // No live inference wording is pinned: identity/routing and progress are the contract.
       expect(events.at(-1).response.text.trim()).not.toBe('');
+      expect(messageResult.text.trim()).not.toBe('');
     } finally { await world.close(); }
   });
 
@@ -152,7 +171,8 @@ test.describe('Gold public broker transports with real installed Helper', () => 
     expect(l0).toMatchObject({ ok: false, reason: 'tab-broker-unavailable', fallbackAllowed: false });
     // Helper is content-only; genuine tabless sender admission is covered by
     // ai-broker-transport.test.ts rather than an invented background worker.
-    expect((await babel.state()).calls.filter((call) => call.path === ENDPOINT || call.path === '/v1/draft')).toEqual([]);
+    // (Gold's automatic task timing may run meanwhile; drafting is what admission guards.)
+    expect((await babel.state()).calls.filter((call) => [OPENROUTER_SEGMENT, REMOTE_DRAFT].includes(call.path))).toEqual([]);
     await helperOptions.close();
   });
 
@@ -160,19 +180,19 @@ test.describe('Gold public broker transports with real installed Helper', () => 
     await configure(page, babel);
     const world = await helperWorld(context, page, babel.extensionIds.helper);
     try {
-      const before = (await babel.state()).calls.filter((call) => call.path === '/v1/draft').length;
+      const before = (await babel.state()).calls.filter((call) => call.path === REMOTE_DRAFT).length;
       const result = await stream(world, babel.extensionIds.gold, request('transcribeSegmentL0', {
         taskId: 'a-different-review-action', row: { ...segment, text: '', index: 0 },
       }));
       expect(result.at(-1).response).toMatchObject({ ok: false, reason: 'stale-task', fallbackAllowed: false });
       expect(result.some((event) => event.event === 'calling-backend')).toBe(false);
-      expect((await babel.state()).calls.filter((call) => call.path === '/v1/draft')).toHaveLength(before);
+      expect((await babel.state()).calls.filter((call) => call.path === REMOTE_DRAFT)).toHaveLength(before);
     } finally { await world.close(); }
   });
 
   test('disconnect during a pending port request does not poison the next real request', async ({ page, context, babel }) => {
     const segment = await configure(page, babel, true);
-    await babel.control({ routes: { [ENDPOINT]: { delayMs: 1500, times: 1 } } });
+    await babel.control({ routes: { [REMOTE_DRAFT]: { delayMs: 1500, times: 1 } } });
     const world = await helperWorld(context, page, babel.extensionIds.helper);
     try {
       const disconnected = await world.run(`new Promise(resolve => {
@@ -184,22 +204,24 @@ test.describe('Gold public broker transports with real installed Helper', () => 
       })`);
       expect(disconnected).toBe('calling-backend');
       const result = await stream(world, babel.extensionIds.gold, request('transcribeSegment', { segment }));
-      expect(result.at(-1).response).toMatchObject({ ok: true, provider: 'remote-openrouter' });
+      expect(result.at(-1).response).toMatchObject({ ok: true, provider: 'remote-e2e' });
       expect(result.filter((event) => event.type === 'result')).toHaveLength(1);
-      await expect.poll(async () => (await babel.state()).calls.filter((call) => call.path === ENDPOINT).length).toBe(2);
+      await expect.poll(async () => (await babel.state()).calls.filter((call) => call.path === REMOTE_DRAFT && call.outcome === 'success').length)
+        .toBeGreaterThanOrEqual(1);
     } finally { await world.close(); }
   });
 
-  test('backend failure respects strict provider policy and a subsequent request recovers', async ({ page, context, babel }) => {
+  test('Remote GPU failure never falls back to another provider and a subsequent request recovers', async ({ page, context, babel }) => {
     const segment = await configure(page, babel, true);
-    await babel.control({ routes: { [ENDPOINT]: { error: { status: 429, message: 'E2E broker capacity' }, times: 1 } } });
+    await babel.control({ routes: { [REMOTE_DRAFT]: { error: { status: 503, message: 'E2E Remote GPU capacity' }, times: 1 } } });
     const world = await helperWorld(context, page, babel.extensionIds.helper);
     try {
       const failed = await stream(world, babel.extensionIds.gold, request('transcribeSegment', { segment }));
       expect(failed.at(-1).response).toMatchObject({ ok: false, reason: 'broker-error', fallbackAllowed: false });
-      expect(failed.at(-1).response.message).toContain('E2E broker capacity');
+      expect(failed.at(-1).response.message).toContain('E2E Remote GPU capacity');
       const recovered = await send(world, babel.extensionIds.gold, request('transcribeSegment', { segment }));
-      expect(recovered).toMatchObject({ ok: true, provider: 'remote-openrouter' });
+      expect(recovered).toMatchObject({ ok: true, provider: 'remote-e2e' });
+      expect((await babel.state()).calls.filter((call) => call.path === OPENROUTER_SEGMENT)).toEqual([]);
     } finally { await world.close(); }
   });
 });
