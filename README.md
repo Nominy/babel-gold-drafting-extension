@@ -622,6 +622,9 @@ The former `E[x²] − E[x]²` formula could produce negative variance from fini
 inputs; widening accumulators alone did not prevent that cancellation. The replacement
 preserves model weights, storage types, epsilon, scale and bias, without variance clamps,
 NaN substitution or CPU fallback. RMS normalization keeps its original arithmetic.
+Each row runs on its own 64-invocation workgroup (upstream ORT used one invocation per row, so a
+768-wide fp16 row took ~0.11 ms whatever the row count); both statistics passes reduce in workgroup
+memory, 25–50× faster on the shipped shapes.
 
 Run `npm run test:webgpu-normalization -- --out <durable-run-directory>` inside a detached
 psmux session after `npm run build:backend`; add `--legacy-half-array` to exercise
@@ -633,7 +636,9 @@ Passing this suite covers the reproduced cancellation defect, not every driver o
 
 FP16 GEMM-family kernels (packed MatMul/Conv2DMatMul, grouped Conv, GemmShared and MatMulNaive) keep FP16
 storage but accumulate in FP32 and round once on output (`src/core/webgpu-fp32-accumulation.ts`); GemmShared
-(the LFM3 audio connector of the e2e graph) and MatMulNaive previously accumulated in FP16.
+(the LFM3 audio connector of the e2e graph) and MatMulNaive previously accumulated in FP16. The connector's
+GemmShared (A [M, K] · B [N, K]ᵀ) is register-tiled: vec4 FP16 tiles, 2x2 outputs per invocation, two K slices;
+about 1.45x faster than the scalar FP32 version and faster than the old FP16-accumulating kernel.
 `node scripts/test-webgpu-kernel-stress.mjs --out <durable-run-directory> [--seed N] [--cases N] [--families …]
 [--bench N]`, run inside a detached psmux session, stresses the patched kernels (LayerNormalization, MatMul, Gemm,
 Conv, Add/Sub/Mul/Div, MatMulNBits, plus the `connector` and `naive` benchmark shapes) on this machine's WebGPU
