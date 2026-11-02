@@ -795,11 +795,11 @@ test('cached Local timing retains validation-only warning flags when no inferenc
 
 type DraftTextCall = { background: boolean; audio: CapturedAudioTrack[] };
 
-test('Local timestamps start background Draft text only when it is turned on, and never for remote', async () => {
+test('Local timestamps start background Draft text only when it is turned on (off by default), and never for remote', async () => {
   for (const [settings, expected] of [
-    [{ ...DEFAULT_SETTINGS }, 1],
-    [{ ...DEFAULT_SETTINGS, prepareDraftText: false }, 0],
-    [{ ...DEFAULT_SETTINGS, executionLocation: 'remote', l0CustomBaseUrl: 'https://gpu.example' }, 0]
+    [{ ...DEFAULT_SETTINGS }, 0],
+    [{ ...DEFAULT_SETTINGS, backgroundDraftText: true }, 1],
+    [{ ...DEFAULT_SETTINGS, backgroundDraftText: true, executionLocation: 'remote', l0CustomBaseUrl: 'https://gpu.example' }, 0]
   ] as const) {
     const calls: DraftTextCall[] = [];
     const service = new L0TimingService(dependencies({
@@ -827,7 +827,7 @@ test('background Draft text captures the Original audio once when the worker kep
   console.warn = () => undefined;
   try {
     const service = new L0TimingService(dependencies({
-      getSettings: async () => ({ ...DEFAULT_SETTINGS }),
+      getSettings: async () => ({ ...DEFAULT_SETTINGS, backgroundDraftText: true }),
       lookupTiming: async () => response,
       captureAudio: async () => { captures++; return tracks.map(track => ({ ...track })); },
       requestDraftText: async (_settings, requested, audio, options) => {
@@ -842,14 +842,14 @@ test('background Draft text captures the Original audio once when the worker kep
     assert.equal(captures, 1, 'the cached timing itself needed no capture');
     assert.deepEqual(calls.map(call => [call.background, call.audio.length]), [[true, 0], [true, 2]]);
     assert.ok(calls[1]!.audio.every(track => track.originalBlob === track.blob && track.originalSource === track.source));
-    assert.equal(service.isDraftTextReady({ ...DEFAULT_SETTINGS }, job), true);
+    assert.equal(service.isDraftTextReady({ ...DEFAULT_SETTINGS, backgroundDraftText: true }, job), true);
   } finally {
     console.warn = warn;
   }
 });
 
 test('Draft joins background Draft text, redoes a cancelled pass in the foreground, and refreshes a lost one', async () => {
-  const settings: ExtensionSettings = { ...DEFAULT_SETTINGS };
+  const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, backgroundDraftText: true };
   const calls: DraftTextCall[] = [];
   const background = deferred<void>();
   const drafts: string[] = [];
@@ -890,4 +890,37 @@ test('Draft joins background Draft text, redoes a cancelled pass in the foregrou
   assert.deepEqual(drafts, ['draft', 'draft']);
   assert.deepEqual(progress, ['row-llm', 'row-llm']);
   assert.equal(service.isDraftTextReady(settings, job), true);
+});
+
+test('a cancelled background Draft text pass never restarts on later lookups of the same timing, only after a new one', async () => {
+  const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, backgroundDraftText: true };
+  const calls: DraftTextCall[] = [];
+  let cached: L0TimingResponse | null = response, timings = 0, lookups = 0;
+  const service = new L0TimingService(dependencies({
+    getSettings: async () => settings,
+    lookupTiming: async () => { lookups++; return cached; },
+    requestTiming: async () => { timings++; return response; },
+    requestDraftText: async (_settings, _requested, audio, options) => {
+      calls.push({ background: options.background, audio });
+      throw new LocalModelBridgeError('draftText', 'cancelled', 'A lookup request superseded background draft text.');
+    }
+  }));
+  service.onLifecycleOpportunity();
+  await flushAsyncWork();
+  assert.deepEqual(calls.map(call => call.background), [true]);
+  // Recovery and explicit timestamps look the same timing up again; lifecycle checks of the open task do nothing.
+  await service.recoverLocalTiming(settings, job);
+  await service.waitForTiming(job, settings, { publishPlayback: true });
+  for (let index = 0; index < 3; index++) service.onLifecycleOpportunity();
+  await flushAsyncWork();
+  assert.equal(lookups, 2, 'an open task with timestamps never looks its timing up on its own');
+  assert.equal(timings, 0);
+  assert.deepEqual(calls.map(call => call.background), [true], 'the cancelled pass is not restarted');
+  assert.equal(service.isDraftTextReady(settings, job), false);
+  // The worker lost the timing: a new timing prepares its draft text in the background once more.
+  cached = null;
+  await service.recoverLocalTiming(settings, job);
+  await flushAsyncWork();
+  assert.equal(timings, 1);
+  assert.deepEqual(calls.map(call => call.background), [true, true]);
 });

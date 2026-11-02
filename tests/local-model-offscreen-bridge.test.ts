@@ -871,6 +871,38 @@ test('a timing request aborts in-flight background draft text, never a foregroun
   assert.equal((await lateTiming).ok, true);
 });
 
+test('work the user asked for (a sample test) aborts in-flight background draft text instead of queueing behind it', async () => {
+  let passSignal: AbortSignal | undefined;
+  const started = Promise.withResolvers<void>();
+  const host = createLocalModelHost(async () => ({
+    isLocalTimingCurrent: async () => true,
+    resolveLocalDraftTextMode: async () => 'llm' as const,
+    isLocalDraftTextCurrent: async () => true,
+    generateLocalDraftText: async (_settings, _job, _tracks, _callbacks, _taskId, signal) => {
+      passSignal = signal;
+      started.resolve();
+      const aborted = Promise.withResolvers<L0TimingResponse>();
+      signal!.addEventListener('abort', () => aborted.reject(signal!.reason), { once: true });
+      return aborted.promise;
+    },
+    generateLocalL0Timing: async () => timingResult,
+    generateLocalL0DraftFromTiming: async () => draftResult,
+    generateLocalL0SegmentDraft: async () => 'segment'
+  }), { transcribeSample: async () => ({ text: 'sample' }) as never });
+  const background = host.handleRequest(draftTextRequest('sample-background', true));
+  await started.promise;
+  const audio = await uploadBlob(host, 'sample-audio', audioTracks[0].blob);
+  const sample = host.handleRequest({
+    type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION, target: 'offscreen',
+    requestId: 'sample', operation: 'sampleTest', audioTrack: audio, maxDurationSeconds: 15
+  });
+  const cancelled = await background;
+  assert.equal(passSignal!.aborted, true);
+  assert.equal(cancelled.ok, false);
+  if (!cancelled.ok) assert.equal(cancelled.error.code, 'cancelled');
+  assert.equal((await sample).ok, true);
+});
+
 test('LLM Draft text: draft and segment need the prepared pass, which they then render', async () => {
   const rendered: Array<L0TimingResponse | null | undefined> = [];
   const draftTextAudio: boolean[] = [];

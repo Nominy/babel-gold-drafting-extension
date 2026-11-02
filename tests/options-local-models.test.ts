@@ -149,7 +149,7 @@ function defaultSettings(): Record<string, unknown> {
     audioEnhancementBaseUrl: PUBLIC_L0_BASE_URL,
     volunteerInferenceEnabled: false,
     localTextDecoder: 'bundle',
-    prepareDraftText: true
+    backgroundDraftText: false
   };
 }
 

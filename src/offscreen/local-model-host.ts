@@ -173,7 +173,7 @@ export function createLocalModelHost(
   const timings = new Map<string, L0TimingResponse>();
   /** Full LLM draft-text responses (taskId -> pipeline shared-encoder-learned-rows-llm-v1), rendered by draft/segment. */
   const draftTexts = new Map<string, L0TimingResponse>();
-  /** In-flight background draft-text passes by request ID; any timing or lookup request aborts them. */
+  /** In-flight background draft-text passes by request ID; timing, lookup, denoise and sample-test requests abort them. */
   const backgroundDraftTexts = new Map<string, AbortController>();
   const sampleControllers = new Map<string, AbortController>();
   let bufferedBytes = 0;
@@ -593,6 +593,16 @@ export function createLocalModelHost(
         return Promise.resolve(createLocalModelFailure(request, 'invalid-request', error));
       }
     }
+    if (request.operation === 'timing' || request.operation === 'lookup' || request.operation === 'enhanceAudio' ||
+        request.operation === 'sampleTest') {
+      // Timestamps of a newly opened task and work the user asked for never wait behind background draft text: content
+      // looks up the cached timing first, then requests it, and all of them share this queue. Content never restarts a
+      // cancelled background pass for the same timing; Draft redoes it in the foreground on demand.
+      for (const controller of backgroundDraftTexts.values()) {
+        controller.abort(new DOMException(`A ${request.operation} request superseded background draft text.`, 'AbortError'));
+      }
+      backgroundDraftTexts.clear();
+    }
     if (request.operation === 'enhanceAudio') {
       try {
         const settings = await (options.loadSettings ?? loadVolunteerSettings)();
@@ -613,14 +623,6 @@ export function createLocalModelHost(
         consumeTransfers(request.audioTracks.map((track) => track.audioTransferId));
         return createLocalModelFailure(request, 'offscreen-unavailable', error);
       }
-    }
-    if (request.operation === 'timing' || request.operation === 'lookup') {
-      // Timestamps of a newly opened task never wait behind background draft text: content looks up the cached
-      // timing first, then requests it, and both share this queue. Draft redoes cancelled draft text on demand.
-      for (const controller of backgroundDraftTexts.values()) {
-        controller.abort(new DOMException(`A ${request.operation} request superseded background draft text.`, 'AbortError'));
-      }
-      backgroundDraftTexts.clear();
     }
     if (request.operation === 'draftText') {
       const controller = new AbortController();

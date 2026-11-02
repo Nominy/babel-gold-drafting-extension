@@ -41,7 +41,7 @@ test('migration retains secrets and preferences but drops legacy controls and mo
     serviceTier: 'priority', reasoningEffort: 'xhigh', aiBrokerProvider: 'local-gemini-nano',
     l0ReplacementPreviewEnabled: false, l0CustomBaseUrl: ' https://old-ensemble.example/base///?ignored=1 ',
     audioInputEnabled: false, audioEnhancementBackend: 'swarm', volunteerInferenceEnabled: true, localTextDecoder: 'llm',
-    localModelBaseUrl: 'https://untrusted.example'
+    localModelBaseUrl: 'https://untrusted.example', prepareDraftText: true
   });
   assert.deepEqual(settings, {
     executionLocation: 'local', llmRefinementEnabled: false,
@@ -51,7 +51,7 @@ test('migration retains secrets and preferences but drops legacy controls and mo
     l0CustomBaseUrl: 'https://old-ensemble.example/base',
     audioEnhancementBaseUrl: 'https://old-ensemble.example/base',
     audioInputEnabled: false, audioEnhancementBackend: 'swarm', volunteerInferenceEnabled: true, localTextDecoder: 'llm',
-    prepareDraftText: true
+    backgroundDraftText: false
   });
 });
 
@@ -61,10 +61,12 @@ test('local text decoder: bundle default unless explicitly forced to ctc or llm'
   for (const value of [undefined, null, '', 'LLM', 'auto', 1, true]) assert.equal(normalizeSettings({ localTextDecoder: value }).localTextDecoder, 'bundle');
 });
 
-test('prepare Draft text: on by default, off only when explicitly turned off', () => {
-  assert.equal(normalizeSettings({}).prepareDraftText, true);
-  assert.equal(normalizeSettings({ prepareDraftText: false }).prepareDraftText, false);
-  for (const value of [undefined, null, '', 'false', 0]) assert.equal(normalizeSettings({ prepareDraftText: value }).prepareDraftText, true);
+test('background Draft text: off by default (the 0.4.2 prepareDraftText key is ignored), on only when explicitly turned on', () => {
+  assert.equal(normalizeSettings({}).backgroundDraftText, false);
+  assert.equal(normalizeSettings({ backgroundDraftText: true }).backgroundDraftText, true);
+  assert.equal('prepareDraftText' in normalizeSettings({ prepareDraftText: true }), false);
+  for (const value of [undefined, null, '', 'true', 1, false]) assert.equal(normalizeSettings({ backgroundDraftText: value }).backgroundDraftText, false);
+  assert.equal(normalizeSettings({ prepareDraftText: true }).backgroundDraftText, false);
 });
 
 test('remote URL normalization strips secrets and preserves loopback HTTP', () => {

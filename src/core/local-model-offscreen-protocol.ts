@@ -144,7 +144,8 @@ export interface LocalModelLookupRequest extends LocalModelRequestBase {
 /**
  * Prepares the LLM draft text of a task whose Local timing exists. `audioTracks` may be empty: the host then reuses
  * the encoder state retained from the timing run and answers 'draft-text-unavailable' when it has none. A
- * `background` pass is aborted ('cancelled') by any later timing or lookup request so it never delays new timestamps.
+ * `background` pass is aborted ('cancelled') by any later timing, lookup, denoise or sample-test request so it never
+ * delays new timestamps or work the user asked for.
  */
 export interface LocalModelDraftTextRequest extends LocalModelRequestBase {
   operation: 'draftText';
@@ -340,7 +341,8 @@ export type LocalModelSuccessResponse =
 
 /**
  * 'draft-text-unavailable': Local Draft needs an LLM draft-text pass first, or a draft-text pass has neither retained
- * encoder state nor audio. 'cancelled': a background draft-text pass gave way to a newer timing or lookup request.
+ * encoder state nor audio. 'cancelled': a background draft-text pass gave way to a newer timing, lookup, denoise or
+ * sample-test request.
  */
 export type LocalModelErrorCode = 'invalid-request' | 'offscreen-unavailable' | 'inference-failed' | 'timing-unavailable' |
   'draft-text-unavailable' | 'cancelled';

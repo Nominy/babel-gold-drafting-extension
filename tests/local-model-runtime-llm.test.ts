@@ -53,9 +53,9 @@ const TEXTS = [
   'Да, <иностранная-речь="EN">drago fruit</иностранная-речь> как, энרגетикам "Зачем?"',
 ];
 
-async function llmTiming() {
+async function llmTiming(texts: readonly string[] = TEXTS) {
   const segments = [[1, 9], [10, 11], [12, 16], [17, 18]].map(([start, end]) => ({ startSample: start * RATE, endSample: end * RATE }));
-  const chunks = TEXTS.map((text, index) => ({ ...llmChunk(text, segments[index]!), segmentIndex: index }));
+  const chunks = texts.map((text, index) => ({ ...llmChunk(text, segments[index]!), segmentIndex: index }));
   const lane = await runtime.assembleLane('task', 'A', 'a'.repeat(64), segments, chunks, model, BUNDLE, '5'.repeat(64), INPUT_AUDIO,
     { decodeConfigSha256: DECLARATION_SHA256 });
   const timing: L0TimingResponse = { taskId: 'task', tracks: [lane.track], summary: {}, models: { release: INFERENCE_RELEASE.id } };
@@ -96,6 +96,25 @@ test('LLM rows render verbatim (no CTC polish) and survive hydration in another 
   assert.deepEqual(runtime.renderTimingRows(persisted, restored, model), runtime.renderTimingRows(timing, lanes, model));
   // Without the bundle's CTC-target vocabulary an LLM record cannot be re-derived.
   assert.throws(() => hydrateE2ETiming(persisted, { ...model, targets: undefined }), LocalTimingUnavailableError);
+});
+
+test('a render-only lease replaces a different cached draft text of its task instead of failing', async () => {
+  const cache = new Map(), hydrate = async (record: L0TimingResponse) => hydrateE2ETiming(record, model);
+  // This worker already holds draft text of the task (its own earlier draft-text lease or pass).
+  const earlier = await llmTiming();
+  await runtime.resolveCachedTask(cache, 'task', BUNDLE, earlier.timing, hydrate);
+  // The render-only lease carries another volunteer's draft text of the same task.
+  const texts = ['Совсем другой текст первой строки.', '[смешок]', 'И другой ответ.'];
+  const leased = JSON.parse(JSON.stringify((await llmTiming(texts)).timing)) as L0TimingResponse;
+  const cached = await runtime.resolveCachedTask(cache, 'task', BUNDLE, leased, hydrate);
+  assert.equal(cached.timing, leased);
+  assert.deepEqual(runtime.renderTimingRows(cached.timing, cached.lanes, model).rows.map(item => item.text), texts);
+  assert.equal(await runtime.resolveCachedTask(cache, 'task', BUNDLE, undefined, hydrate), cached, 'later renders use the replacement');
+  // A supplied record also replaces an entry hydrated under an older bundle.
+  assert.equal((await runtime.resolveCachedTask(cache, 'task', 'newer-bundle', leased, hydrate)).identity, 'newer-bundle');
+  // Without a supplied record, a missing or older-bundle entry still fails.
+  await assert.rejects(runtime.resolveCachedTask(cache, 'task', 'third-bundle', undefined, hydrate), LocalTimingUnavailableError);
+  await assert.rejects(runtime.resolveCachedTask(new Map(), 'task', BUNDLE, undefined, hydrate), LocalTimingUnavailableError);
 });
 
 test('LLM interval drafts cut angle spans with balanced tags and never polish', async () => {

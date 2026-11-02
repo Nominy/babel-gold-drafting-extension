@@ -377,7 +377,7 @@ export function createLocalModelClient(
     /**
      * Prepares the task's Local draft text. Without audio the host reuses the encoder state retained from the timing
      * run and fails with 'draft-text-unavailable' when it has none; then send the Original audio. A `background` pass
-     * fails with 'cancelled' when a timing request supersedes it.
+     * fails with 'cancelled' when a timing, lookup, denoise or sample-test request supersedes it.
      */
     async requestLocalDraftText(
       settings: ExtensionSettings,

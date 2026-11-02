@@ -54,9 +54,9 @@ test('schema exposes user-facing Gold settings with lay labels and secrets only 
   const decoder = byKey.get('localTextDecoder');
   assert.ok(decoder?.type === 'select');
   assert.deepEqual(decoder.options.map((option) => option.value), ['bundle', 'llm', 'ctc']);
-  assert.deepEqual(byKey.get('prepareDraftText'), {
-    key: 'prepareDraftText', label: 'Готовить текст черновика заранее', type: 'boolean', value: true,
-    help: 'После таймкодов модель текста заранее пишет текст для Draft. Выключите, если не пользуетесь Draft: тогда текст подготовится при нажатии.'
+  assert.deepEqual(byKey.get('backgroundDraftText'), {
+    key: 'backgroundDraftText', label: 'Готовить текст черновика в фоне', type: 'boolean', value: false,
+    help: 'После таймкодов модель текста заранее пишет текст для Draft. Занимает видеокарту, пока вы работаете; только для черновиков L1. Выключено: текст подготовится при нажатии Draft.'
   });
   const denoise = byKey.get('audioEnhancementBackend');
   assert.ok(denoise?.type === 'select');
@@ -73,7 +73,7 @@ test('schema exposes user-facing Gold settings with lay labels and secrets only 
   const remote = fields(buildGoldSettingsSchema({ ...withSecrets, executionLocation: 'remote', llmRefinementEnabled: true, openRouterApiKey: '' },
     { version: '0.4.1', volunteeringAvailable: false }));
   assert.equal(remote.get('localTextDecoder')?.disabled, true);
-  assert.equal(remote.get('prepareDraftText')?.disabled, true);
+  assert.equal(remote.get('backgroundDraftText')?.disabled, true);
   assert.equal(remote.get('model')?.disabled, undefined);
   assert.equal(remote.get('openRouterApiKey')?.value, 'Не добавлен. Добавьте его в полных настройках.');
   assert.equal(remote.get('volunteerInferenceEnabled')?.disabled, true);
@@ -87,7 +87,8 @@ test('updates validate type and choices, reject unknown keys and secrets, and no
     ['l0CustomBaseUrl', 'https://evil.example', 'Адреса серверов можно изменить только в полных настройках Gold.'],
     ['projectPreset', 'ru-gold-2sp-v1', 'В Gold нет такой настройки.'],
     ['__proto__', true, 'В Gold нет такой настройки.'],
-    ['prepareDraftText', 'false', 'Выберите «вкл.» или «выкл.».'],
+    ['backgroundDraftText', 'true', 'Выберите «вкл.» или «выкл.».'],
+    ['prepareDraftText', true, 'В Gold нет такой настройки.'],
     ['localTextDecoder', 'whisper', 'Выберите один из предложенных вариантов.'],
     ['executionLocation', 1, 'Выберите один из предложенных вариантов.'],
     ['model', 'x'.repeat(201), 'Текст должен быть не длиннее 200 символов.']
@@ -95,9 +96,9 @@ test('updates validate type and choices, reject unknown keys and secrets, and no
     assert.deepEqual(await applyGoldSettingsUpdate(withSecrets, key, value, allow), { ok: false, error }, key);
   }
 
-  const prepared = await applyGoldSettingsUpdate(withSecrets, 'prepareDraftText', false, allow);
+  const prepared = await applyGoldSettingsUpdate(withSecrets, 'backgroundDraftText', true, allow);
   assert.ok(prepared.ok);
-  assert.deepEqual(prepared.settings, { ...withSecrets, prepareDraftText: false });
+  assert.deepEqual(prepared.settings, { ...withSecrets, backgroundDraftText: true });
   const trimmed = await applyGoldSettingsUpdate(withSecrets, 'model', '  provider/model  ', allow);
   assert.ok(trimmed.ok && trimmed.settings.model === 'provider/model');
   const cleared = await applyGoldSettingsUpdate(withSecrets, 'model', '', allow);
@@ -356,7 +357,7 @@ test('Community Center operations use the same external-message path as ping', a
   assert.deepEqual(permissionChecks, [{ origins: ['https://reviewgen.ovh/*'] }]);
 
   assert.deepEqual(await send({ operation: 'settingsUpdate', key: 'nope', value: true }), { ok: false, error: 'В Gold нет такой настройки.' });
-  assert.deepEqual(await send({ operation: 'settingsUpdate', key: 'prepareDraftText' }),
+  assert.deepEqual(await send({ operation: 'settingsUpdate', key: 'backgroundDraftText' }),
     { ok: false, error: 'Gold не понял этот запрос. Обновите Babel Helper и попробуйте снова.' });
   assert.deepEqual(await send({ operation: 'settingsSchema', extra: 1 }),
     { ok: false, error: 'Gold не понял этот запрос. Обновите Babel Helper и попробуйте снова.' });

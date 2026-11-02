@@ -56,15 +56,18 @@ type TimingTaskState = {
   error: Error | null;
   validation?: L0TimingReceipt['validation'];
 };
-/** Outcome of one draft-text attempt: 'cancelled' when a newer timing or lookup request superseded a background pass. */
+/** Outcome of one draft-text attempt: 'cancelled' when newer work superseded a background pass. */
 type DraftTextOutcome = 'ready' | 'cancelled';
 type DraftTextState = {
   generation: number;
   /** The worker holds this task's draft text (or Draft renders CTC words, which need none). */
   ready: boolean;
   attempt: Promise<DraftTextOutcome> | null;
-  /** The in-flight attempt is a background one (abortable by a newer timing or lookup request). */
+  /** The in-flight attempt is a background one (abortable by newer timing, lookup or denoise work). */
   background: boolean;
+  /** A background pass already started for this timing. Cancelled or failed, it never restarts on its own: only a
+   * new timing of the task (which replaces this state) or Draft (in the foreground) prepares the text again. */
+  backgroundStarted: boolean;
   /** Progress listeners of everyone waiting on the in-flight attempt. */
   listeners: Set<(progress: LocalInferenceProgress) => void>;
 };
@@ -403,19 +406,23 @@ export class L0TimingService {
     const key = `${this.engine(settings)}:${taskId}`;
     const existing = this.draftTextStates.get(key);
     if (existing?.generation === this.generation) return existing;
-    const created: DraftTextState = { generation: this.generation, ready: false, attempt: null, background: false, listeners: new Set() };
+    const created: DraftTextState = { generation: this.generation, ready: false, attempt: null, background: false,
+      backgroundStarted: false, listeners: new Set() };
     this.draftTextStates.set(key, created);
     return created;
   }
 
   /**
-   * After Local timestamps are published, prepares the task's Draft text while the user works, unless turned off
-   * (reviewers who never Draft). Failures stay silent: Draft prepares the text on demand and reports its own errors.
+   * After Local timestamps are published, prepares the task's Draft text while the user works, only when turned on
+   * (L1 drafters; the pass keeps the GPU busy). At most one background pass per timing: a pass that newer work
+   * cancelled (or that failed) never restarts on its own, so later cached lookups of the same timing start nothing.
+   * Failures stay silent: Draft prepares the text on demand and reports its own errors.
    */
   private prepareDraftTextInBackground(job: TranscriptJob, taskId: string, settings: ExtensionSettings): void {
-    if (!isBrowserLocalMode(settings) || !settings.prepareDraftText) return;
+    if (!isBrowserLocalMode(settings) || !settings.backgroundDraftText) return;
     const state = this.getDraftTextState(taskId, settings);
-    if (state.ready || state.attempt) return;
+    if (state.ready || state.attempt || state.backgroundStarted) return;
+    state.backgroundStarted = true;
     this.startDraftText(job, taskId, settings, state, true).catch((error: unknown) => {
       console.warn(`[Babel Gold] background Draft text failed for task ${taskId}.`, error);
     });

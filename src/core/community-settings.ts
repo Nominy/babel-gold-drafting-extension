@@ -53,7 +53,7 @@ const MODEL_MAX_LENGTH = 200;
 const EDITABLE_FIELDS: readonly EditableField[] = [
   { key: 'executionLocation', type: 'select', options: PLACE_OPTIONS },
   { key: 'localTextDecoder', type: 'select', options: TEXT_MODEL_OPTIONS },
-  { key: 'prepareDraftText', type: 'boolean' },
+  { key: 'backgroundDraftText', type: 'boolean' },
   { key: 'audioEnhancementBackend', type: 'select', options: DENOISE_OPTIONS },
   { key: 'llmRefinementEnabled', type: 'boolean' },
   { key: 'model', type: 'text', maxLength: MODEL_MAX_LENGTH },
@@ -100,8 +100,8 @@ export function buildGoldSettingsSchema(settings: ExtensionSettings, context: Go
           help: 'Какая модель пишет текст строк на этом компьютере. «Как задано в моделях» — выбор загруженных моделей.',
           disabled: remote
         }),
-        field(settings, 'prepareDraftText', 'Готовить текст черновика заранее', {
-          help: 'После таймкодов модель текста заранее пишет текст для Draft. Выключите, если не пользуетесь Draft: тогда текст подготовится при нажатии.',
+        field(settings, 'backgroundDraftText', 'Готовить текст черновика в фоне', {
+          help: 'После таймкодов модель текста заранее пишет текст для Draft. Занимает видеокарту, пока вы работаете; только для черновиков L1. Выключено: текст подготовится при нажатии Draft.',
           disabled: remote
         })
       ]

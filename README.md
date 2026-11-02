@@ -32,6 +32,22 @@ Load `babel-gold-drafting-extension/` unpacked in `chrome://extensions`. Run `np
 
 `build` preserves the version. Use `npm run version:patch` explicitly when preparing a new release. The manifest includes the official public identity key so the unpacked extension keeps its normal broker identity.
 
+### 0.4.4
+
+- Fix: users of 0.4.2–0.4.3 reported the whole PC stuttering (even the mouse cursor) with Gold on. Since 0.4.2 every
+  task ran a background Draft-text pass (LFM3 on the GPU right after timestamps, on by default, for reviewers too).
+  Measured with the real model on an RTX 5060 Ti (104 s two-lane task, `.runs/goldjank-20261102/pre`): one pass of
+  29–31 s per task; in the first 30 s after timestamps GPU utilization averaged 31–34% with peaks of 100%, versus
+  8–9% with the setting off; no restart loop and no repeated timing/lookup requests while the task stays open. The pass
+  scales with the task's audio length and runs longer on slower GPUs. It is now **off by default** under a new
+  setting, *Prepare Draft text in the background (keeps the GPU busy while you work; for L1 drafting only)*
+  (`backgroundDraftText`; the old `prepareDraftText` value is ignored, so everyone starts with it off). Draft prepares
+  the text when clicked. When turned on, a background pass also yields to Denoise and the sample test, and a cancelled
+  pass is never restarted for the same timing.
+- Fix (volunteers): render-only `e2e-draft` leases failed with "Full-lane e2e timing … is unavailable or belongs to an
+  older model" when the worker already cached a different timing or draft text of the same task; the lease's records
+  now replace the cached ones (`requireCachedTask`, `src/core/local-model-runtime.ts`).
+
 ### 0.4.3
 
 - Drafting with only one speaker's Original audio (timing allows a missing peer) no longer deletes the other lane:
@@ -340,7 +356,7 @@ setup step.
 
 The schema (`src/core/community-settings.ts`) lists the options-page settings with the
 same choices: where drafting and timestamps run, text model, Prepare Draft text in the
-background, where denoising runs, AI polish on/off, model, speed tier, reasoning effort,
+background (`backgroundDraftText`), where denoising runs, AI polish on/off, model, speed tier, reasoning effort,
 include audio, AI for Babel Helper and GPU volunteering. API keys and server addresses
 appear only as read-only `status` lines and cannot be changed here. Updates are checked
 against the field type and choices, normalized by `normalizeSettings` and saved with the
@@ -349,7 +365,7 @@ server; if Gold doesn't have it yet, the update asks the user to choose it in fu
 
 ```js
 chrome.runtime.sendMessage(goldId, { type: 'babel-gold-drafting:ai-broker', version: 1,
-  operation: 'settingsUpdate', key: 'prepareDraftText', value: false });
+  operation: 'settingsUpdate', key: 'backgroundDraftText', value: true });
 // → { ok: true, schema: { extension: 'gold', version: '0.4.1', groups: [...] } }
 chrome.runtime.sendMessage(goldId, { type: 'babel-gold-drafting:ai-broker', version: 1,
   operation: 'settingsUpdate', key: 'openRouterApiKey', value: 'sk-…' });
@@ -557,12 +573,16 @@ Helper's startup gate never waits for LFM3. When the text model resolves to LLM,
 `row-llm`, receipt `{ taskId, mode }`; the full LLM response stays in the offscreen host, two tasks at most). The pass
 first reuses the encoder state retained from the timing run; when the host answers `draft-text-unavailable` the content
 script captures the Original lane audio exactly as timing does and retries once. **Settings → Models → Prepare Draft
-text in the background** (`prepareDraftText`, on by default) starts the pass right after timestamps are published, for
-transcribers who Draft; reviewers who never Draft turn it off and Draft prepares the text on demand (its progress bar
-then gives the pass most of its *drafting* stage). A background pass never delays a newly opened task: any later
-`timing` or `lookup` request aborts it (`cancelled`, ignored by content), and Draft redoes it in the foreground. Local
-`draft` and `segment` requests answer `draft-text-unavailable` in LLM mode until the pass has run; Draft and segment
-redrafting then prepare the text and retry once (a lost timing is recovered first, also once).
+text in the background (keeps the GPU busy while you work; for L1 drafting only)** (`backgroundDraftText`, **off by
+default**) starts the pass right after timestamps are published, for L1 transcribers who Draft; with it off Draft
+prepares the text on demand (its progress bar then gives the pass most of its *drafting* stage). The pass keeps the
+GPU busy for roughly 0.3× the task's audio length on an RTX 5060 Ti (more on slower GPUs).
+A background pass never delays a newly opened task or work the user asked for: any later `timing`, `lookup`,
+`enhanceAudio` or `sampleTest` request aborts it (`cancelled`, ignored by content), and content never restarts it for
+the same timing (at most one background pass per timing; only a new timing of the task, or Draft in the foreground,
+prepares the text again). Local `draft` and `segment` requests answer `draft-text-unavailable` in LLM mode until the
+pass has run; Draft and segment redrafting then prepare the text and retry once (a lost timing is recovered first,
+also once).
 
 For **This PC**, install Babel Helper and the matching extension/bundle release named by `model-release.json`.
 Remote clients still use Babel Helper but do not install or download the transcription model.

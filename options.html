@@ -132,11 +132,11 @@
             <option value="ctc">CTC (e2e-tag)</option>
           </select>
           <p id="local-text-decoder-description" class="field-help bui-hint">Which model writes row text. Model default uses the downloaded models' choice.</p>
-          <label class="checkbox-row bui-label bui-card bui-setting-toggle" for="prepareDraftText">
-            <input id="prepareDraftText" name="prepareDraftText" type="checkbox" class="bui-checkbox">
+          <label class="checkbox-row bui-label bui-card bui-setting-toggle" for="backgroundDraftText">
+            <input id="backgroundDraftText" name="backgroundDraftText" type="checkbox" class="bui-checkbox">
             <span>
-              <span>Prepare Draft text in the background</span>
-              <span class="field-help bui-hint">After timestamps, the LLM text model writes Draft text ahead of time. Turn off if you never use Draft (for example, when reviewing); Draft then prepares it when you click it.</span>
+              <span>Prepare Draft text in the background (keeps the GPU busy while you work; for L1 drafting only)</span>
+              <span class="field-help bui-hint">After timestamps, the LLM text model writes Draft text ahead of time. Off by default: Draft prepares the text when you click it.</span>
             </span>
           </label>
           <label class="checkbox-row bui-label bui-card bui-setting-toggle" for="volunteerInferenceEnabled">

@@ -21,9 +21,9 @@ export interface ExtensionSettings {
   volunteerInferenceEnabled: boolean;
   /** Local row text: the installed bundle's declared decoder, or a forced one ('ctc' = e2e-tag CTC + word LM, 'llm' = LFM3). */
   localTextDecoder: 'bundle' | 'ctc' | 'llm';
-  /** Local, LLM text model: prepare Draft text in the background once timestamps are published. Off for reviewers who
-   * never Draft; Draft then prepares it on demand. */
-  prepareDraftText: boolean;
+  /** Local, LLM text model: prepare Draft text in the background once timestamps are published. Off by default: the
+   * pass keeps the GPU busy while the user works; Draft prepares the text on demand. For L1 drafting only. */
+  backgroundDraftText: boolean;
 }
 
 export interface LocalModelVerification {
