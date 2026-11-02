@@ -2,7 +2,7 @@ import { ensureUiStyles, themeRoot, applyComponent } from '@nominy/babel-extensi
 import { generateDraftStream } from '../core/backend-client';
 import { generateL0Draft } from '../core/l0-client';
 import { prepareL0TimingTracks } from '../core/l0-timing-client';
-import { replaceTranscriptWithL0Rows, requireL0ReplacementConsumer } from '../core/l0-replacement-bridge';
+import { keepUntimedLaneRows, replaceTranscriptWithL0Rows, requireL0ReplacementConsumer } from '../core/l0-replacement-bridge';
 import { joinL0CreatedRows } from '../core/l0-created-row-matcher';
 import { assessAudioCaptureForDrafting, type AudioCaptureIssue } from '../core/audio-capture-guard';
 import { captureAudioTracksForDrafting, isAudioSelectionReady, waitForAudioSelection } from '../core/audio-cues';
@@ -1008,17 +1008,10 @@ export class DraftingOverlayController {
     const llmText = typeof textModel === 'object' && textModel !== null && 'llm' in textModel && textModel.llm === true;
     const drafted = llmText ? generated.rows
       : generated.rows.map((row) => ({ ...row, text: removeWordFinalEllipsis(row.text) }));
-    // The replacement rewrites the whole native transcript, but only lanes whose Original audio was captured are
-    // timed and drafted (timing admits a missing peer): an untimed lane keeps its native rows instead of losing them.
-    const timedLanes = new Set(prepareL0TimingTracks(capturedJob, await captureCurrentOriginalAudio(), { allowMissingPeer: true })
-      .map((track) => track.lane.trim().toLocaleLowerCase()));
-    const kept = capturedJob.rows.filter((row) => !timedLanes.has(row.speakerKey.trim().toLocaleLowerCase()));
-    if (kept.some((row) => !Number.isFinite(row.startSeconds) || !Number.isFinite(row.endSeconds))) {
-      throw new Error('Audio for a speaker is missing and their segments have no times to keep. Play the task audio and try again.');
-    }
-    const keptRows = kept.map((row) => ({ id: row.rowId, lane: row.speakerKey, startSeconds: row.startSeconds as number,
-      endSeconds: row.endSeconds as number, text: row.text }));
-    const response = { ...generated, rows: [...drafted, ...keptRows] };
+    // Only lanes whose Original audio was captured are timed and drafted (timing admits a missing peer).
+    const timedLanes = prepareL0TimingTracks(capturedJob, await captureCurrentOriginalAudio(), { allowMissingPeer: true })
+      .map((track) => track.lane);
+    const response = { ...generated, rows: keepUntimedLaneRows(drafted, capturedJob, timedLanes) };
     await this.requireCurrentDraft(capturedJob, settings, timingGeneration);
 
     this.advanceDraft('writing', 0, `Writing ${response.rows.length} segments`);

@@ -6,6 +6,7 @@ import {
   L0_REPLACE_READY_RESPONSE_TYPE,
   L0_REPLACE_REQUEST_TYPE,
   L0_REPLACE_RESPONSE_TYPE,
+  keepUntimedLaneRows,
   replaceTranscriptWithL0Rows,
   requireL0ReplacementConsumer
 } from '../src/core/l0-replacement-bridge';
@@ -212,4 +213,22 @@ test('already cancelled drafts never send a readiness request', async (t) => {
   const controller = new AbortController();
   controller.abort(new Error('Draft already cancelled'));
   await assert.rejects(requireL0ReplacementConsumer(controller.signal), /already cancelled/);
+});
+
+test('contract C-DRAFT-1: drafting with one speaker\'s audio missing keeps the untimed lane\'s native rows unchanged', () => {
+  const job: TranscriptJob = { ...expected, rows: [
+    { rowId: 'native-a', speakerKey: 'Speaker-1', startSeconds: 0, endSeconds: 1, text: 'old A', index: 0 },
+    { rowId: 'native-b1', speakerKey: 'speaker-2', startSeconds: 1, endSeconds: 2, text: 'human B one', index: 1 },
+    { rowId: 'native-b2', speakerKey: 'speaker-2', startSeconds: 2, endSeconds: 3, text: '11', index: 2 }
+  ] };
+  const drafted = [rows[0]!];
+  // Only speaker-1 was timed (lane names compare trimmed and case-insensitively): speaker-2 keeps both rows verbatim.
+  assert.deepEqual(keepUntimedLaneRows(drafted, job, [' speaker-1 ']), [rows[0],
+    { id: 'native-b1', lane: 'speaker-2', startSeconds: 1, endSeconds: 2, text: 'human B one' },
+    { id: 'native-b2', lane: 'speaker-2', startSeconds: 2, endSeconds: 3, text: '11' }]);
+  // Every lane timed: the draft replaces everything, nothing extra is kept.
+  assert.deepEqual(keepUntimedLaneRows(rows, job, ['speaker-1', 'speaker-2']), rows);
+  // An untimed row without times cannot be kept: refuse rather than delete it.
+  const untimed = { ...job, rows: [...job.rows, { rowId: 'native-b3', speakerKey: 'speaker-2', startSeconds: null, endSeconds: null, text: 'x', index: 3 }] };
+  assert.throws(() => keepUntimedLaneRows(drafted, untimed, ['speaker-1']), /no times to keep/);
 });

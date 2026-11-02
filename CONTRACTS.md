@@ -1,0 +1,95 @@
+# Contracts — Babel Gold Drafting Extension
+
+User-facing rules this repo guarantees. Every rule names the tests that guard it; those tests are named `contract <ID>: …` and fail if the rule breaks.
+Changing, weakening or deleting a rule or its contract tests needs the user's explicit approval in the conversation (see AGENTS.md).
+
+## C-DRAFT-1 — Drafting never deletes rows of lanes it didn't time
+When only some speakers' Original audio was captured, Draft writes the untimed lanes' native rows back unchanged; if such a row has no times, Draft stops with an error instead of deleting it.
+Why: 0.4.3 — drafting with partial audio silently deleted the other speaker's lane (9e699e5).
+Guarded by:
+- `tests/l0-replacement-bridge.test.ts` — `contract C-DRAFT-1: drafting with one speaker's audio missing keeps the untimed lane's native rows unchanged`
+
+## C-GPU-1 — Background GPU work is off by default
+Gold never runs the background Draft-text pass unless the user turns on *Prepare Draft text in the background* (`backgroundDraftText`); the old 0.4.2 `prepareDraftText` value does not turn it on, and Remote GPU never starts it.
+Why: 0.4.2 enabled it by default and weak GPUs stuttered; 0.4.4 made it off by default.
+Guarded by:
+- `tests/settings.test.ts` — `contract C-GPU-1: background Draft text: off by default (the 0.4.2 prepareDraftText key is ignored), on only when explicitly turned on`
+- `tests/l0-timing-service.test.ts` — `contract C-GPU-1: Local timestamps start background Draft text only when it is turned on (off by default), and never for remote`
+
+## C-GPU-2 — Background GPU work yields to the user
+When background Draft text is on, work the user asks for (e.g. the sample test) aborts it instead of queueing behind it, and a cancelled pass is never restarted for the same timing.
+Why: 0.4.4 — background pass kept the GPU busy while the user worked.
+Guarded by:
+- `tests/local-model-offscreen-bridge.test.ts` — `contract C-GPU-2: work the user asked for (a sample test) aborts in-flight background draft text instead of queueing behind it`
+- `tests/l0-timing-service.test.ts` — `contract C-GPU-2: a cancelled background Draft text pass never restarts on later lookups of the same timing, only after a new one`
+
+## C-TEXT-1 — Annotation text may be a string, a number or missing; numbers read as their digits
+Segment text Babel delivers as a JSON number reads as its digits (`content: 11` → "11"), missing or null text reads as "", and Draft (This PC) replacement proceeds on such tasks.
+Why: 0.4.5 — Babel started sending digit-only text as numbers and Draft failed with "snapshot-invalid".
+Guarded by:
+- `tests/transcript-dom.test.ts` — `contract C-TEXT-1: digit-only text delivered as a JSON number captures as its text and the draft applies`
+- `tests/transcript-dom.test.ts` — `contract C-TEXT-1: segment text Babel leaves missing or null captures as empty text and the draft applies`
+
+## C-LEASE-1 — A render-only lease works whatever the volunteer already cached
+A volunteer worker that already cached a different timing or draft text of a task (e.g. from another worker's lease) replaces it with the render-only lease's record instead of failing.
+Why: 0.4.4 — render-only `e2e-draft` leases failed with "Full-lane e2e timing … is unavailable" when two workers' caches differed.
+Guarded by:
+- `tests/local-model-runtime-llm.test.ts` — `contract C-LEASE-1: a render-only lease replaces a different cached draft text of its task instead of failing`
+
+## C-OPT-1 — New installs draft on this PC with LLM refinement off
+New and migrated profiles default to *Run on: This PC* with LLM refinement off; neither Remote GPU nor refinement is enabled without an explicit choice.
+Why: README Install — Remote GPU and LLM refinement are opt-in.
+Guarded by:
+- `tests/settings.test.ts` — `contract C-OPT-1: new and legacy profiles default to this PC with no LLM opt-in`
+
+## C-REMOTE-1 — Remote GPU works without local models
+Choosing Remote GPU needs no downloaded local model bundle or local build identity.
+Why: 4350cfe — Remote GPU negotiation was blocked by local model state.
+Guarded by:
+- `tests/inference-release.test.ts` — `contract C-REMOTE-1: keyless remote admission needs neither a local bundle nor local application/runtime build identities`
+
+## C-REMOTE-2 — Remote drafting fails clearly instead of degrading
+If the Remote GPU server can't produce LLM drafts, Draft fails with a clear error and never silently falls back to CTC text.
+Why: 0.4.2 — LLM-only remote drafting.
+Guarded by:
+- `tests/l0-client.test.ts` — `contract C-REMOTE-2: without LLM drafting capacity the draft fails clearly and never falls back to CTC text`
+
+## C-MODEL-1 — A partial model download is never used
+A truncated or oversized model file is never marked complete, and a retried download never activates a partial bundle.
+Why: 82ad093 — checksum gates removed; byte-length integrity must still hold.
+Guarded by:
+- `tests/local-model-file-cache.test.ts` — `contract C-MODEL-1: copying a truncated or oversized whole file never marks it complete`
+- `tests/local-model-bundle.test.ts` — `contract C-MODEL-1: explicit retry resumes complete saved files and never activates a partial bundle`
+
+## C-MODEL-2 — Stopping a model download keeps progress
+STOP keeps the downloaded prefix for a later resume without activating the incomplete download.
+Why: 82ad093 — resumable local model downloads.
+Guarded by:
+- `tests/local-model-file-cache.test.ts` — `contract C-MODEL-2: STOP retains a durable prefix and does not activate an incomplete download`
+
+## C-TIME-1 — Local timestamps wait for Helper's audio
+While Babel Helper is still capturing the task audio, Local timestamps wait instead of failing for good.
+Why: 02138ff — Local timestamps failed before Helper's captured audio arrived.
+Guarded by:
+- `tests/l0-timing-service.test.ts` — `contract C-TIME-1: Local timing waits while Helper is still capturing the audio instead of failing for good`
+
+## C-HELPER-1 — Helper's startup check sees truthful timestamp readiness
+Timestamp status mirrored for Babel Helper always carries an actionable reason when unavailable, and replaying it never starts inference.
+Why: 0.3.10 (cbb6856) — timestamp readiness and replay for Helper startup check.
+Guarded by:
+- `tests/l0-timing-status.test.ts` — `contract C-HELPER-1: terminal unavailable statuses always carry an actionable reason`
+- `tests/l0-timing-status.test.ts` — `contract C-HELPER-1: replay reposts only a completed playback result and never starts inference`
+
+## C-UNDO-1 — Drafts are undoable with Babel's own Undo
+Applying a draft changes Babel's native transcript per row with native Undo/Redo, and a failure part-way rolls back through native Undo.
+Why: README "Current Babel editor integration".
+Guarded by:
+- `tests/transcript-dom.test.ts` — `contract C-UNDO-1: apply changes native state only and retains per-row native undo, redo and metadata`
+- `tests/transcript-dom.test.ts` — `contract C-UNDO-1: native callback failure rolls back text and metadata through native undo`
+
+## C-EDIT-1 — A draft never overwrites the annotator's newer edits
+If the transcript changed after capture (text, speaker, times, rows, task or read-only) or the annotator is typing, the draft is refused without writing anything.
+Why: README "Current Babel editor integration" — stale drafts must not apply.
+Guarded by:
+- `tests/transcript-dom.test.ts` — `contract C-EDIT-1: apply rejects ${boundary} changes atomically before any native callback` (one test per boundary)
+- `tests/transcript-dom.test.ts` — `contract C-EDIT-1: pending manual typing invalidates an older draft before the native model debounce`

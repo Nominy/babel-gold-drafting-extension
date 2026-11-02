@@ -125,7 +125,7 @@ test('empty and read-only native transcripts keep real task identity without edi
   assert.deepEqual(captureTranscriptJob(), { jobId: 'review-action-42', taskScoped: true, readOnly: true, rows: [] });
 });
 
-test('apply changes native state only and retains per-row native undo, redo and metadata', async (t) => {
+test('contract C-UNDO-1: apply changes native state only and retains per-row native undo, redo and metadata', async (t) => {
   const fixture = installNative(t);
   const captured = captureTranscriptJob();
   const originals = structuredClone(fixture.annotations);
@@ -140,7 +140,7 @@ test('apply changes native state only and retains per-row native undo, redo and 
   assert.equal(fixture.annotations[0].content, 'Привет.');
 });
 
-test('digit-only text delivered as a JSON number captures as its text and the draft applies', async (t) => {
+test('contract C-TEXT-1: digit-only text delivered as a JSON number captures as its text and the draft applies', async (t) => {
   const fixture = installNative(t);
   fixture.annotations = fixture.annotations.map((row) => row.id === 'b' ? { ...row, content: 11 } : row);
   const captured = captureTranscriptJob();
@@ -153,8 +153,20 @@ test('digit-only text delivered as a JSON number captures as its text and the dr
   assert.equal(captureTranscriptJob().rows[1]!.text, '11');
 });
 
+test('contract C-TEXT-1: segment text Babel leaves missing or null captures as empty text and the draft applies', async (t) => {
+  const fixture = installNative(t);
+  // Babel's type says string; the wire can omit it or send null.
+  fixture.annotations = fixture.annotations.map((row) => row.id === 'a' ? { ...row, content: undefined as unknown as string }
+    : row.id === 'b' ? { ...row, content: null as unknown as string } : row);
+  const captured = captureTranscriptJob();
+  assert.deepEqual(captured.rows.map((row) => row.text), ['', '']);
+  assert.deepEqual(await applyDraftRows([{ rowId: 'b', rewrittenText: 'Да.', status: 'rewritten', warnings: [] }], captured),
+    { appliedCount: 1, missingRowIds: [] });
+  assert.equal(fixture.annotations[1]!.content, 'Да.');
+});
+
 for (const boundary of ['task', 'text', 'speaker', 'start', 'end', 'deleted', 'added', 'readonly'] as const) {
-  test(`apply rejects ${boundary} changes atomically before any native callback`, async (t) => {
+  test(`contract C-EDIT-1: apply rejects ${boundary} changes atomically before any native callback`, async (t) => {
     const fixture = installNative(t);
     const expected = captureTranscriptJob();
     if (boundary === 'task') fixture.bindings.reviewActionId = 'new-task';
@@ -180,7 +192,7 @@ for (const rows of [[...rewritten, rewritten[0]], [...rewritten, { ...rewritten[
   });
 }
 
-test('native callback failure rolls back text and metadata through native undo', async (t) => {
+test('contract C-UNDO-1: native callback failure rolls back text and metadata through native undo', async (t) => {
   const fixture = installNative(t);
   const captured = captureTranscriptJob();
   const originals = structuredClone(fixture.annotations);
@@ -340,7 +352,7 @@ test('live Slate raw text is captured without waiting for debounce or reading re
   assert.deepEqual(fixture.writes, []);
 });
 
-test('pending manual typing invalidates an older draft before the native model debounce', async (t) => {
+test('contract C-EDIT-1: pending manual typing invalidates an older draft before the native model debounce', async (t) => {
   const fixture = installNative(t);
   const expected = captureTranscriptJob();
   fixture.pendingTextById.a = 'New live edit not committed yet.';

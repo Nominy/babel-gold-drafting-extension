@@ -78,7 +78,7 @@ test('a partial legacy file resumes from its saved prefix without checking chunk
   assert.equal(await isCachedModelFileComplete(cache, url, largeFile), true);
 });
 
-test('STOP retains a durable prefix and does not activate an incomplete download', async () => {
+test('contract C-MODEL-2: STOP retains a durable prefix and does not activate an incomplete download', async () => {
   const cache = new MemoryCache() as unknown as Cache;
   const largeFile = { path: file.path, bytes: MODEL_CACHE_CHUNK_BYTES + 1 };
   const controller = new AbortController();
@@ -110,7 +110,7 @@ test('cached raw files and legacy chunks still reject truncated or oversized bod
   }
 });
 
-test('copying a truncated or oversized whole file never marks it complete', async () => {
+test('contract C-MODEL-1: copying a truncated or oversized whole file never marks it complete', async () => {
   for (const length of [3, 5]) {
     const cache = new MemoryCache() as unknown as Cache;
     await assert.rejects(copyModelResponseChunks(cache, url, file, new Response(new Uint8Array(length)), async () => undefined),

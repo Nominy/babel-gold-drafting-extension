@@ -472,7 +472,7 @@ test('audio arrival wakes readiness immediately and the bounded fallback cannot 
   assert.equal(requests, 1);
 });
 
-test('Local timing waits while Helper is still capturing the audio instead of failing for good', async () => {
+test('contract C-TIME-1: Local timing waits while Helper is still capturing the audio instead of failing for good', async () => {
   const scheduled: Array<() => void> = [];
   let ready = false, requests = 0;
   const service = new L0TimingService(dependencies({
@@ -795,7 +795,7 @@ test('cached Local timing retains validation-only warning flags when no inferenc
 
 type DraftTextCall = { background: boolean; audio: CapturedAudioTrack[] };
 
-test('Local timestamps start background Draft text only when it is turned on (off by default), and never for remote', async () => {
+test('contract C-GPU-1: Local timestamps start background Draft text only when it is turned on (off by default), and never for remote', async () => {
   for (const [settings, expected] of [
     [{ ...DEFAULT_SETTINGS }, 0],
     [{ ...DEFAULT_SETTINGS, backgroundDraftText: true }, 1],
@@ -892,7 +892,7 @@ test('Draft joins background Draft text, redoes a cancelled pass in the foregrou
   assert.equal(service.isDraftTextReady(settings, job), true);
 });
 
-test('a cancelled background Draft text pass never restarts on later lookups of the same timing, only after a new one', async () => {
+test('contract C-GPU-2: a cancelled background Draft text pass never restarts on later lookups of the same timing, only after a new one', async () => {
   const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, backgroundDraftText: true };
   const calls: DraftTextCall[] = [];
   let cached: L0TimingResponse | null = response, timings = 0, lookups = 0;

@@ -6,7 +6,7 @@ import { INFERENCE_RELEASE, RemoteInferenceError,
 import { capability, capabilityResponse, remoteDraftModels, remoteModels, remoteSettings } from './remote-inference-fixtures';
 
 
-test('keyless remote admission needs neither a local bundle nor local application/runtime build identities', async t => {
+test('contract C-REMOTE-1: keyless remote admission needs neither a local bundle nor local application/runtime build identities', async t => {
   assert.equal(getLocalApplicationSourceSha256(), undefined);
   assert.equal(getLocalOrtRuntimeBuildSha256(), undefined);
   assert.notEqual(capability.e2e.checkpointSha256, INFERENCE_RELEASE.e2e.checkpointSha256);

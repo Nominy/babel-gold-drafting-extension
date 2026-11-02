@@ -8,6 +8,22 @@ const L0_REPLACE_PROTOCOL_VERSION = 1;
 const L0_REPLACE_TIMEOUT_MS = 300000;
 const L0_REPLACE_READY_TIMEOUT_MS = 5000;
 
+/**
+ * The replacement rewrites the whole native transcript, but only lanes whose Original audio was captured are timed
+ * and drafted (timing admits a missing peer): an untimed lane keeps its native rows unchanged instead of losing them.
+ * Refuses (writes nothing) when such a row has no times to keep.
+ */
+export function keepUntimedLaneRows(drafted: readonly L0DraftRow[], expected: TranscriptJob,
+  timedLanes: Iterable<string>): L0DraftRow[] {
+  const timed = new Set([...timedLanes].map((lane) => lane.trim().toLocaleLowerCase()));
+  const kept = expected.rows.filter((row) => !timed.has(row.speakerKey.trim().toLocaleLowerCase()));
+  if (kept.some((row) => !Number.isFinite(row.startSeconds) || !Number.isFinite(row.endSeconds))) {
+    throw new Error('Audio for a speaker is missing and their segments have no times to keep. Play the task audio and try again.');
+  }
+  return [...drafted, ...kept.map((row) => ({ id: row.rowId, lane: row.speakerKey, startSeconds: row.startSeconds as number,
+    endSeconds: row.endSeconds as number, text: row.text }))];
+}
+
 export interface L0CreatedRowMapping {
   id: string;
   annotationId: string;

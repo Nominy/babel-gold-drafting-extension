@@ -6,7 +6,7 @@ import {
   loadSettings, saveSettings, SETTINGS_STORAGE_KEY, PUBLIC_L0_BASE_URL
 } from '../src/core/settings';
 
-test('new and legacy profiles default to this PC with no LLM opt-in', () => {
+test('contract C-OPT-1: new and legacy profiles default to this PC with no LLM opt-in', () => {
   for (const input of [undefined, null, {}, { openRouterApiKey: 'saved-key' },
     ...['local', 'simple', 'advanced'].flatMap(mode => [false, true].map(l0DontRunLlm =>
       ({ mode, l0DontRunLlm, localModelsEnabled: true, openRouterApiKey: 'saved-key' })))]) {
@@ -61,7 +61,7 @@ test('local text decoder: bundle default unless explicitly forced to ctc or llm'
   for (const value of [undefined, null, '', 'LLM', 'auto', 1, true]) assert.equal(normalizeSettings({ localTextDecoder: value }).localTextDecoder, 'bundle');
 });
 
-test('background Draft text: off by default (the 0.4.2 prepareDraftText key is ignored), on only when explicitly turned on', () => {
+test('contract C-GPU-1: background Draft text: off by default (the 0.4.2 prepareDraftText key is ignored), on only when explicitly turned on', () => {
   assert.equal(normalizeSettings({}).backgroundDraftText, false);
   assert.equal(normalizeSettings({ backgroundDraftText: true }).backgroundDraftText, true);
   assert.equal('prepareDraftText' in normalizeSettings({ prepareDraftText: true }), false);

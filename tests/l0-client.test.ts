@@ -79,7 +79,7 @@ test('segment drafting renders one empty preserved row from cached LLM text with
     { taskId: buildCanonicalTaskIdentity(job), text: 'llm', options: { preserveRows: [row] } });
 });
 
-test('without LLM drafting capacity the draft fails clearly and never falls back to CTC text', async (t) => {
+test('contract C-REMOTE-2: without LLM drafting capacity the draft fails clearly and never falls back to CTC text', async (t) => {
   let posts = 0;
   for (const report of [{ operations: { 'e2e-transcribe': { ready: true, llm: false }, 'e2e-draft': { ready: false, llm: true } } },
     { operations: undefined }]) {

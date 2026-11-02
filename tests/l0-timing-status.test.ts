@@ -107,7 +107,7 @@ test('startup timing mirrors overall progress through availability with monotoni
   assert.equal(statuses[3]!.error, undefined);
 });
 
-test('terminal unavailable statuses always carry an actionable reason', async (t) => {
+test('contract C-HELPER-1: terminal unavailable statuses always carry an actionable reason', async (t) => {
   const unusable = harness(jobFor('review-status-unusable', false));
   t.after(unusable.unsubscribe);
   unusable.service.onLifecycleOpportunity();
@@ -180,7 +180,7 @@ test('task changes remove the mirrored status and enhanced Draft identities neve
   assert.equal(h.last()?.taskId, taskId);
 });
 
-test('replay reposts only a completed playback result and never starts inference', async (t) => {
+test('contract C-HELPER-1: replay reposts only a completed playback result and never starts inference', async (t) => {
   const job = jobFor('review-status-replay');
   const taskId = buildCanonicalTaskIdentity(job);
   let finish!: () => void;

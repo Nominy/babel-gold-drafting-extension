@@ -871,7 +871,7 @@ test('a timing request aborts in-flight background draft text, never a foregroun
   assert.equal((await lateTiming).ok, true);
 });
 
-test('work the user asked for (a sample test) aborts in-flight background draft text instead of queueing behind it', async () => {
+test('contract C-GPU-2: work the user asked for (a sample test) aborts in-flight background draft text instead of queueing behind it', async () => {
   let passSignal: AbortSignal | undefined;
   const started = Promise.withResolvers<void>();
   const host = createLocalModelHost(async () => ({

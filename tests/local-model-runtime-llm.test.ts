@@ -98,7 +98,7 @@ test('LLM rows render verbatim (no CTC polish) and survive hydration in another 
   assert.throws(() => hydrateE2ETiming(persisted, { ...model, targets: undefined }), LocalTimingUnavailableError);
 });
 
-test('a render-only lease replaces a different cached draft text of its task instead of failing', async () => {
+test('contract C-LEASE-1: a render-only lease replaces a different cached draft text of its task instead of failing', async () => {
   const cache = new Map(), hydrate = async (record: L0TimingResponse) => hydrateE2ETiming(record, model);
   // This worker already holds draft text of the task (its own earlier draft-text lease or pass).
   const earlier = await llmTiming();

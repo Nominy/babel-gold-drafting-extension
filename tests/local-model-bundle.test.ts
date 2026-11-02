@@ -839,7 +839,7 @@ test('descriptor exposes model source metadata without requiring release identit
   assert.deepEqual(descriptor?.files.map(file => file.path), [...REQUIRED_PATHS].sort());
 });
 
-test('explicit retry resumes complete saved files and never activates a partial bundle', async () => {
+test('contract C-MODEL-1: explicit retry resumes complete saved files and never activates a partial bundle', async () => {
   const harness = installHarness();
   const baseUrl = INFERENCE_RELEASE.modelBaseUrl;
   const bundle = await createBundle('resume');

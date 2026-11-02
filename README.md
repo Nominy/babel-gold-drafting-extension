@@ -830,6 +830,8 @@ npm run typecheck
 npm test
 ```
 
+User-facing rules and the `contract …` tests guarding them are listed in [CONTRACTS.md](CONTRACTS.md).
+
 The CPU parity tests include pre-change seeded DSP bitwise fixtures, randomized quote/numeral/percentile comparisons and real Python morphology comparisons. For morphology, set `BABEL_MORPHOLOGY_TS_STAGE` to an accepted conversion run containing `resources/manifest.json` and `frozen-source/`, and `BABEL_MORPHOLOGY_PYTHON` to its Python interpreter. The reference imports the archive's frozen `ru_numerals.py`, not a mutable sibling source file. Tests report an explicit skip when those optional reference assets/interpreter are absent; a skipped parity test is not release-parity evidence.
 
 Browser checks use the [shared browser setup](../../shared/babel-extension-platform/README.md#browser-checks).
