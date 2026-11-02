@@ -140,6 +140,19 @@ test('apply changes native state only and retains per-row native undo, redo and 
   assert.equal(fixture.annotations[0].content, 'Привет.');
 });
 
+test('digit-only text delivered as a JSON number captures as its text and the draft applies', async (t) => {
+  const fixture = installNative(t);
+  fixture.annotations = fixture.annotations.map((row) => row.id === 'b' ? { ...row, content: 11 } : row);
+  const captured = captureTranscriptJob();
+  assert.equal(captured.rows[1]!.text, '11');
+  assert.deepEqual(await applyDraftRows([{ rowId: 'b', rewrittenText: 'Одиннадцать.', status: 'rewritten', warnings: [] }], captured),
+    { appliedCount: 1, missingRowIds: [] });
+  assert.equal(fixture.annotations[1]!.content, 'Одиннадцать.');
+  fixture.history.undo();
+  assert.equal(fixture.annotations[1]!.content, 11, 'native Undo restores Babel’s own number');
+  assert.equal(captureTranscriptJob().rows[1]!.text, '11');
+});
+
 for (const boundary of ['task', 'text', 'speaker', 'start', 'end', 'deleted', 'added', 'readonly'] as const) {
   test(`apply rejects ${boundary} changes atomically before any native callback`, async (t) => {
     const fixture = installNative(t);

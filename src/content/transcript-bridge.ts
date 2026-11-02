@@ -1,4 +1,4 @@
-import { readAudioEnhancementState, readBabelSessionState, readBabelTranscriptBindings, waitFor, type BabelNativeSessionState, type BabelNativeTranscriptBindings } from '@nominy/babel-babel-runtime';
+import { nativeText, readAudioEnhancementState, readBabelSessionState, readBabelTranscriptBindings, waitFor, type BabelNativeSessionState, type BabelNativeTranscriptBindings } from '@nominy/babel-babel-runtime';
 import { buildCanonicalTaskIdentity } from '../core/transcript';
 import { dispatchTranscriptEvent, parseTranscriptEvent, TRANSCRIPT_REQUEST_EVENT, TRANSCRIPT_RESPONSE_EVENT, type TranscriptRequest, type TranscriptResponse, type TranscriptTaskIdentity } from '../core/transcript-protocol';
 import type { TranscriptJob, TranscriptRow } from '../core/types';
@@ -24,8 +24,8 @@ function capture(bindings: Bindings, documentRef: Document, includePendingText =
       speakerKey: row.processedRecordingId ?? '',
       ...(row.processedRecordingId ? { processedRecordingId: row.processedRecordingId } : {}),
       startSeconds: row.startTimeInSeconds ?? null, endSeconds: row.endTimeInSeconds ?? null,
-      text: (includePendingText ? bindings.pendingTextById[row.id] : undefined) ??
-        (typeof row.content === 'string' ? row.content : ''), index
+      // Babel delivers digit-only segment texts as JSON numbers (content 11 is "11").
+      text: nativeText((includePendingText ? bindings.pendingTextById[row.id] : undefined) ?? row.content), index
     }))
   };
 }

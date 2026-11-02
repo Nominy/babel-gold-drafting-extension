@@ -32,6 +32,15 @@ Load `babel-gold-drafting-extension/` unpacked in `chrome://extensions`. Run `np
 
 `build` preserves the version. Use `npm run version:patch` explicitly when preparing a new release. The manifest includes the official public identity key so the unpacked extension keeps its normal broker identity.
 
+### 0.4.5
+
+- Fix: *Draft (This PC)* failed with "Couldn't insert the draft. Current transcript row N has no editable transcript
+  text. (snapshot-invalid)" (Babel Helper ≤ 1.0.317) or "The transcript changed" on tasks where Babel delivers a
+  digit-only segment text as a JSON number (`content: 11` for "11"). Gold now reads segment text through the shared
+  runtime's `nativeText` (11 → "11"), the same reader Babel Helper 1.0.318 uses, so Gold's expected snapshot matches
+  Helper's and the replacement proceeds (`src/content/transcript-bridge.ts`; e2e `l0.spec.mjs` "segment content
+  Babel delivers as a JSON number"). Needs Babel Helper 1.0.318 for the replacement.
+
 ### 0.4.4
 
 - Fix: users of 0.4.2–0.4.3 reported the whole PC stuttering (even the mouse cursor) with Gold on. Since 0.4.2 every

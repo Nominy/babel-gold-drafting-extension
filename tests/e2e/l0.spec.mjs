@@ -149,6 +149,27 @@ test.describe('Gold and Helper Remote GPU integration', () => {
     await expectNativeTexts(page, annotations.map((row) => row.content), { sorted: true });
   });
 
+  // Babel delivers a digit-only segment text as a JSON number (content 11): it reads as "11",
+  // so Gold's expected snapshot matches Helper's and the replacement deletes it like any other row.
+  test('Remote GPU draft replaces a transcript whose segment content Babel delivers as a JSON number @local-engine', async ({ page, babel }) => {
+    if (babel.ai !== 'placeholder') test.setTimeout(180_000);
+    const { action } = await babel.state();
+    const annotations = action.annotations.map((row, index) => index === 1 ? { ...row, content: 11 } : row);
+    await configure(page, babel, {}, { ...speechAudio(babel), action: { annotations } });
+    const before = await nativeAnnotations(page);
+    expect(before.find((row) => row.id === annotations[1].id).content).toBe(11);
+    await page.locator(WAND).click();
+    await expect(page.locator(STATUS)).toContainText('Draft ready:', { timeout: babel.ai === 'placeholder' ? 60_000 : 150_000 });
+    await expect(page.locator(STATUS)).not.toContainText(/no editable transcript text|transcript changed|Couldn’t insert/);
+    const generated = remoteDraft(await babel.state()).response.rows;
+    await page.getByRole('button', { name: 'Close', exact: true }).click();
+    const after = await nativeAnnotations(page);
+    expect(after.every((row) => !before.some((original) => original.id === row.id))).toBe(true);
+    expect(after.map((row) => row.content).sort()).toEqual(generated.map((row) => row.text).sort());
+    await saved(page, babel);
+    await expect.poll(async () => annotationData((await babel.state()).action.annotations)).toEqual(annotationData(after));
+  });
+
   test('Remote GPU replacement can recapture its created rows before Gold stream apply', async ({ page, babel }) => {
     if (babel.ai !== 'placeholder') test.setTimeout(180_000);
     await configure(page, babel, { llmRefinementEnabled: true, audioInputEnabled: false },
