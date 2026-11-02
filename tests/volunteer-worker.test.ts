@@ -9,7 +9,7 @@ import { enhancementSha256 } from '../src/core/audio-enhancement-cache';
 import { ENHANCEMENT_MAX_TRACK_BYTES, ENHANCEMENT_MODEL_ID, ENHANCEMENT_SOURCE_GRAPH_SHA256, getEnhancementClientId } from '../src/core/audio-enhancement-swarm-protocol';
 import type { EnhancedAudioBatch } from '../src/core/audio-enhancement-runtime';
 import { INFERENCE_RELEASE } from '../src/core/inference-release';
-import { E2E_SWARM_MODEL, isE2ESwarmBundleReady } from '../src/core/e2e-swarm-protocol';
+import { E2E_SWARM_LLM_MODEL, E2E_SWARM_TIMING_MODEL, e2eSwarmModelOf } from '../src/core/e2e-swarm-protocol';
 import { generateLocalL0Timing } from '../src/core/local-model-runtime';
 
 const enhancementModel = { id: ENHANCEMENT_MODEL_ID, sha256: 'e'.repeat(64), sourceGraphSha256: ENHANCEMENT_SOURCE_GRAPH_SHA256 };
@@ -34,6 +34,7 @@ function fixture(jobs: unknown[], ready = true) {
     runExclusive: async (action) => { calls.push('exclusive'); return action(); },
     enhance: async () => { assert.fail('The control-only fixture must not start GPU inference.'); },
     transcribe: async () => { assert.fail('This fixture must not start transcription.'); },
+    draftText: async () => { assert.fail('This fixture must not start the LLM draft-text pass.'); },
     draft: async () => { assert.fail('This fixture must not start drafting.'); },
     wait: async (_ms, signal) => {
       idle.resolve();
@@ -394,24 +395,128 @@ test('worker independently refuses corrupt or remote runtime results before mult
   }
 });
 
+const llmModel = E2E_SWARM_LLM_MODEL!;
+const draftTiming = { taskId: 'task', tracks: [{ lane: 'one', pcmSha256: 'a'.repeat(64), sampleRate: 16000, tokens: [], segments: [] }],
+  summary: { taskId: 'task' }, models: { release: INFERENCE_RELEASE.id, e2e: { llm: false } } };
+const llmText = { ...draftTiming, models: { release: INFERENCE_RELEASE.id, e2e: { llm: true } } };
+const draftRows = { rows: [{ id: 'row', lane: 'one', startSeconds: 0, endSeconds: 1, text: 'Да.' }],
+  summary: { taskId: 'task' }, models: llmText.models };
+
 test('replacement leases reject other models and owner bearer disclosure before execution', () => {
   const base = { jobId: 'job-1', leaseToken: 'lease-secret', operation: 'e2e-draft', audio: [],
-    payload: { taskId: 'task', e2eModel: E2E_SWARM_MODEL,
+    payload: { taskId: 'task', e2eModel: llmModel,
       tracks: [{ lane: 'one', fieldName: 'audio:1', sourceSha256: 'a'.repeat(64), bytes: 100 }],
-      timing: { taskId: 'task', accessToken: 'owner-secret' } } };
+      timing: { taskId: 'task', accessToken: 'owner-secret' }, draftText: llmText } };
   assert.throws(() => parseLease(base), /draft lease/);
   assert.throws(() => parseLease({ ...base, payload: { ...base.payload,
-    timing: { taskId: 'task' }, e2eModel: { ...E2E_SWARM_MODEL, graphSha256: '0'.repeat(64) } } }), /incompatible/);
+    timing: { taskId: 'task' }, e2eModel: { ...llmModel, graphSha256: '0'.repeat(64) } } }), /incompatible/);
+  assert.throws(() => parseLease({ ...base, payload: { ...base.payload, timing: draftTiming,
+    draftText: { ...llmText, accessToken: 'owner-secret' } } }), /draft lease/);
+});
+
+test('drafting is leased only with the LLM text decoder: a timing descriptor or a foreign decoder is refused', () => {
+  const lease = { jobId: 'job-1', leaseToken: 'lease-secret', operation: 'e2e-draft', audio: [],
+    payload: { taskId: 'task', e2eModel: llmModel, timing: draftTiming, draftText: llmText,
+      tracks: [{ lane: 'one', fieldName: 'audio:1', sourceSha256: 'a'.repeat(64), bytes: 100 }] } };
+  assert.equal(parseLease(lease).operation, 'e2e-draft');
+  assert.throws(() => parseLease({ ...lease, payload: { ...lease.payload, e2eModel: E2E_SWARM_TIMING_MODEL } }), /draft lease/);
+  assert.throws(() => parseLease({ ...lease, payload: { ...lease.payload,
+    e2eModel: { ...llmModel, llm: { ...llmModel.llm, graphSha256: '0'.repeat(64) } } } }), /incompatible/);
+  // Without earlier LLM text, a draft lease must carry the Original audio for the LLM pass.
+  assert.throws(() => parseLease({ ...lease, payload: { ...lease.payload, draftText: undefined } }), /draft lease/);
+});
+
+for (const [name, model, operations] of [
+  ['LLM-tested', llmModel, ['e2e-transcribe', 'e2e-draft']],
+  ['timing-only', E2E_SWARM_TIMING_MODEL, ['e2e-transcribe']]
+] as const) {
+  test(`a ${name} volunteer of the current release advertises ${operations.join(' and ')}`, async () => {
+    const harness = fixture([]);
+    harness.dependencies.ready = async () => ({ e2eModel: { ...model } });
+    const worker = createVolunteer(harness.dependencies);
+    worker.start();
+    await harness.idle;
+    const registration = JSON.parse(harness.requests.find(request => request.url.endsWith('/v1/workers/register'))!.init.body as string);
+    assert.deepEqual(registration.operations, operations);
+    assert.deepEqual(registration.e2eModel, model);
+    assert.equal(registration.e2eModel.release, INFERENCE_RELEASE.id);
+    worker.stop();
+  });
+}
+
+test('an LLM draft lease runs the LLM draft-text pass on verified Original audio and returns rows with that text', async () => {
+  const audio = encodeEnhancementWav(new Float32Array(1600), 16000, 1600);
+  const sourceSha256 = await enhancementSha256(audio.slice().buffer);
+  const lease = { jobId: 'job-1', leaseToken: 'lease-secret', operation: 'e2e-draft',
+    payload: { taskId: 'task', e2eModel: llmModel, timing: draftTiming,
+      tracks: [{ lane: 'one', fieldName: 'audio:1', sourceSha256, bytes: audio.byteLength }] },
+    audio: [{ fieldName: 'audio:1', url: '/v1/jobs/job-1/audio/audio%3A1' }] };
+  const harness = fixture([lease]);
+  harness.dependencies.ready = async () => ({ e2eModel: { ...llmModel } });
+  const original = harness.dependencies.fetch;
+  harness.dependencies.fetch = async (url, init) => url.includes('/audio/') ? new Response(audio) : original(url, init);
+  harness.dependencies.draftText = async (settings, job, tracks, _callbacks, taskId) => {
+    assert.equal(settings.localTextDecoder, 'llm');
+    assert.equal(taskId, 'task');
+    assert.deepEqual(job.rows.map(row => row.speakerKey), ['one']);
+    assert.equal(tracks?.[0].blob.size, audio.byteLength);
+    return llmText as never;
+  };
+  harness.dependencies.draft = async (timing, preserveRows, draftText) => {
+    assert.deepEqual(timing, draftTiming);
+    assert.equal(preserveRows, undefined);
+    assert.deepEqual(draftText, llmText);
+    return draftRows as never;
+  };
+  const worker = createVolunteer(harness.dependencies);
+  worker.start();
+  await harness.idle;
+  assert.deepEqual(harness.completed[0].result, { ...draftRows, draftText: llmText });
+  assert.deepEqual(harness.calls, ['exclusive', 'exclusive']);
+  assert.equal(worker.getStatus().completedJobs, 1);
+  worker.stop();
+});
+
+test('a render-only draft lease reuses its LLM text without audio or a model run', async () => {
+  const lease = { jobId: 'job-1', leaseToken: 'lease-secret', operation: 'e2e-draft', audio: [],
+    payload: { taskId: 'task', e2eModel: llmModel, timing: draftTiming, draftText: llmText,
+      tracks: [{ lane: 'one', fieldName: 'audio:1', sourceSha256: 'a'.repeat(64), bytes: 100 }] } };
+  const harness = fixture([lease]);
+  harness.dependencies.ready = async () => ({ e2eModel: { ...llmModel } });
+  harness.dependencies.draft = async (_timing, _rows, draftText) => {
+    assert.deepEqual(draftText, llmText);
+    return draftRows as never;
+  };
+  const worker = createVolunteer(harness.dependencies);
+  worker.start();
+  await harness.idle;
+  assert.deepEqual(harness.completed[0].result, { ...draftRows, draftText: llmText });
+  worker.stop();
+});
+
+test('a timing-only volunteer refuses a draft lease before downloading audio or running a model', async () => {
+  const lease = { jobId: 'job-1', leaseToken: 'lease-secret', operation: 'e2e-draft',
+    payload: { taskId: 'task', e2eModel: llmModel, timing: draftTiming,
+      tracks: [{ lane: 'one', fieldName: 'audio:1', sourceSha256: 'a'.repeat(64), bytes: 100 }] },
+    audio: [{ fieldName: 'audio:1', url: '/v1/jobs/job-1/audio/audio%3A1' }] };
+  const harness = fixture([lease]);
+  harness.dependencies.ready = async () => ({ e2eModel: { ...E2E_SWARM_TIMING_MODEL } });
+  const worker = createVolunteer(harness.dependencies);
+  worker.start();
+  await harness.idle;
+  assert.match(String(harness.completed[0].error), /LLM drafting capability is unavailable/);
+  assert.deepEqual(harness.calls, []);
+  worker.stop();
 });
 
 test('replacement refuses changed Original bytes before invoking the acoustic model', async () => {
   const audio = encodeEnhancementWav(new Float32Array(1600), 16000, 1600);
   const lease = { jobId: 'job-1', leaseToken: 'lease-secret', operation: 'e2e-transcribe',
-    payload: { taskId: 'task', e2eModel: E2E_SWARM_MODEL,
+    payload: { taskId: 'task', e2eModel: E2E_SWARM_TIMING_MODEL,
       tracks: [{ lane: 'one', fieldName: 'audio:1', sourceSha256: '0'.repeat(64), bytes: audio.byteLength }] },
     audio: [{ fieldName: 'audio:1', url: '/v1/jobs/job-1/audio/audio%3A1' }] };
   const harness = fixture([lease]);
-  harness.dependencies.ready = async () => ({ e2eModel: { ...E2E_SWARM_MODEL } });
+  harness.dependencies.ready = async () => ({ e2eModel: { ...E2E_SWARM_TIMING_MODEL } });
   const original = harness.dependencies.fetch;
   harness.dependencies.fetch = async (url, init) => url.includes('/audio/')
     ? new Response(audio) : original(url, init);
@@ -432,17 +537,20 @@ test('cancelled replacement work cannot enter model preparation', async () => {
 });
 
 
-test('replacement advertisement requires tested installed files matching the advertised model', () => {
+test('advertisement requires tested installed files of this release; the LLM only when its model test ran the LLM', () => {
   const files = Object.entries({ ...INFERENCE_RELEASE.graphs, ...INFERENCE_RELEASE.resources })
     .map(([path, sha256]) => ({ path, sha256, bytes: 1 }));
   const bundle = { releaseId: INFERENCE_RELEASE.id, files, totalBytes: files.length,
     source: { e2e: {} }, identity: 'verified-generation', baseUrl: 'https://models.example', tested: true, verification: null };
-  // The swarm serves the CTC text protocol: an LLM-text release (no e2e/decoder.json) never advertises replacement.
-  assert.equal(isE2ESwarmBundleReady(bundle), 'e2e/decoder.json' in INFERENCE_RELEASE.resources);
-  assert.equal(isE2ESwarmBundleReady(null), false);
-  assert.equal(isE2ESwarmBundleReady({ ...bundle, tested: false }), false);
-  assert.equal(isE2ESwarmBundleReady({ ...bundle, releaseId: 'other-model' }), false);
-  assert.equal(isE2ESwarmBundleReady({ ...bundle, files: files.slice(1) }), false);
-  assert.equal(isE2ESwarmBundleReady({ ...bundle, files: files.map((file, index) =>
-    index === 0 ? { ...file, sha256: '0'.repeat(64) } : file) }), false);
+  // This LLM-text release ships no CTC text decoder, so its passed model test ran the LLM on WebGPU.
+  assert.equal('e2e/decoder.json' in INFERENCE_RELEASE.resources, false);
+  assert.deepEqual(e2eSwarmModelOf(bundle), llmModel);
+  assert.ok(llmModel.llm);
+  assert.equal(llmModel.llm.textDecoderSha256, (INFERENCE_RELEASE.resources as Record<string, string>)['e2e/text-decoder.json']);
+  assert.equal(e2eSwarmModelOf(null), null);
+  assert.equal(e2eSwarmModelOf({ ...bundle, tested: false }), null);
+  assert.equal(e2eSwarmModelOf({ ...bundle, releaseId: 'local-e2e-tag-v4g-2026-10-27-r1' }), null);
+  assert.equal(e2eSwarmModelOf({ ...bundle, files: files.filter(file => !file.path.startsWith('lfm3/')) }), null);
+  assert.equal(e2eSwarmModelOf({ ...bundle, files: files.map((file, index) =>
+    index === 0 ? { ...file, sha256: '0'.repeat(64) } : file) }), null);
 });

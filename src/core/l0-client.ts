@@ -1,5 +1,5 @@
-import { assertRemoteInferenceCompatible, assertRemoteModelResult, getRemoteInferenceBaseUrl, remoteInferenceHeaders } from './inference-release';
-import { timingAuthorization } from './l0-timing-client';
+import { RemoteInferenceError, assertRemoteInferenceCompatible, assertRemoteModelResult, getRemoteInferenceBaseUrl, remoteInferenceHeaders } from './inference-release';
+import { prepareL0TimingTracks, timingAuthorization } from './l0-timing-client';
 import { buildCanonicalTaskIdentity } from './transcript';
 import type {
   CapturedAudioTrack,
@@ -11,6 +11,11 @@ import type {
 
 const L0_CUSTOM_PATH = '/v1/e2e/draft';
 const WAV_HEADER_BYTES = 12;
+const NO_LLM_DRAFTING = 'Remote drafting needs a volunteer or server with the LLM text model, and none is available right now. ' +
+  'Timestamps still work. Draft on This PC, or try again later.';
+
+/** The task's Original audio, captured exactly as for its timestamps; remote LLM drafting re-sends it once. */
+export type OriginalAudioSource = () => Promise<CapturedAudioTrack[]>;
 
 export type PreparedL0Track = {
   lane: string;
@@ -105,41 +110,56 @@ export async function assertL0WavAudio(track: PreparedL0Track): Promise<void> {
   }
 }
 
+/** LLM rows from the Remote GPU server (remote drafting is never CTC text). The server answers 428 until it holds the
+ * task's LLM row text; the draft is then repeated once with the timed Original audio. */
+async function requestRemoteDraft(settings: ExtensionSettings, job: TranscriptJob, originalAudio: OriginalAudioSource,
+  preserveRows?: TranscriptJob['rows']): Promise<L0DraftResponse> {
+  const taskId = buildCanonicalTaskIdentity(job);
+  const capability = await assertRemoteInferenceCompatible(settings);
+  if (!capability.drafting) throw new RemoteInferenceError('no-llm-drafting', `${NO_LLM_DRAFTING} No audio was sent.`);
+  const endpoint = `${capability.baseUrl}${L0_CUSTOM_PATH}`;
+  const headers = { ...remoteInferenceHeaders(settings, capability), Accept: 'application/json', ...await timingAuthorization(taskId) };
+  const body = { taskId, text: 'llm', ...(preserveRows ? { options: { preserveRows } } : {}) };
+  const post = async (init: RequestInit): Promise<{ response: Response; payload: unknown }> => {
+    let response: Response;
+    try {
+      response = await fetch(endpoint, { method: 'POST', ...init });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`Couldn’t reach the drafting server. Check your connection and the server address in Gold settings. (${message})`);
+    }
+    return { response, payload: await parseResponsePayload(response) };
+  };
+  let { response, payload } = await post({ headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (response.status === 428 && (payload as { code?: unknown } | null)?.code === 'original-audio-required') {
+    const tracks = prepareL0TimingTracks(job, await originalAudio(), { allowMissingPeer: true })
+      .map(track => ({ ...track, audio: { ...track.audio, blob: track.audio.originalBlob ?? track.audio.blob } }));
+    await Promise.all(tracks.map(assertL0WavAudio));
+    const form = new FormData();
+    form.set('payload', JSON.stringify({ ...body, tracks: tracks.map(({ lane, fieldName }) => ({ lane, fieldName })) }));
+    for (const track of tracks) form.append(track.fieldName, track.audio.blob, `${track.fieldName.replace(':', '-')}.wav`);
+    ({ response, payload } = await post({ headers, body: form }));
+  }
+  if (!response.ok) {
+    if ((payload as { code?: unknown } | null)?.code === 'no-llm-drafting-capacity') {
+      throw new RemoteInferenceError('no-llm-drafting', NO_LLM_DRAFTING);
+    }
+    throw new Error(`Drafting failed. Try again. (${parseErrorMessage(response.status, payload)})`);
+  }
+  const parsed = parseL0DraftResponse(payload);
+  assertRemoteModelResult(parsed.models, capability, true);
+  return parsed;
+}
+
 export async function generateL0SegmentDraft(
   settings: ExtensionSettings,
-  taskId: string,
-  row: TranscriptJob['rows'][number]
+  job: TranscriptJob,
+  row: TranscriptJob['rows'][number],
+  originalAudio: OriginalAudioSource
 ): Promise<string> {
-  const capability = await assertRemoteInferenceCompatible(settings);
-  const endpoint = `${capability.baseUrl}${L0_CUSTOM_PATH}`;
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      ...remoteInferenceHeaders(settings, capability),
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-      ...await timingAuthorization(taskId)
-    },
-    body: JSON.stringify({
-      taskId,
-      options: {
-        preserveRows: [{
-          rowId: row.rowId,
-          speakerKey: row.speakerKey,
-          startSeconds: row.startSeconds,
-          endSeconds: row.endSeconds,
-          text: '',
-          index: 0
-        }]
-      }
-    })
-  });
-  const responsePayload = await parseResponsePayload(response);
-  if (!response.ok) {
-    throw new Error(`Couldn’t draft this segment. Try again. (${parseErrorMessage(response.status, responsePayload)})`);
-  }
-  const parsed = parseL0DraftResponse(responsePayload);
-  assertRemoteModelResult(parsed.models, capability);
+  const parsed = await requestRemoteDraft(settings, job, originalAudio, [{
+    rowId: row.rowId, speakerKey: row.speakerKey, startSeconds: row.startSeconds, endSeconds: row.endSeconds, text: '', index: 0
+  }]);
   const result = parsed.rows.find((candidate) => candidate.id === row.rowId);
   if (!result?.text.trim()) {
     throw new Error('L0 segment drafting response did not contain the target row.');
@@ -151,35 +171,6 @@ export function getL0DraftEndpoint(settings: ExtensionSettings): string {
   return `${getRemoteInferenceBaseUrl(settings)}${L0_CUSTOM_PATH}`;
 }
 
-export async function generateL0Draft(
-  settings: ExtensionSettings,
-  job: TranscriptJob
-): Promise<L0DraftResponse> {
-  const taskId = buildCanonicalTaskIdentity(job);
-  const capability = await assertRemoteInferenceCompatible(settings);
-  const endpoint = `${capability.baseUrl}${L0_CUSTOM_PATH}`;
-  let response: Response;
-  try {
-    response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        ...remoteInferenceHeaders(settings, capability),
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        ...await timingAuthorization(taskId)
-      },
-      body: JSON.stringify({ taskId })
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Couldn’t reach the drafting server. Check your connection and the server address in Gold settings. (${message})`);
-  }
-  const responsePayload = await parseResponsePayload(response);
-  if (!response.ok) {
-    throw new Error(`Drafting failed. Try again. (${parseErrorMessage(response.status, responsePayload)})`);
-  }
-  const parsed = parseL0DraftResponse(responsePayload);
-  assertRemoteModelResult(parsed.models, capability);
-  return parsed;
+export function generateL0Draft(settings: ExtensionSettings, job: TranscriptJob, originalAudio: OriginalAudioSource): Promise<L0DraftResponse> {
+  return requestRemoteDraft(settings, job, originalAudio);
 }
-

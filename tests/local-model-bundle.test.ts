@@ -247,6 +247,20 @@ test('installs a complete bundle and reads only manifest-listed files from the r
   assert.equal(harness.cacheStorage.caches.size, 1);
 });
 
+test('models installed for another release report that release instead of plain not-installed', async () => {
+  const harness = installHarness();
+  const oldBaseUrl = 'https://reviewgen.ovh/browser-model/previous-release';
+  const bundle = await createBundle('previous');
+  harness.setBundle(oldBaseUrl, bundle.manifest, bundle.contents);
+  await setupLocalModels(oldBaseUrl);
+
+  assert.equal((await getLocalModelStatus(oldBaseUrl)).installedReleaseId, undefined);
+  assert.deepEqual(await getLocalModelStatus(INFERENCE_RELEASE.modelBaseUrl),
+    { state: 'not-installed', completedBytes: 0, totalBytes: 0, installedReleaseId: bundle.manifest.releaseId });
+  await removeLocalModels();
+  assert.deepEqual(await getLocalModelStatus(INFERENCE_RELEASE.modelBaseUrl), { state: 'not-installed', completedBytes: 0, totalBytes: 0 });
+});
+
 test('large downloads use bounded cache entries and resume a stopped file without downloading its prefix again', async () => {
   const harness = installHarness();
   harness.cacheStorage.maxEntryBytes = 16 * 1024 * 1024;

@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { createLocalModelOffscreenBridge } from '../src/background/local-model-offscreen';
 import { LocalModelBridgeError, createLocalModelClient } from '../src/core/local-model-client';
-import { LocalTimingUnavailableError } from '../src/core/local-model-runtime';
+import { LocalDraftTextUnavailableError, LocalTimingUnavailableError } from '../src/core/local-model-runtime';
 import {
   LOCAL_MODEL_AUDIO_CHUNK_BYTES,
   LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
@@ -20,6 +20,7 @@ import {
   isLocalModelOffscreenRequest,
   type LocalModelEnhanceAudioRequest,
   type LocalModelEnhancementProgressMessage,
+  type LocalModelInferenceProgressMessage,
   type LocalModelTimingProgressMessage,
   type LocalModelOffscreenRequest,
   type LocalModelOffscreenResponse,
@@ -81,6 +82,12 @@ const draftResult: L0DraftResponse = {
   rows: [{ id: 'draft-1', lane: 'Speaker 1', startSeconds: 1, endSeconds: 2, text: 'Hello.' }],
   summary: {},
   models: {}
+};
+/** Runtime stubs for a CTC text model: Draft renders the timing words and needs no draft-text pass. */
+const ctcDraftText = {
+  resolveLocalDraftTextMode: async () => 'ctc' as const,
+  generateLocalDraftText: async (): Promise<L0TimingResponse> => assert.fail('A CTC text model needs no draft-text pass'),
+  isLocalDraftTextCurrent: async () => true
 };
 
 function successResponse(request: LocalModelOffscreenRequest): LocalModelOffscreenResponse {
@@ -254,6 +261,7 @@ test('offscreen host serializes heavyweight inference and turns runtime failures
   const calls: string[] = [];
   const host = createLocalModelHost(async () => ({
     isLocalTimingCurrent: async () => true,
+    ...ctcDraftText,
     generateLocalL0Timing: async () => {
       calls.push('timing:start');
       timingStarted.resolve();
@@ -300,6 +308,7 @@ test('offscreen timing progress coalesces DSP floods without losing resets, owne
   const delivered: LocalModelTimingProgressMessage[] = [];
   const host = createLocalModelHost(async () => ({
     isLocalTimingCurrent: async () => true,
+    ...ctcDraftText,
     generateLocalL0Timing: async (_settings, _job, _tracks, callbacks) => {
       const report = callbacks!.onInferenceProgress!;
       const base = { phase: 'resampling', model: 'event', lane: 'left', completed: 0, total: 100_000, unit: 'samples' };
@@ -350,6 +359,7 @@ test('all operations JSON-roundtrip bounded chunks and restore exact Blob bytes,
   const runtimeSegmentTracks: PreparedL0Track[][] = [];
   const host = createLocalModelHost(async () => ({
     isLocalTimingCurrent: async () => true,
+    ...ctcDraftText,
     generateLocalL0Timing: async (_settings, _job, tracks) => {
       runtimeTimingTracks.push(tracks);
       return timingResult;
@@ -461,6 +471,7 @@ test('Local timing transfers and decodes only the original lane audio, never the
   const received: LocalModelOffscreenRequest[] = [];
   const host = createLocalModelHost(async () => ({
     isLocalTimingCurrent: async () => true,
+    ...ctcDraftText,
     generateLocalL0Timing: async (_settings, _job, tracks) => { runtimeTimingTracks.push(tracks); return timingResult; },
     generateLocalL0DraftFromTiming: async () => draftResult,
     generateLocalL0SegmentDraft: async () => 'segment'
@@ -490,6 +501,7 @@ test('pipelined uploads bound in-flight chunks, share readiness, and assemble re
   let documentChecks = 0;
   const host = createLocalModelHost(async () => ({
     isLocalTimingCurrent: async () => true,
+    ...ctcDraftText,
     generateLocalL0Timing: async (_settings, _job, tracks) => {
       restored = tracks[0].blob;
       return timingResult;
@@ -554,6 +566,7 @@ test('Local cache lookup validates the model and returns only a compact timing r
   let inferenceCount = 0;
   const host = createLocalModelHost(async () => ({
     isLocalTimingCurrent: async () => current,
+    ...ctcDraftText,
     generateLocalL0Timing: async () => { inferenceCount++; return timingResult; },
     generateLocalL0DraftFromTiming: async timing => {
       assert.equal(timing, timingResult, 'host retains the full timing snapshot for drafting');
@@ -598,6 +611,7 @@ test('uploads do not initialize runtime and reject duplicates, malformed chunks,
       runtimeLoads += 1;
       return {
         isLocalTimingCurrent: async () => true,
+        ...ctcDraftText,
         generateLocalL0Timing: async () => timingResult,
         generateLocalL0DraftFromTiming: async () => draftResult,
         generateLocalL0SegmentDraft: async () => 'segment'
@@ -711,6 +725,7 @@ for (const loss of ['eviction', 'restart'] as const) {
     const generatedTaskIds: string[] = [];
     const loadRuntime = async () => ({
       isLocalTimingCurrent: async () => true,
+      ...ctcDraftText,
       generateLocalL0Timing: async (_settings: unknown, requestedJob: TranscriptJob) => {
         const taskId = buildCanonicalTaskIdentity(requestedJob);
         generatedTaskIds.push(taskId);
@@ -736,6 +751,7 @@ for (const loss of ['eviction', 'restart'] as const) {
       lookupTiming: (_settings, taskId) => client.lookupLocalL0Timing(taskId),
       requestTiming: client.generateLocalL0Timing,
       requestLocalDraft: client.generateLocalL0Draft,
+      requestDraftText: client.requestLocalDraftText,
       publish: () => undefined,
       now: () => 0,
       schedule: () => { assert.fail('Recovery must not require retry timers'); }
@@ -766,6 +782,7 @@ test('model replacement invalidates private timing before draft reuse and segmen
   let current = true;
   const host = createLocalModelHost(async () => ({
     isLocalTimingCurrent: async () => current,
+    ...ctcDraftText,
     generateLocalL0Timing: async () => timingResult,
     generateLocalL0DraftFromTiming: async () => draftResult,
     generateLocalL0SegmentDraft: async (_settings, taskId) => { throw new LocalTimingUnavailableError(taskId); }
@@ -787,6 +804,119 @@ test('model replacement invalidates private timing before draft reuse and segmen
   });
   assert.equal(segment.ok, false);
   if (!segment.ok) assert.equal(segment.error.code, 'timing-unavailable');
+});
+
+function draftTextRequest(requestId: string, background: boolean, audioTracks: WireCapturedAudioTrack[] = []): LocalModelOffscreenRequest {
+  return {
+    type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION, target: 'offscreen', requestId,
+    operation: 'draftText', settings: DEFAULT_SETTINGS, job, taskId: timingResult.taskId, audioTracks, background
+  };
+}
+
+const draftTextResult: L0TimingResponse = { ...timingResult, models: { e2e: { llm: true } } };
+
+test('a timing request aborts in-flight background draft text, never a foreground pass', async () => {
+  const passes: Array<{ audio: boolean; signal: AbortSignal; release: () => void }> = [];
+  const passStarted: Array<PromiseWithResolvers<void>> = [Promise.withResolvers(), Promise.withResolvers()];
+  const nextJob: TranscriptJob = { ...job, jobId: 'task-2' };
+  const host = createLocalModelHost(async () => ({
+    isLocalTimingCurrent: async () => true,
+    resolveLocalDraftTextMode: async () => 'llm' as const,
+    isLocalDraftTextCurrent: async () => true,
+    generateLocalDraftText: async (_settings, _job, tracks, _callbacks, _taskId, signal) => {
+      const done = Promise.withResolvers<L0TimingResponse>();
+      signal!.addEventListener('abort', () => done.reject(signal!.reason), { once: true });
+      passes.push({ audio: tracks !== null, signal: signal!, release: () => done.resolve(draftTextResult) });
+      passStarted[passes.length - 1]!.resolve();
+      return done.promise;
+    },
+    generateLocalL0Timing: async (_settings, requested) => ({ ...timingResult, taskId: buildCanonicalTaskIdentity(requested) }),
+    generateLocalL0DraftFromTiming: async () => draftResult,
+    generateLocalL0SegmentDraft: async () => 'segment'
+  }));
+  const first = await uploadBlob(host, 'abort-first-audio', audioTracks[0].blob);
+  assert.equal((await host.handleRequest({ ...timingRequest('abort-first', first.audioTransferId), target: 'offscreen' })).ok, true);
+
+  const background = host.handleRequest(draftTextRequest('abort-background', true));
+  await passStarted[0]!.promise;
+  const nextAudio = await uploadBlob(host, 'abort-next-audio', audioTracks[0].blob);
+  const nextTiming = host.handleRequest({
+    type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION, target: 'offscreen',
+    requestId: 'abort-next-timing', operation: 'timing', settings: DEFAULT_SETTINGS, job: nextJob, audioTracks: [nextAudio]
+  });
+  const cancelled = await background;
+  assert.equal(passes[0]!.signal.aborted, true);
+  assert.equal(passes[0]!.audio, false, 'the first attempt reuses retained encoder state');
+  assert.equal(cancelled.ok, false);
+  if (!cancelled.ok) assert.equal(cancelled.error.code, 'cancelled');
+  assert.equal((await nextTiming).ok, true);
+  const draft = await host.handleRequest({
+    type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION, target: 'offscreen',
+    operation: 'draft', requestId: 'abort-draft', settings: DEFAULT_SETTINGS, taskId: timingResult.taskId
+  });
+  assert.equal(draft.ok, false, 'a cancelled pass stores no draft text');
+  if (!draft.ok) assert.equal(draft.error.code, 'draft-text-unavailable');
+
+  const foreground = host.handleRequest(draftTextRequest('abort-foreground', false));
+  await passStarted[1]!.promise;
+  const lateAudio = await uploadBlob(host, 'abort-late-audio', audioTracks[0].blob);
+  const lateTiming = host.handleRequest({ ...timingRequest('abort-late', lateAudio.audioTransferId), target: 'offscreen' });
+  await delay(10);
+  assert.equal(passes[1]!.signal.aborted, false, 'Draft waits for its own pass');
+  passes[1]!.release();
+  assert.deepEqual(await foreground, {
+    type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION, requestId: 'abort-foreground',
+    operation: 'draftText', ok: true, result: { taskId: timingResult.taskId, mode: 'llm' }
+  });
+  assert.equal((await lateTiming).ok, true);
+});
+
+test('LLM Draft text: draft and segment need the prepared pass, which they then render', async () => {
+  const rendered: Array<L0TimingResponse | null | undefined> = [];
+  const draftTextAudio: boolean[] = [];
+  const host = createLocalModelHost(async () => ({
+    isLocalTimingCurrent: async () => true,
+    resolveLocalDraftTextMode: async () => 'llm' as const,
+    isLocalDraftTextCurrent: async () => true,
+    generateLocalDraftText: async (_settings, _job, tracks) => {
+      draftTextAudio.push(tracks !== null);
+      // No encoder state was retained for this task: the pass needs the Original audio.
+      if (tracks === null) throw new LocalDraftTextUnavailableError(timingResult.taskId);
+      return draftTextResult;
+    },
+    generateLocalL0Timing: async () => timingResult,
+    generateLocalL0DraftFromTiming: async (_timing, _preserve, draftText) => { rendered.push(draftText); return draftResult; },
+    generateLocalL0SegmentDraft: async (_settings, _taskId, _row, _tracks, draftText) => { rendered.push(draftText); return 'segment'; }
+  }));
+  const uploaded = await uploadBlob(host, 'llm-timing-audio', audioTracks[0].blob);
+  assert.equal((await host.handleRequest({ ...timingRequest('llm-timing', uploaded.audioTransferId), target: 'offscreen' })).ok, true);
+  const draftRequest: LocalModelOffscreenRequest = {
+    type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION, target: 'offscreen',
+    operation: 'draft', requestId: 'llm-draft', settings: DEFAULT_SETTINGS, taskId: timingResult.taskId
+  };
+  const segmentRequest = async (requestId: string): Promise<LocalModelOffscreenRequest> => ({
+    type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION, target: 'offscreen',
+    operation: 'segment', requestId, settings: DEFAULT_SETTINGS, taskId: timingResult.taskId, row,
+    tracks: [{ lane: 'Speaker 1', fieldName: 'audio:1', audio: await uploadBlob(host, `${requestId}-audio`, audioTracks[0].blob) }]
+  });
+  for (const response of [await host.handleRequest(draftRequest), await host.handleRequest(await segmentRequest('llm-segment'))]) {
+    assert.equal(response.ok, false);
+    if (!response.ok) assert.equal(response.error.code, 'draft-text-unavailable');
+  }
+  assert.deepEqual(rendered, [], 'nothing renders the timing words in place of the LLM text');
+
+  const withoutAudio = await host.handleRequest(draftTextRequest('llm-text-no-audio', false));
+  assert.equal(withoutAudio.ok, false);
+  if (!withoutAudio.ok) assert.equal(withoutAudio.error.code, 'draft-text-unavailable');
+  const original = await uploadBlob(host, 'llm-text-audio', audioTracks[0].blob);
+  assert.equal((await host.handleRequest(draftTextRequest('llm-text-audio', false, [original]))).ok, true);
+  assert.deepEqual(draftTextAudio, [false, true]);
+  assert.equal((await host.handleRequest(draftTextRequest('llm-text-again', true))).ok, true);
+  assert.deepEqual(draftTextAudio, [false, true], 'a current draft text is reused');
+
+  assert.equal((await host.handleRequest({ ...draftRequest, requestId: 'llm-draft-ready' })).ok, true);
+  assert.equal((await host.handleRequest(await segmentRequest('llm-segment-ready'))).ok, true);
+  assert.deepEqual(rendered, [draftTextResult, draftTextResult]);
 });
 
 test('enhancement streams two complete tracks in bounded downloads independently of ASR and releases every transfer', async () => {
@@ -959,7 +1089,7 @@ for (const terminal of ['success', 'failure'] as const) {
 test(`background routes only owned offscreen progress and forgets requests after ${terminal}`, async () => {
   const inference = Promise.withResolvers<LocalModelOffscreenResponse>();
   const started = Promise.withResolvers<void>();
-  const deliveries: Array<{ tabId: number; frameId: number; message: LocalModelEnhancementProgressMessage | LocalModelTimingProgressMessage }> = [];
+  const deliveries: Array<{ tabId: number; frameId: number; message: LocalModelEnhancementProgressMessage | LocalModelInferenceProgressMessage }> = [];
   const extensionId = 'gold-extension', offscreenDocumentUrl = `chrome-extension://${extensionId}/offscreen.html`;
   const bridge = createLocalModelOffscreenBridge({
     hasDocument: async () => true, createDocument: async () => undefined, closeDocument: async () => undefined,

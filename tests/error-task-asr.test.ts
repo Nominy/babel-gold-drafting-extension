@@ -126,7 +126,6 @@ test('Remote works without local setup or API keys and uploads one Original crop
   assert.deepEqual(result.words, words);
   assert.equal(result.receipt.provider, 'remote');
   assert.equal(result.receipt.model, capability.release);
-  assert.notEqual(result.receipt.model, ERROR_TASK_LOCAL_MODEL);
   assert.equal(h.calls.length, 2);
   assert.equal(h.calls[0].url, `${PUBLIC_L0_BASE_URL}/v1/e2e/capabilities`);
   const { url, init } = h.calls[1];

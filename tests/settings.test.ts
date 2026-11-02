@@ -50,7 +50,8 @@ test('migration retains secrets and preferences but drops legacy controls and mo
     serviceTier: 'priority', reasoningEffort: 'xhigh', aiBrokerProvider: 'local-gemini-nano',
     l0CustomBaseUrl: 'https://old-ensemble.example/base',
     audioEnhancementBaseUrl: 'https://old-ensemble.example/base',
-    audioInputEnabled: false, audioEnhancementBackend: 'swarm', volunteerInferenceEnabled: true, localTextDecoder: 'llm'
+    audioInputEnabled: false, audioEnhancementBackend: 'swarm', volunteerInferenceEnabled: true, localTextDecoder: 'llm',
+    prepareDraftText: true
   });
 });
 
@@ -58,6 +59,12 @@ test('local text decoder: bundle default unless explicitly forced to ctc or llm'
   assert.equal(normalizeSettings({}).localTextDecoder, 'bundle');
   for (const value of ['ctc', 'llm'] as const) assert.equal(normalizeSettings({ localTextDecoder: value }).localTextDecoder, value);
   for (const value of [undefined, null, '', 'LLM', 'auto', 1, true]) assert.equal(normalizeSettings({ localTextDecoder: value }).localTextDecoder, 'bundle');
+});
+
+test('prepare Draft text: on by default, off only when explicitly turned off', () => {
+  assert.equal(normalizeSettings({}).prepareDraftText, true);
+  assert.equal(normalizeSettings({ prepareDraftText: false }).prepareDraftText, false);
+  for (const value of [undefined, null, '', 'false', 0]) assert.equal(normalizeSettings({ prepareDraftText: value }).prepareDraftText, true);
 });
 
 test('remote URL normalization strips secrets and preserves loopback HTTP', () => {

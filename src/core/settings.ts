@@ -47,6 +47,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   audioEnhancementBaseUrl: PUBLIC_L0_BASE_URL,
   volunteerInferenceEnabled: false,
   localTextDecoder: 'bundle',
+  prepareDraftText: true
 };
 
 export function isBrowserLocalMode(settings: ExtensionSettings): boolean {
@@ -128,6 +129,7 @@ export function normalizeSettings(input: unknown): ExtensionSettings {
       ? raw.volunteerInferenceEnabled
       : DEFAULT_SETTINGS.volunteerInferenceEnabled;
   const localTextDecoder = raw.localTextDecoder === 'ctc' || raw.localTextDecoder === 'llm' ? raw.localTextDecoder : 'bundle';
+  const prepareDraftText = typeof raw.prepareDraftText === 'boolean' ? raw.prepareDraftText : DEFAULT_SETTINGS.prepareDraftText;
 
   return {
     executionLocation,
@@ -145,7 +147,8 @@ export function normalizeSettings(input: unknown): ExtensionSettings {
     audioEnhancementBackend,
     audioEnhancementBaseUrl,
     volunteerInferenceEnabled,
-    localTextDecoder
+    localTextDecoder,
+    prepareDraftText
   };
 }
 

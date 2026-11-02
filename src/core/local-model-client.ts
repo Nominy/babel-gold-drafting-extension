@@ -8,11 +8,14 @@ import {
   LOCAL_MODEL_OFFSCREEN_VERSION,
   LOCAL_MODEL_UPLOAD_MAX_IN_FLIGHT_CHUNKS,
   encodeAudioChunk,
+  isLocalModelDraftTextProgress,
   isLocalModelEnhancementProgress,
   isLocalModelTimingProgress,
   isLocalModelOffscreenResponse,
   type L0TimingReceipt,
+  type LocalDraftTextReceipt,
   type LocalModelDraftRequest,
+  type LocalModelDraftTextRequest,
   type LocalModelEnhanceAudioRequest,
   type LocalModelEnhanceAudioResult,
   type LocalModelLookupRequest,
@@ -31,6 +34,7 @@ import type {
   CapturedAudioTrack,
   ExtensionSettings,
   L0DraftResponse,
+  LocalInferenceProgress,
   TranscriptJob,
   TranscriptRow
 } from './types';
@@ -199,8 +203,8 @@ export function createLocalModelClient(
   ): Promise<WireCapturedAudioTrack[]> {
     const wireTracks: WireCapturedAudioTrack[] = [];
     for (const track of tracks) {
-      // Local timing decodes only the original lane recording; the selected/enhanced mix is never transferred for it.
-      const original = operation === 'timing' ? track.originalBlob : undefined;
+      // Local timing and draft text decode only the original lane recording; the selected/enhanced mix is never transferred for them.
+      const original = operation === 'timing' || operation === 'draftText' ? track.originalBlob : undefined;
       const audioTransferId = await uploadAudioBlob(original ?? track.blob, operation, transferIds);
       wireTracks.push({
         trackId: track.trackId,
@@ -370,6 +374,51 @@ export function createLocalModelClient(
       }
     },
 
+    /**
+     * Prepares the task's Local draft text. Without audio the host reuses the encoder state retained from the timing
+     * run and fails with 'draft-text-unavailable' when it has none; then send the Original audio. A `background` pass
+     * fails with 'cancelled' when a timing request supersedes it.
+     */
+    async requestLocalDraftText(
+      settings: ExtensionSettings,
+      job: TranscriptJob,
+      audioTracks: CapturedAudioTrack[],
+      options: { background: boolean; onProgress?: (progress: LocalInferenceProgress) => void }
+    ): Promise<LocalDraftTextReceipt> {
+      const requestId = nextRequestId('draftText');
+      const taskId = buildCanonicalTaskIdentity(job);
+      const transferIds: string[] = [];
+      const disposeProgress = subscribeProgress(message => {
+        if (!isLocalModelDraftTextProgress(message, 'content') ||
+            message.requestId !== requestId || message.taskId !== taskId) return;
+        try { options.onProgress?.(message.progress); } catch { /* Observational UI only. */ }
+      });
+      try {
+        const message: LocalModelDraftTextRequest = {
+          type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
+          version: LOCAL_MODEL_OFFSCREEN_VERSION,
+          target: 'background',
+          requestId,
+          operation: 'draftText',
+          settings,
+          job,
+          taskId,
+          audioTracks: await uploadCapturedAudioTracks(audioTracks, 'draftText', transferIds),
+          background: options.background
+        };
+        return await request<LocalDraftTextReceipt>(message);
+      } catch (error) {
+        // A failure halfway through a multi-lane upload must not retain large orphaned buffers.
+        if (transferIds.length) await request({
+          type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION, target: 'background',
+          requestId: nextRequestId('release'), operation: 'release', transferIds
+        }).catch(() => undefined);
+        throw error;
+      } finally {
+        disposeProgress();
+      }
+    },
+
     /** Validated host cache read for this exact task identity; never captures or uploads audio. */
     async lookupLocalL0Timing(taskId: string): Promise<L0TimingReceipt | null> {
       const message: LocalModelLookupRequest = {
@@ -426,6 +475,7 @@ const localModelClient = createLocalModelClient();
 export const generateLocalL0Timing = localModelClient.generateLocalL0Timing;
 export const lookupLocalL0Timing = localModelClient.lookupLocalL0Timing;
 export const generateLocalL0Draft = localModelClient.generateLocalL0Draft;
+export const requestLocalDraftText = localModelClient.requestLocalDraftText;
 export const generateLocalL0SegmentDraft = localModelClient.generateLocalL0SegmentDraft;
 export const enhanceLocalAudio = localModelClient.enhanceAudio;
 export const testLocalModelSample = localModelClient.testLocalModelSample;

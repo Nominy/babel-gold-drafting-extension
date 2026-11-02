@@ -5,7 +5,8 @@ import { __localModelRuntimeTesting as runtime, hydrateE2ETiming, LocalTimingUna
 import { INFERENCE_RELEASE } from '../src/core/inference-release';
 import { createE2ETargetEncoder } from '../src/core/local-e2e-encode';
 import { alignE2ELiteral, e2eLiteralRow, e2eLiteralUnitTargets } from '../src/core/local-e2e-literal';
-import { LLM_PIECE_TARGET_SECONDS, LLM_ROW_MAX_SAMPLES, llmRowPieces, lowEnergyBoundaries } from '../src/core/local-e2e-shared';
+import { LLM_PIECE_TARGET_SECONDS, LLM_ROW_MAX_SAMPLES, llmPieceAudio, llmRowPieces, lowEnergyBoundaries } from '../src/core/local-e2e-shared';
+import { ASR_N_FFT } from '../src/core/local-asr-frontend';
 import type { E2ETextResources } from '../src/core/local-e2e-numerals';
 import type { L0LlmChunk, L0TimingResponse, TranscriptRow } from '../src/core/types';
 
@@ -38,7 +39,7 @@ function scoresFor(ids: readonly number[], lead: number, frames: number): Float3
 
 /** One LLM row decoded on a window starting `lead` frames before the row. */
 function llmChunk(text: string, segment: { startSample: number; endSample: number }, lead = 4): L0LlmChunk & { segmentIndex: number } {
-  const row = e2eLiteralRow(text, document), unitTargets = e2eLiteralUnitTargets(targets, row.parse, row.units.length, resources);
+  const row = e2eLiteralRow(text, document), unitTargets = e2eLiteralUnitTargets(targets, row, resources);
   const frames = Math.ceil((segment.endSample - segment.startSample) / STRIDE) + lead;
   const aligned = alignE2ELiteral(scoresFor(unitTargets.ids.flat(), lead + 2, frames), frames, V, BLANK, unitTargets.ids, [lead, frames]);
   return { segmentIndex: -1, ...segment, frameOriginSample: segment.startSample - lead * STRIDE, frames, text, alignment: aligned.alignment,
@@ -132,16 +133,44 @@ test('tampered LLM records are rejected instead of rendered', async () => {
   }
 });
 
-test('without a finite CTC alignment the units split the row evenly; a window cannot hold more units than frames', () => {
-  const row = e2eLiteralRow('раз два три', document), ids = e2eLiteralUnitTargets(targets, row.parse, 3, resources).ids;
+test('without a finite CTC alignment the units split the row evenly; a window with fewer frames than units leaves some empty', () => {
+  const row = e2eLiteralRow('раз два три', document), ids = e2eLiteralUnitTargets(targets, row, resources).ids;
   const frames = ids.flat().length - 1, scores = new Float32Array(frames * V);
   assert.deepEqual(alignE2ELiteral(scores, frames, V, BLANK, ids, [1, frames]), {
     alignment: 'uniform', frames: [[1, 1 + Math.floor((frames - 1) / 3)], [1 + Math.floor((frames - 1) / 3), 1 + Math.floor(2 * (frames - 1) / 3)],
       [1 + Math.floor(2 * (frames - 1) / 3), frames]] });
-  assert.throws(() => alignE2ELiteral(new Float32Array(2 * V), 2, V, BLANK, ids, [0, 2]), /3 units but its window only 2/);
+  assert.deepEqual(alignE2ELiteral(new Float32Array(2 * V), 2, V, BLANK, ids, [0, 2]), { alignment: 'uniform', frames: [[0, 0], [0, 1], [1, 2]] });
   // A row of quotation marks only has no CTC target: it aligns on one blank frame.
   const quotes = e2eLiteralRow('"', document);
-  assert.deepEqual(e2eLiteralUnitTargets(targets, quotes.parse, 1, resources), { ids: [[BLANK]], approximate: [0] });
+  assert.deepEqual(e2eLiteralUnitTargets(targets, quotes, resources), { ids: [[BLANK]], approximate: [0] });
+});
+
+test('a row with more words than window frames (a few-millisecond row) assembles and hydrates', async () => {
+  const segment = { startSample: 10 * RATE, endSample: 10 * RATE + STRIDE }, chunk = { ...llmChunk('раз, два, три. Четыре', segment, 0), segmentIndex: 0 };
+  assert.equal(chunk.frames, 1);
+  assert.equal(chunk.units.length, 4);
+  const lane = await runtime.assembleLane('crowded', 'A', 'a'.repeat(64), [segment], [chunk], model, BUNDLE, '5'.repeat(64), INPUT_AUDIO,
+    { decodeConfigSha256: DECLARATION_SHA256 });
+  const timing: L0TimingResponse = JSON.parse(JSON.stringify({ taskId: 'crowded', tracks: [lane.track], summary: {}, models: { release: INFERENCE_RELEASE.id } }));
+  assert.equal(hydrateE2ETiming(timing, model).get('A')!.units.length, 4);
+  assert.ok(lane.track.tokens.every(token => token.startSeconds >= 10 && token.endSeconds <= 10.04 && token.endSeconds > token.startSeconds));
+});
+
+test('a quote left alone by its ИСКАЖ tag still gets one CTC target per row word', () => {
+  for (const text of ['"{ИСКАЖ:слово} сорок-два', 'сорок-два "{ИСКАЖ:слово}', '"{ИСКАЖ:слово} <']) {
+    const row = e2eLiteralRow(text, document), unitTargets = e2eLiteralUnitTargets(targets, row, resources);
+    assert.equal(unitTargets.ids.length, row.units.length, text);
+    assert.ok(unitTargets.ids.every(ids => ids.length > 0), text);
+  }
+});
+
+test('LLM pieces shorter than one ASR frame (a row at the lane end) are zero-padded to one frame', () => {
+  const lane = new Float32Array(1000).fill(0.25);
+  for (const [start, end] of [[900, 1000], [1000, 1000], [0, 1000]]) {
+    const audio = llmPieceAudio(lane.subarray(start), 0, end - start);
+    assert.equal(audio.length, Math.max(ASR_N_FFT, end - start));
+    assert.equal(audio.slice(0, end - start).every(value => value === 0.25) && audio.slice(end - start).every(value => value === 0), true);
+  }
 });
 
 test('LLM rows over 20 s split at the quietest 120 ms window into pieces of at most 18 s', () => {

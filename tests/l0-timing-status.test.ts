@@ -58,6 +58,7 @@ function harness(job: TranscriptJob, overrides: Partial<L0TimingServiceDependenc
     getSettings: async () => remoteSettings,
     lookupTiming: async () => { counts.lookup += 1; return null; },
     requestLocalDraft: async () => ({ rows: [], summary: {}, models: {} }),
+    requestDraftText: async (_settings, requested) => ({ taskId: buildCanonicalTaskIdentity(requested), mode: 'ctc' }),
     requestTiming: async (_settings, requested) => { counts.request += 1; return responseFor(buildCanonicalTaskIdentity(requested)); },
     publish: (message) => { published.push(message); },
     writeStatus: (status) => { statuses.push(status); },

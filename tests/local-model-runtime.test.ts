@@ -67,6 +67,17 @@ test('synthetic log-probs decode to units whose record reproduces the decoder te
   assert.ok(chunk.units.every(unit => unit.angleProbs.length === K));
 });
 
+test('timing words decode from CTC scores alone when the graph has no angle logits', () => {
+  const pieces = [' Ну', ',', ' на', ' по', 'ка', '.'], frames = pieces.length * 2, logProbs = new Float32Array(frames * V).fill(-30);
+  pieces.forEach((piece, index) => {
+    logProbs[2 * index * V + model.config.tokenizer.strings.indexOf(piece)] = 0;
+    logProbs[(2 * index + 1) * V + model.config.blankId] = 0;
+  });
+  const chunk = runtime.decodeChunkOutputs(logProbs, null, frames, model, resources);
+  assert.deepEqual(chunk.units.map(unit => [unit.text, unit.startFrame, unit.endFrame]), [['Ну,', 0, 3], ['на', 4, 5], ['пока.', 6, 11]]);
+  assert.ok(chunk.units.every(unit => unit.angleProbs.length === K && unit.angleProbs.every(probability => probability === 0)));
+});
+
 test('timing places cached units on the lane clock and keeps every learned row; drafts omit empty ones', async () => {
   const { timing, lanes } = await syntheticTiming();
   const [lane, silent] = timing.tracks;

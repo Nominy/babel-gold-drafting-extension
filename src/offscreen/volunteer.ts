@@ -9,12 +9,12 @@ import {
   parseEnhancementWorkerProgress, readBoundedSwarmBlob, readBoundedSwarmJson, sameEnhancementModel, verifyEnhancementWav,
   type EnhancementModelDescriptor, type EnhancementSwarmPayload, type EnhancementWorkerProgress
 } from '../core/audio-enhancement-swarm-protocol';
-import { E2E_LEASE_BYTES, E2E_SWARM_MODEL, isE2ESwarmBundleReady, sameE2ESwarmModel, parseE2ESwarmLease, type E2ESwarmModel, type E2ESwarmLease } from '../core/e2e-swarm-protocol';
+import { E2E_LEASE_BYTES, e2eSwarmModelOf, isE2ESwarmModel, parseE2ESwarmLease, type E2ESwarmModel, type E2ESwarmLease } from '../core/e2e-swarm-protocol';
 import { getCachedBundleDescriptor } from '../core/local-model-bundle';
-import { generateLocalL0Timing, generateLocalL0DraftFromTiming } from '../core/local-model-runtime';
+import { generateLocalL0Timing, generateLocalDraftText, generateLocalL0DraftFromTiming } from '../core/local-model-runtime';
 import { parseL0TimingResponse } from '../core/l0-timing-client';
 import { enhancementSha256 } from '../core/audio-enhancement-cache';
-import { advanceL0TimingOverall, formatOverallLabel, type L0TimingOverall } from '../core/overall-progress';
+import { advanceDraftTextOverall, advanceL0TimingOverall, formatOverallLabel, type DraftTextOverall, type L0TimingOverall } from '../core/overall-progress';
 
 // The transport retains the coordinator protocol; shared E2E has distinct operations
 // and an explicit model descriptor, never the legacy ensemble's transcribe/draft lease.
@@ -47,6 +47,7 @@ export interface VolunteerDependencies {
   runExclusive: <T>(action: () => Promise<T>) => Promise<T>;
   enhance: typeof enhanceAudioTracks;
   transcribe: typeof generateLocalL0Timing;
+  draftText: typeof generateLocalDraftText;
   draft: typeof generateLocalL0DraftFromTiming;
   wait: (ms: number, signal: AbortSignal) => Promise<void>;
 }
@@ -78,11 +79,12 @@ export const defaultVolunteerDependencies: VolunteerDependencies = {
     } catch { /* Enhancement admission is independent of the verified e2e-tag bundle. */ }
     let e2eModel: E2ESwarmModel | undefined;
     try {
-      const bundle = await getCachedBundleDescriptor(LOCAL_MODEL_BASE_URL);
-      if (isE2ESwarmBundleReady(bundle)) {
+      // Timing once this release is installed and tested; LLM drafting only when that test ran the LLM decoder.
+      const model = e2eSwarmModelOf(await getCachedBundleDescriptor(LOCAL_MODEL_BASE_URL));
+      if (model) {
         const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance', forceFallbackAdapter: false });
         if (adapter?.info.isFallbackAdapter === false && adapter.features.has('shader-f16') && adapter.features.has('timestamp-query')) {
-          e2eModel = { ...E2E_SWARM_MODEL };
+          e2eModel = { ...model };
         }
       }
     } catch { /* Uninstalled or untested ASR does not disable enhancement sharing. */ }
@@ -91,6 +93,7 @@ export const defaultVolunteerDependencies: VolunteerDependencies = {
   runExclusive: (action) => action(),
   enhance: enhanceAudioTracks,
   transcribe: generateLocalL0Timing,
+  draftText: generateLocalDraftText,
   draft: generateLocalL0DraftFromTiming,
   wait: (ms, signal) => new Promise<void>((resolve) => {
     if (signal.aborted) { resolve(); return; }
@@ -184,24 +187,31 @@ async function executeLease(lease: EnhanceLease, readiness: VolunteerReadiness, 
   });
 }
 
+type E2EDraftResult = L0DraftResponse & { draftText: L0TimingResponse };
+
+/** Timing leases run CTC timing words; draft leases run (or reuse) the LLM row text and render rows from it. */
 async function executeE2ELease(lease: E2ESwarmLease, readiness: VolunteerReadiness, credentials: Credentials,
   dependencies: VolunteerDependencies, settings: ExtensionSettings, baseUrl: string, ownerSignal: AbortSignal,
-  updateStatus: (status: VolunteerStatus) => void): Promise<L0TimingResponse | L0DraftResponse> {
-  if (!readiness.e2eModel || !sameE2ESwarmModel(lease.payload.e2eModel)) throw new Error('L0 replacement capability is unavailable.');
+  updateStatus: (status: VolunteerStatus) => void): Promise<L0TimingResponse | E2EDraftResult> {
+  const drafting = lease.operation === 'e2e-draft';
+  if (!readiness.e2eModel) throw new Error('L0 replacement capability is unavailable.');
+  if (drafting && !readiness.e2eModel.llm) throw new Error('LLM drafting capability is unavailable.');
+  const { taskId, tracks: leasedTracks, e2eModel: { release } } = lease.payload;
   const failedProgress = new AbortController();
   const signal = AbortSignal.any([ownerSignal, failedProgress.signal]);
   let progressTail = Promise.resolve(), lastProgressAt = -Infinity, lastPhase = '';
-  // Swarm leases are CTC-only (the shared remote protocol); one overall value per lease.
-  const plan = { laneCount: lease.payload.tracks.length, textDecoder: 'ctc' as const };
-  let overall: L0TimingOverall | undefined;
+  // One overall value per lease: the timing run, or the LLM draft-text pass.
+  const laneCount = leasedTracks.length;
+  let timingOverall: L0TimingOverall | undefined, textOverall: DraftTextOverall | undefined;
   const publish = (progress: LocalInferenceProgress) => {
     if (signal.aborted) return;
-    overall = advanceL0TimingOverall(overall, progress, plan);
+    const overall = drafting ? (textOverall = advanceDraftTextOverall(textOverall, progress, laneCount))
+      : (timingOverall = advanceL0TimingOverall(timingOverall, progress, { laneCount }));
     const now = performance.now();
     if (progress.phase === lastPhase && progress.completed !== progress.total && now - lastProgressAt < 500) return;
     lastProgressAt = now; lastPhase = progress.phase;
-    updateStatus({ state: 'busy', jobId: lease.jobId, totalTracks: lease.payload.tracks.length,
-      detail: formatOverallLabel('Drafting', overall.fraction, overall.step),
+    updateStatus({ state: 'busy', jobId: lease.jobId, totalTracks: laneCount,
+      detail: formatOverallLabel(drafting ? 'Drafting' : 'Timestamps', overall.fraction, overall.step),
       lastActivityAt: new Date().toISOString() });
     const snapshot = { phase: progress.phase, completed: progress.completed, total: progress.total,
       ...(progress.lane ? { lane: progress.lane } : {}), ...(progress.model ? { model: progress.model } : {}) };
@@ -215,42 +225,56 @@ async function executeE2ELease(lease: E2ESwarmLease, readiness: VolunteerReadine
       if (!response.ok) throw new Error(`L0 replacement lease progress rejected: HTTP ${response.status}`);
     }).catch(error => { failedProgress.abort(error); });
   };
-  signal.throwIfAborted();
-  if (lease.operation === 'e2e-draft') {
-    const timing = parseL0TimingResponse(lease.payload.timing, lease.payload.taskId);
-    if (timing.models.release !== lease.payload.e2eModel.release) throw new Error('Draft timing belongs to a different L0 replacement.');
-    const result = await dependencies.runExclusive(() => {
+  const downloadOriginals = async (): Promise<CapturedAudioTrack[]> => {
+    const tracks: CapturedAudioTrack[] = [];
+    for (const track of leasedTracks) {
       signal.throwIfAborted();
-      return dependencies.draft(timing, lease.payload.options?.preserveRows);
-    });
-    signal.throwIfAborted();
-    return result;
-  }
-  const tracks: CapturedAudioTrack[] = [];
-  for (const track of lease.payload.tracks) {
-    signal.throwIfAborted();
-    const entry = lease.audio.find(audio => audio.fieldName === track.fieldName)!;
-    const response = await request(dependencies, baseUrl, entry.url, { headers: { Authorization: `Bearer ${lease.leaseToken}` } }, signal);
-    if (!response.ok) { await response.body?.cancel(); throw new Error(`L0 audio download failed: HTTP ${response.status}`); }
-    const blob = await readBoundedSwarmBlob(response, track.bytes, signal);
-    if (blob.size !== track.bytes || await enhancementSha256(await blob.arrayBuffer()) !== track.sourceSha256) {
-      throw new Error('L0 replacement Original audio identity mismatch.');
+      const entry = lease.audio.find(audio => audio.fieldName === track.fieldName)!;
+      const response = await request(dependencies, baseUrl, entry.url, { headers: { Authorization: `Bearer ${lease.leaseToken}` } }, signal);
+      if (!response.ok) { await response.body?.cancel(); throw new Error(`L0 audio download failed: HTTP ${response.status}`); }
+      const blob = await readBoundedSwarmBlob(response, track.bytes, signal);
+      if (blob.size !== track.bytes || await enhancementSha256(await blob.arrayBuffer()) !== track.sourceSha256) {
+        throw new Error('L0 replacement Original audio identity mismatch.');
+      }
+      tracks.push({ trackId: track.fieldName, speakerKey: track.lane, trackLabel: track.lane,
+        source: 'swarm-original', mimeType: 'audio/wav', blob, originalBlob: blob, originalSource: 'swarm-original' });
+      updateStatus({ state: 'busy', jobId: lease.jobId, downloadedTracks: tracks.length,
+        totalTracks: laneCount, lastActivityAt: new Date().toISOString() });
     }
-    tracks.push({ trackId: track.fieldName, speakerKey: track.lane, trackLabel: track.lane,
-      source: 'swarm-original', mimeType: 'audio/wav', blob, originalBlob: blob, originalSource: 'swarm-original' });
-    updateStatus({ state: 'busy', jobId: lease.jobId, downloadedTracks: tracks.length,
-      totalTracks: lease.payload.tracks.length, lastActivityAt: new Date().toISOString() });
-  }
+    return tracks;
+  };
+  const job = { jobId: taskId, rows: leasedTracks.map((track, index) => ({
+    rowId: `swarm:${index}`, speakerKey: track.lane, index, text: '', startSeconds: null, endSeconds: null })) };
+  signal.throwIfAborted();
   try {
-    // Swarm leases follow the shared remote protocol, whose text is the CTC decoder's (`llm: false`).
-    const result = await dependencies.runExclusive(() => dependencies.transcribe({ ...settings, localTextDecoder: 'ctc' }, {
-      jobId: lease.payload.taskId, rows: lease.payload.tracks.map((track, index) => ({
-        rowId: `swarm:${index}`, speakerKey: track.lane, index, text: '', startSeconds: null, endSeconds: null
-      }))
-    }, tracks, { onInferenceProgress: publish }, lease.payload.taskId, signal));
+    if (drafting) {
+      const timing = parseL0TimingResponse(lease.payload.timing, taskId);
+      let draftText = lease.payload.draftText && parseL0TimingResponse(lease.payload.draftText, taskId);
+      if (timing.models.release !== release || (draftText && draftText.models.release !== release)) {
+        throw new Error('Draft timing belongs to a different L0 replacement.');
+      }
+      if (!draftText) {
+        const tracks = await downloadOriginals();
+        draftText = await dependencies.runExclusive(() => dependencies.draftText({ ...settings, localTextDecoder: 'llm' },
+          job, tracks, { onInferenceProgress: publish }, taskId, signal));
+        await progressTail;
+        if (draftText.taskId !== taskId || draftText.models.release !== release) {
+          throw new Error('LLM row text belongs to a different task or model.');
+        }
+      }
+      const rows = await dependencies.runExclusive(() => {
+        signal.throwIfAborted();
+        return dependencies.draft(timing, lease.payload.options?.preserveRows, draftText);
+      });
+      signal.throwIfAborted();
+      return { ...rows, draftText };
+    }
+    const tracks = await downloadOriginals();
+    const result = await dependencies.runExclusive(() => dependencies.transcribe(settings, job, tracks,
+      { onInferenceProgress: publish }, taskId, signal));
     await progressTail;
     signal.throwIfAborted();
-    if (result.taskId !== lease.payload.taskId || result.models.release !== lease.payload.e2eModel.release) {
+    if (result.taskId !== taskId || result.models.release !== release) {
       throw new Error('L0 replacement returned a different task or model.');
     }
     return result;
@@ -288,12 +312,14 @@ export function createVolunteer(dependencies: VolunteerDependencies = defaultVol
           return;
         }
         if (readiness.enhancementModel) parseEnhancementModel(readiness.enhancementModel);
-        if (readiness.e2eModel && !sameE2ESwarmModel(readiness.e2eModel)) throw new Error('Installed L0 replacement differs from this worker release.');
+        if (readiness.e2eModel && !isE2ESwarmModel(readiness.e2eModel)) throw new Error('Installed L0 replacement differs from this worker release.');
         const baseUrl = normalizeL0CustomBaseUrl(settings.audioEnhancementBaseUrl) || PUBLIC_L0_BASE_URL;
         const registration = { modelBundleSchema: COORDINATOR_SCHEMA, protocolVersion: COORDINATOR_PROTOCOL_VERSION,
           modelRelease: INFERENCE_RELEASE.remoteReleaseId, clientId: getEnhancementClientId(),
           maxLeaseBytes: LEASE_RESPONSE_BYTES,
-          operations: [...(readiness.enhancementModel ? ['enhance'] : []), ...(readiness.e2eModel ? ['e2e-transcribe', 'e2e-draft'] : [])],
+          // Timing for every admitted release; drafting is advertised only with a proved LLM text decoder.
+          operations: [...(readiness.enhancementModel ? ['enhance'] : []),
+            ...(readiness.e2eModel ? ['e2e-transcribe', ...(readiness.e2eModel.llm ? ['e2e-draft'] : [])] : [])],
           ...(readiness.enhancementModel ? { enhancementModel: readiness.enhancementModel } : {}),
           ...(readiness.e2eModel ? { e2eModel: readiness.e2eModel } : {}) };
         const nextKey = JSON.stringify([baseUrl, registration]);

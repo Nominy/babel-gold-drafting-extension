@@ -42,8 +42,8 @@ graph (same `e2e/e2e-tag.fp16.onnx` path) is the experiment-7 encoder with a ret
 LLM's words), the connector (`audio_embeddings`) and no angle head; segmentation/edges are re-bound to it. The
 release adds `e2e/text-decoder.json` (default `llm`), `e2e/ctc-targets.json` and `lfm3/*`; the v4g definition is
 kept as `model-release.v4g.json` for rollback (copy it over `model-release.json` and rebuild). **Settings → Models →
-Text model** can force CTC or LLM; the LLM bundle cannot run CTC text (no angle head or word LM), so the shared
-remote protocol and GPU volunteering (CTC text, `llm: false`) are unavailable with it. Until publication, the release's
+Text model** can force CTC or LLM; the LLM bundle cannot run CTC text (no angle head or word LM). Remote GPU and GPU
+volunteering serve this release as CTC timing plus LLM drafting (see *Shared remote inference*). Until publication, the release's
 `modelBaseUrl` is the private loopback supplier `http://127.0.0.1:8798/local-model` (rerun
 `make_lfm3_release.py --model-base-url <public URL> --release-json …` to publish).
 
@@ -105,24 +105,47 @@ model identity or per-task ownership checks. Authentication between server compo
 does not introduce a client credential or a separate user-facing endpoint.
 
 `GET /v1/e2e/capabilities` must succeed before any recording upload. Discovery
-sends no client-local release pin; admission validates protocol and readiness.
+asks for this Gold version's `model-release.json` release (`X-Babel-E2E-Release`;
+a coordinator may still serve an older release to older clients). A server that
+does not serve it (426) or reports another release (e.g. last week's v4g) is
+refused with a clear message before any upload, never used for timing.
+Admission validates protocol and readiness; the top-level report describes timing
+(`llm: false`) and `operations` reports each operation:
+`{"e2e-transcribe": {"ready", "llm": false}, "e2e-draft": {"ready", "llm": true}}`.
 Each operation retains the advertised release for upload, lookup, draft, segment
 and queue requests. The coordinator matches the donor's model/resource digests;
 the requester needs no matching local application build. Task ownership, Original
 audio identity, result shapes and request cancellation still apply. No paid retry
 is introduced by Remote mode.
 
-Opted-in donors advertise `e2e-transcribe` and `e2e-draft` together with an
-`e2eModel` descriptor only after the current local bundle has passed its WebGPU
-test and compatible hardware is available. Its installed manifest release and
-graph/resource digests must match the advertised model; missing or unpinned files
-are not advertised. Enhancement remains independently admitted. Legacy
-`transcribe`/`draft` leases are never treated as shared
-E2E jobs. Draft leases carry completed decode records, not Original audio or the
+Remote timing is CTC timing words from the release's shared encoder. Remote
+drafting is **LLM row text only**: Gold drafts remotely only while
+`operations["e2e-draft"]` is ready with `llm: true`, sends `"text": "llm"`, and
+accepts only results whose `models.e2e.llm` is `true`. Without LLM drafting
+capacity it shows "Remote drafting needs a volunteer or server with the LLM text
+model…" (`RemoteInferenceError` reason `no-llm-drafting`); it never falls back to
+CTC text or to This PC. The first draft of a task answers 428
+`original-audio-required`; Gold then re-sends the task's Original audio once
+(multipart `payload` + `audio:N`, exactly as for timing). Later drafts and
+single-row drafts render from the server's cached LLM row text without audio.
+
+Opted-in donors of the current release advertise `e2eModel` (swarm model protocol
+`babel-e2e-swarm-model-v2`: release, acoustic hashes and `llm`, the hashes of
+`e2e/text-decoder.json` and every `lfm3/*` file it names) only after the current
+local bundle has passed its WebGPU test and compatible hardware is available.
+Every installed release file must match `model-release.json`. Such a donor offers
+`e2e-transcribe` (timing), plus `e2e-draft` only when `llm` is set — for this
+release, whose model test cannot pass without running the LLM decoder on WebGPU,
+that is every tested install. Drafting is never CTC text. Enhancement remains
+independently admitted. Legacy `transcribe`/`draft` leases are never treated as
+shared E2E jobs. A draft lease carries the timed decode records and either the
+Original audio (the donor runs the LLM draft-text pass and returns its rows with
+that LLM row text) or the task's earlier LLM row text (render only); never the
 requester's bearer token. Disabling volunteering cancels queued donor execution.
-Deploy the matching coordinator/configuration first, route `/v1/e2e/*` through it,
-then distribute the updated donor build. Older installed extensions do not gain
-replacement advertising from a coordinator restart alone.
+Donors of Gold < 0.4.2 (CTC-text v4g descriptors) are never leased drafting: the
+coordinator lets them time only for clients that negotiate v4g, if configured, and
+otherwise keeps them for enhancement work only. Deploy the matching coordinator/configuration
+first, route `/v1/e2e/*` through it, then distribute the updated donor build.
 
 Windows service checkpoints retain atomic replacement while retrying transient
 `EPERM`, `EACCES`, or `EBUSY` rename failures for at most 2.75 seconds of backoff.
@@ -275,6 +298,52 @@ determinate, never returns to indeterminate; only a new operation (new task, new
 download, retry) starts it again. Weighted phases, speaker lanes, rows and files are
 combined by `src/core/overall-progress.ts`; the text shows that percent and the current
 sub-step.
+
+## Babel Helper Community Center channel
+
+Babel Helper's Community Center talks to Gold over the existing external broker
+(`chrome.runtime.sendMessage(goldId, …)`; only the Helper IDs in `externally_connectable`).
+Envelope `{ type: 'babel-gold-drafting:ai-broker', version: 1, operation, requestId? }`,
+one-shot messages only (the broker port answers `unsupported-operation`). Unexpected
+fields are rejected. Every failure is `{ ok: false, error }` with one plain sentence.
+
+| Operation | Payload | Result |
+| --- | --- | --- |
+| `communityStatus` | — | `{ ok: true, gold: { version, provider, models: { status, tested, detail, release, downloadBytes, installedRelease? }, volunteer: { enabled, status, detail } }, servers: [{ id, label, ok, checkedAt, detail, stats? }] }` |
+| `settingsSchema` | — | `{ ok: true, schema }` (shared `SettingsSchema`, `extension: 'gold'`) |
+| `settingsUpdate` | `key`, `value` | `{ ok: true, schema }` with the saved settings, or `{ ok: false, error }` |
+| `openOptions` | — | `{ ok: true }` after opening Gold settings |
+
+`communityStatus` checks `backendBaseUrl/health` ("Gold server"),
+`audioEnhancementBaseUrl/health` ("Volunteer network", `swarm.workers/jobs/queued` →
+`stats`) and, only while drafting runs on Remote GPU, `l0CustomBaseUrl/v1/e2e/capabilities`
+("Remote GPU", same readiness check as drafting). Each check has an 8-second timeout;
+results are cached for 30 seconds per server address. Model status (`missing`,
+`outdated`, `downloading`, `ready`, `error`; `tested` = hardware test passed) and volunteer
+status come from the same sources as the options page. `outdated` means a valid bundle of
+another release is installed (`getLocalModelStatus` reports its `installedReleaseId`, e.g.
+after a Gold update changed `model-release.json`); `installedRelease` names it. `release` is
+the release this Gold drafts with and `downloadBytes` its size (the installed or downloading
+total, else `bundleTargetBytes`). Helper's Community Center guide shows both with the next
+setup step.
+
+The schema (`src/core/community-settings.ts`) lists the options-page settings with the
+same choices: where drafting and timestamps run, text model, Prepare Draft text in the
+background, where denoising runs, AI polish on/off, model, speed tier, reasoning effort,
+include audio, AI for Babel Helper and GPU volunteering. API keys and server addresses
+appear only as read-only `status` lines and cannot be changed here. Updates are checked
+against the field type and choices, normalized by `normalizeSettings` and saved with the
+settings store. Switching drafting or denoising to Remote GPU needs Chrome access to that
+server; if Gold doesn't have it yet, the update asks the user to choose it in full settings.
+
+```js
+chrome.runtime.sendMessage(goldId, { type: 'babel-gold-drafting:ai-broker', version: 1,
+  operation: 'settingsUpdate', key: 'prepareDraftText', value: false });
+// → { ok: true, schema: { extension: 'gold', version: '0.4.1', groups: [...] } }
+chrome.runtime.sendMessage(goldId, { type: 'babel-gold-drafting:ai-broker', version: 1,
+  operation: 'settingsUpdate', key: 'openRouterApiKey', value: 'sk-…' });
+// → { ok: false, error: 'Keys can only be changed in Gold’s full settings.' }
+```
 
 ## Packaged ZipEnhancer runtime
 
@@ -445,8 +514,8 @@ external-data files) and `e2e/ctc-targets.json` (the CTC head's SentencePiece/sp
 `babel_experiment/scripts/export_e2e_ctc_targets.py resource`) can write row text with the LFM3 decoder instead.
 **Settings → Models → Text model** chooses *Model default* (the bundle's declared default; bundles without
 `e2e/text-decoder.json` default to CTC text), *LLM* or *CTC*; a choice the installed bundle cannot run is an
-actionable error, never a silent switch. The shared remote protocol (Remote GPU backend, volunteer leases) always
-serves CTC text (`llm: false`). In LLM mode the lane pass fetches only CTC scores and encoder features
+actionable error, never a silent switch. Remote GPU and volunteer leases time with CTC and draft only with the LLM
+(see *Shared remote inference*). In LLM mode the lane pass fetches only CTC scores and encoder features
 (`audio_token_count = 1`); then, per learned row, the row's 16 kHz lane audio (rows over 20 s are cut at the
 quietest 120 ms within ±2 s of every 16 s, `asr_eval.low_energy_boundaries`, so pieces last at most 18 s) is
 featurized, the encoder returns only `audio_embeddings` for `audioTokenCount(samples)` placeholders, and the
@@ -469,6 +538,20 @@ from `e2e/gpu-placement.json`); runs fetching every output keep the whole-graph 
 assembled by `babel_experiment/scripts/make_lfm3_release.py` (psmux; `STOP` file; resumable), which audits the three
 JSEP graphs (`feature_lengths` and `audio_token_count` are length metadata), measures the decoder's largest
 initializer for `requiredBufferBytes` and rewrites `model-release.json`.
+
+**Timestamps first, Draft text separately.** Local timing (run for everyone when a task opens) is the encoder, the
+learned rows and a fast CTC word decode of the cached CTC scores; it publishes timestamps without running the LLM, so
+Helper's startup gate never waits for LFM3. When the text model resolves to LLM, the LLM row text is a separate
+*draft-text* pass (offscreen operation `draftText`, progress event `draft-text-progress` with phases `row-text` and
+`row-llm`, receipt `{ taskId, mode }`; the full LLM response stays in the offscreen host, two tasks at most). The pass
+first reuses the encoder state retained from the timing run; when the host answers `draft-text-unavailable` the content
+script captures the Original lane audio exactly as timing does and retries once. **Settings → Models → Prepare Draft
+text in the background** (`prepareDraftText`, on by default) starts the pass right after timestamps are published, for
+transcribers who Draft; reviewers who never Draft turn it off and Draft prepares the text on demand (its progress bar
+then gives the pass most of its *drafting* stage). A background pass never delays a newly opened task: any later
+`timing` or `lookup` request aborts it (`cancelled`, ignored by content), and Draft redoes it in the foreground. Local
+`draft` and `segment` requests answer `draft-text-unavailable` in LLM mode until the pass has run; Draft and segment
+redrafting then prepare the text and retry once (a lost timing is recovered first, also once).
 
 For **This PC**, install Babel Helper and the matching extension/bundle release named by `model-release.json`.
 Remote clients still use Babel Helper but do not install or download the transcription model.
@@ -548,6 +631,20 @@ unpacked and packed widths, constant, low-variance and ordinary inputs in FP16 a
 Per-case results, source-bound checkpoints and STOP/resume controls remain in that directory.
 Passing this suite covers the reproduced cancellation defect, not every driver or device fault.
 
+FP16 GEMM-family kernels (packed MatMul/Conv2DMatMul, grouped Conv, GemmShared and MatMulNaive) keep FP16
+storage but accumulate in FP32 and round once on output (`src/core/webgpu-fp32-accumulation.ts`); GemmShared
+(the LFM3 audio connector of the e2e graph) and MatMulNaive previously accumulated in FP16.
+`node scripts/test-webgpu-kernel-stress.mjs --out <durable-run-directory> [--seed N] [--cases N] [--families …]
+[--bench N]`, run inside a detached psmux session, stresses the patched kernels (LayerNormalization, MatMul, Gemm,
+Conv, Add/Sub/Mul/Div, MatMulNBits, plus the `connector` and `naive` benchmark shapes) on this machine's WebGPU
+adapter over random shapes and value ranges against Float64 references, with STOP/resume and per-case receipts.
+MatMulNBits is outside the shipped GPU operator allowlist and still accumulates FP16 activations in FP16.
+
+The e2e decode record is fuzzed from random model outputs (segmentation/edge heads, CTC log-probs, LLM text) through
+learned rows, row chunks, `assembleLane` and hydration: `tests/local-e2e-record-fuzz.test.ts` runs 250 fixed seeds;
+`node --import tsx scripts/fuzz-e2e-record.ts --seed 1 --cases 100000 --out <run-directory>` runs long resumable
+campaigns (STOP file, `status.json`, `events.jsonl`).
+
 Whole-bundle manifest/completeness validation is shared once per immutable cache generation, including concurrent graph reads. Installing, activating or removing a bundle invalidates that generation; each actual file read still checks for missing or truncated chunks.
 
 Placement profiling runs on **every graph execution**. Each run starts a fresh dispatch audit and must cover
@@ -575,7 +672,7 @@ Runtime and model identities are pinned together in `model-release.json`, which 
 
 ## Remote GPU and optional LLM
 
-**Remote GPU** runs the supported shared E2E pipeline, not the old ensemble or a paid cloud-ASR replacement. Configure a compatible server address; no default address silently selects the historical hosted engine. The server owns the model and runtime; clients need no local model install or matching bundle/build. Protocol/readiness and advertised identity shape are checked before audio upload; every returned execution must match the operation's negotiated server identity. Incompatible, unavailable or model-switched servers fail visibly without retries or fallback. An extension build alone does not deploy a remote GPU service.
+**Remote GPU** runs the supported shared E2E pipeline, not the old ensemble or a paid cloud-ASR replacement. Configure a compatible server address; no default address silently selects the historical hosted engine. The server owns the runtime and must serve this Gold version's model release; clients need no local model install or matching bundle/build. Remote timestamps use CTC timing; remote drafting is LLM row text only. Protocol/readiness and advertised identity shape are checked before audio upload; every returned execution must match the operation's negotiated server identity. Incompatible, unavailable or model-switched servers fail visibly without retries or fallback. An extension build alone does not deploy a remote GPU service.
 
 **LLM refinement** is off by default. Enable it explicitly to use the saved OpenRouter key, selected model, service tier and reasoning preference after the model draft. Keys remain in extension storage/background transport, not URLs or transcript logs. No saved key or provider preference implicitly enables this pass.
 

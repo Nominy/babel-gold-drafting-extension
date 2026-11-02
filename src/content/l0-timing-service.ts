@@ -6,7 +6,7 @@ import {
 import { captureAudioTracksForDrafting, captureOriginalAudioTracksForEnhancement, HelperAudioNotReadyError, isAudioSelectionReady, subscribeAudioArrival } from '../core/audio-cues';
 import { AUDIO_ENABLE_CAPTURE_MESSAGE_TYPE } from '../core/audio-intercept-protocol';
 import { generateL0Timing, lookupL0Timing, prepareL0TimingTracks, type L0TimingQueueStatus, type L0TimingRequestCallbacks } from '../core/l0-timing-client';
-import { generateLocalL0Draft, generateLocalL0Timing, lookupLocalL0Timing, LocalModelBridgeError } from '../core/local-model-client';
+import { generateLocalL0Draft, generateLocalL0Timing, lookupLocalL0Timing, LocalModelBridgeError, requestLocalDraftText } from '../core/local-model-client';
 import type { L0TimingReceipt } from '../core/local-model-offscreen-protocol';
 import { isBrowserLocalMode, loadSettings, normalizeSettings, SETTINGS_STORAGE_KEY } from '../core/settings';
 import { buildCanonicalTaskIdentity, captureTranscriptJob, readTranscriptTaskIdentity } from '../core/transcript';
@@ -56,6 +56,24 @@ type TimingTaskState = {
   error: Error | null;
   validation?: L0TimingReceipt['validation'];
 };
+/** Outcome of one draft-text attempt: 'cancelled' when a newer timing or lookup request superseded a background pass. */
+type DraftTextOutcome = 'ready' | 'cancelled';
+type DraftTextState = {
+  generation: number;
+  /** The worker holds this task's draft text (or Draft renders CTC words, which need none). */
+  ready: boolean;
+  attempt: Promise<DraftTextOutcome> | null;
+  /** The in-flight attempt is a background one (abortable by a newer timing or lookup request). */
+  background: boolean;
+  /** Progress listeners of everyone waiting on the in-flight attempt. */
+  listeners: Set<(progress: LocalInferenceProgress) => void>;
+};
+export interface DraftTextOptions {
+  onProgress?: (progress: LocalInferenceProgress) => void;
+  signal?: AbortSignal;
+  /** The worker reported the draft text missing: forget any earlier ready result first. */
+  refresh?: boolean;
+}
 export type L0TimingGenerators = {
   remote: typeof generateL0Timing;
   local: typeof generateLocalL0Timing;
@@ -89,6 +107,7 @@ export interface L0TimingServiceDependencies {
   isAudioSelectionReady?: () => boolean;
   lookupTiming: (settings: ExtensionSettings, taskId: string) => Promise<L0TimingReceipt | null>;
   requestLocalDraft: typeof generateLocalL0Draft;
+  requestDraftText: typeof requestLocalDraftText;
   requestTiming: (
     settings: ExtensionSettings,
     job: TranscriptJob,
@@ -115,6 +134,7 @@ export function isUsableL0TimingJob(job: TranscriptJob): boolean {
 
 export class L0TimingService {
   private readonly taskStates = new Map<string, TimingTaskState>();
+  private readonly draftTextStates = new Map<string, DraftTextState>();
   private readonly taskChecks = new Set<() => void>();
   private activeEngine = '';
   private generation = 0;
@@ -285,16 +305,12 @@ export class L0TimingService {
       if (!(await this.verifyOwner(taskId, state))) return;
       if (cached?.taskId === taskId) {
         this.publishTiming(taskId, cached, state);
+        this.prepareDraftTextInBackground(job, taskId, settings);
         return;
       }
       state.completed = false;
       if (!(await this.verifyOwner(taskId, state))) return;
-      const audioTracks = (await this.dependencies.captureAudio('original')).filter((track) => track.blob.size > 0);
-      // ASR always uses Original; ZipEnhancer only changes independent playback.
-      for (const track of audioTracks) {
-        track.originalBlob = track.blob;
-        track.originalSource = track.source;
-      }
+      const audioTracks = await this.captureOriginalAudio();
       if (!(await this.verifyOwner(taskId, state))) return;
       let laneCount: number;
       try {
@@ -307,12 +323,9 @@ export class L0TimingService {
         return;
       }
       state.audioWaitCount = 0;
-      // One overall bar per attempt; a retry is a new attempt and starts again from indeterminate.
-      const plan = {
-        laneCount,
-        // Remote servers always serve CTC text; This PC runs LFM3 unless CTC is forced (the 0.4.0 bundle default).
-        textDecoder: isBrowserLocalMode(settings) && settings.localTextDecoder !== 'ctc' ? 'llm' as const : 'ctc' as const
-      };
+      // One overall bar per attempt; a retry is a new attempt and starts again from indeterminate. Timing rows are
+      // CTC words on every engine; Local LLM row text is a separate draft-text pass.
+      const plan = { laneCount };
       let overall: L0TimingOverall | undefined;
       let latest: LocalInferenceProgress | undefined;
       const publishRunning = (): void => {
@@ -337,8 +350,11 @@ export class L0TimingService {
           if (this.isOwnerCurrent(taskId, state)) publishRunning();
         }
       });
+      // New learned rows: the worker dropped any draft text of an earlier timing of this task.
+      this.draftTextStates.delete(`${this.engine(settings)}:${response.taskId}`);
       if (!(await this.verifyOwner(taskId, state)) || response.taskId !== taskId) return;
       this.publishTiming(taskId, response, state);
+      this.prepareDraftTextInBackground(job, taskId, settings);
     } catch (error) {
       if (!(await this.verifyOwner(taskId, state))) return;
       if (error instanceof HelperAudioNotReadyError) {
@@ -367,6 +383,158 @@ export class L0TimingService {
         const draftState = this.getTaskState(draft.taskId, settings);
         if (draftState.completed && !draftState.publishPlayback && this.isOwnerCurrent(draft.taskId, draftState)) {
           this.publishTiming(draft.taskId, draft, draftState);
+        }
+      }
+    }
+  }
+
+  /** The Original lane audio that timing and draft text decode (and remote LLM drafting re-sends); ZipEnhancer only
+   * changes independent playback. */
+  async captureOriginalAudio(): Promise<CapturedAudioTrack[]> {
+    const audioTracks = (await this.dependencies.captureAudio('original')).filter((track) => track.blob.size > 0);
+    for (const track of audioTracks) {
+      track.originalBlob = track.blob;
+      track.originalSource = track.source;
+    }
+    return audioTracks;
+  }
+
+  private getDraftTextState(taskId: string, settings: ExtensionSettings): DraftTextState {
+    const key = `${this.engine(settings)}:${taskId}`;
+    const existing = this.draftTextStates.get(key);
+    if (existing?.generation === this.generation) return existing;
+    const created: DraftTextState = { generation: this.generation, ready: false, attempt: null, background: false, listeners: new Set() };
+    this.draftTextStates.set(key, created);
+    return created;
+  }
+
+  /**
+   * After Local timestamps are published, prepares the task's Draft text while the user works, unless turned off
+   * (reviewers who never Draft). Failures stay silent: Draft prepares the text on demand and reports its own errors.
+   */
+  private prepareDraftTextInBackground(job: TranscriptJob, taskId: string, settings: ExtensionSettings): void {
+    if (!isBrowserLocalMode(settings) || !settings.prepareDraftText) return;
+    const state = this.getDraftTextState(taskId, settings);
+    if (state.ready || state.attempt) return;
+    this.startDraftText(job, taskId, settings, state, true).catch((error: unknown) => {
+      console.warn(`[Babel Gold] background Draft text failed for task ${taskId}.`, error);
+    });
+  }
+
+  private startDraftText(
+    job: TranscriptJob, taskId: string, settings: ExtensionSettings, state: DraftTextState, background: boolean
+  ): Promise<DraftTextOutcome> {
+    const attempt = this.runDraftText(job, taskId, settings, state, background).finally(() => {
+      if (state.attempt === attempt) state.attempt = null;
+    });
+    state.attempt = attempt;
+    state.background = background;
+    return attempt;
+  }
+
+  private async runDraftText(
+    job: TranscriptJob, taskId: string, settings: ExtensionSettings, state: DraftTextState, background: boolean
+  ): Promise<DraftTextOutcome> {
+    const options = {
+      background,
+      onProgress: (progress: LocalInferenceProgress) => {
+        for (const listener of state.listeners) {
+          try { listener(progress); } catch { /* Observational UI only. */ }
+        }
+      }
+    };
+    try {
+      try {
+        await this.dependencies.requestDraftText(settings, job, [], options);
+      } catch (error) {
+        if (!(error instanceof LocalModelBridgeError) || error.code !== 'draft-text-unavailable') throw error;
+        // The worker kept no encoder state for this task: send its Original audio, exactly as timing does.
+        if (background && (state.generation !== this.generation ||
+            !(this.isBaseTaskCurrent(taskId) || this.isTaskCurrent(taskId)))) return 'cancelled';
+        await this.dependencies.requestDraftText(settings, job, await this.captureOriginalAudio(), options);
+      }
+    } catch (error) {
+      if (error instanceof LocalModelBridgeError && error.code === 'cancelled') return 'cancelled';
+      throw error;
+    }
+    state.ready = true;
+    return 'ready';
+  }
+
+  private async waitForDraftText(attempt: Promise<DraftTextOutcome>, signal?: AbortSignal): Promise<DraftTextOutcome> {
+    if (!signal) return attempt;
+    signal.throwIfAborted();
+    const { promise, resolve, reject } = Promise.withResolvers<DraftTextOutcome>();
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    attempt.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+    return promise;
+  }
+
+  /** Draft needs no draft-text pass: remote, CTC text forced, or the task's draft text is prepared. */
+  isDraftTextReady(settings: ExtensionSettings, job: TranscriptJob): boolean {
+    if (!isBrowserLocalMode(settings) || settings.localTextDecoder === 'ctc') return true;
+    const state = this.draftTextStates.get(`${this.engine(settings)}:${buildCanonicalTaskIdentity(job)}`);
+    return state?.generation === this.generation && state.ready;
+  }
+
+  /**
+   * Resolves once Draft may render the task's Local rows: joins an in-flight draft-text attempt or starts one in
+   * the foreground (without audio first, then with the Original audio when the worker asks for it). A background
+   * attempt that was cancelled or failed is redone in the foreground; foreground failures reject for Draft to show.
+   */
+  async ensureDraftText(settings: ExtensionSettings, job: TranscriptJob, options: DraftTextOptions = {}): Promise<void> {
+    if (!isBrowserLocalMode(settings)) return;
+    const taskId = buildCanonicalTaskIdentity(job);
+    const state = this.getDraftTextState(taskId, settings);
+    if (options.refresh) state.ready = false;
+    const { onProgress } = options;
+    if (onProgress) state.listeners.add(onProgress);
+    try {
+      let foreground = false;
+      while (!state.ready) {
+        options.signal?.throwIfAborted();
+        if (!state.attempt) {
+          if (foreground) throw new Error('Preparing Draft text was interrupted. Try again.');
+          foreground = true;
+          this.startDraftText(job, taskId, settings, state, false);
+        }
+        const background = state.background;
+        try {
+          await this.waitForDraftText(state.attempt!, options.signal);
+        } catch (error) {
+          if (!background || options.signal?.aborted) throw error;
+          console.warn(`[Babel Gold] background Draft text failed for task ${taskId}; preparing it again.`, error);
+        }
+      }
+    } finally {
+      if (onProgress) state.listeners.delete(onProgress);
+    }
+  }
+
+  /**
+   * Runs a Local render (all Draft rows or one segment) once the task's draft text is ready. A worker that lost the
+   * timing or the draft text in between is recovered once each, then the render is retried.
+   */
+  async renderLocalDraft<T>(
+    settings: ExtensionSettings, job: TranscriptJob, render: () => Promise<T>,
+    options: Omit<DraftTextOptions, 'refresh'> = {}
+  ): Promise<T> {
+    await this.ensureDraftText(settings, job, options);
+    let timingRecovered = false, draftTextRecovered = false;
+    for (;;) {
+      try {
+        return await render();
+      } catch (error) {
+        if (!(error instanceof LocalModelBridgeError)) throw error;
+        if (error.code === 'timing-unavailable' && !timingRecovered) {
+          timingRecovered = true;
+          await this.recoverLocalTiming(settings, job);
+        } else if (error.code === 'draft-text-unavailable' && !draftTextRecovered) {
+          draftTextRecovered = true;
+          await this.ensureDraftText(settings, job, { ...options, refresh: true });
+        } else {
+          throw error;
         }
       }
     }
@@ -512,16 +680,10 @@ export class L0TimingService {
     if (!this.isTaskCurrent(taskId)) throw new Error('The task changed. Try again.');
   }
 
-  async generateLocalDraft(settings: ExtensionSettings, job: TranscriptJob) {
+  async generateLocalDraft(settings: ExtensionSettings, job: TranscriptJob, options: Omit<DraftTextOptions, 'refresh'> = {}) {
     const taskId = buildCanonicalTaskIdentity(job);
     if (!this.isTaskCurrent(taskId)) throw new Error('The task changed. Try again.');
-    try {
-      return await this.dependencies.requestLocalDraft(settings, job);
-    } catch (error) {
-      if (!(error instanceof LocalModelBridgeError) || error.code !== 'timing-unavailable') throw error;
-      await this.recoverLocalTiming(settings, job);
-      return this.dependencies.requestLocalDraft(settings, job);
-    }
+    return this.renderLocalDraft(settings, job, () => this.dependencies.requestLocalDraft(settings, job), options);
   }
 
   retryCurrentTask(): boolean {
@@ -654,14 +816,30 @@ export function waitForCurrentL0Timing(job: TranscriptJob, settings: ExtensionSe
   return activeTimingService.waitForTiming(job, settings, { signal });
 }
 
-export function recoverCurrentLocalL0Timing(settings: ExtensionSettings, job: TranscriptJob): Promise<void> {
+/** Local Draft rows; `options` report and bound the draft-text pass Draft may have to run first. */
+export function generateCurrentLocalL0Draft(
+  settings: ExtensionSettings, job: TranscriptJob, options?: Omit<DraftTextOptions, 'refresh'>
+) {
   if (!activeTimingService) throw new Error('Timestamps aren’t ready. Reload the page.');
-  return activeTimingService.recoverLocalTiming(settings, job);
+  return activeTimingService.generateLocalDraft(settings, job, options);
 }
 
-export function generateCurrentLocalL0Draft(settings: ExtensionSettings, job: TranscriptJob) {
+export function renderCurrentLocalDraft<T>(
+  settings: ExtensionSettings, job: TranscriptJob, render: () => Promise<T>, options?: Omit<DraftTextOptions, 'refresh'>
+): Promise<T> {
   if (!activeTimingService) throw new Error('Timestamps aren’t ready. Reload the page.');
-  return activeTimingService.generateLocalDraft(settings, job);
+  return activeTimingService.renderLocalDraft(settings, job, render, options);
+}
+
+/** The current task's Original audio, captured exactly as for its timestamps. */
+export function captureCurrentOriginalAudio(): Promise<CapturedAudioTrack[]> {
+  if (!activeTimingService) throw new Error('Timestamps aren’t ready. Reload the page.');
+  return activeTimingService.captureOriginalAudio();
+}
+
+/** Whether a Draft of this task can render its rows without a draft-text pass first (sizes Draft's progress bar). */
+export function isCurrentLocalDraftTextReady(settings: ExtensionSettings, job: TranscriptJob): boolean {
+  return activeTimingService?.isDraftTextReady(settings, job) ?? !isBrowserLocalMode(settings);
 }
 
 export function registerL0TimingService(): L0TimingService {
@@ -677,6 +855,7 @@ export function registerL0TimingService(): L0TimingService {
     lookupTiming: (settings, taskId) => isBrowserLocalMode(settings)
       ? lookupLocalL0Timing(taskId) : lookupL0Timing(settings, taskId),
     requestLocalDraft: generateLocalL0Draft,
+    requestDraftText: requestLocalDraftText,
     requestTiming: requestConfiguredL0Timing,
     publish: (message) => window.postMessage(message, '*'),
     writeStatus: (status) => {

@@ -56,7 +56,7 @@ export async function lookupL0Timing(settings: ExtensionSettings, taskId: string
   const payload = await parseResponsePayload(response);
   if (!response.ok) throw new Error(`Couldn’t get timestamps. Try again. (${responseError(response.status, payload)})`);
   const parsed = parseL0TimingResponse(payload, taskId);
-  assertRemoteModelResult(parsed.models, capability);
+  assertRemoteModelResult(parsed.models, capability, false);
   return parsed;
 }
 
@@ -409,6 +409,6 @@ export async function generateL0Timing(
     throw new Error('L0 transcription did not return the expected timing access token.');
   }
   const parsed = parseL0TimingResponse(responsePayload, taskId);
-  assertRemoteModelResult(parsed.models, capability);
+  assertRemoteModelResult(parsed.models, capability, false);
   return parsed;
 }

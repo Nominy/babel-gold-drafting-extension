@@ -2,19 +2,32 @@ import { IS_DEV_LOCAL_MODEL, SETTINGS_STORAGE_KEY, loadSettings } from '../core/
 import { isVolunteerMessage, type VolunteerMessage, type VolunteerStatus } from '../core/volunteer-protocol';
 import {
   createLocalModelFailure,
+  isLocalModelDraftTextProgress,
   isLocalModelEnhancementProgress,
   isLocalModelTimingProgress,
   isLocalModelOffscreenRequest,
   isLocalModelOffscreenResponse,
   toOffscreenRequest,
   type LocalModelFailureResponse,
+  type LocalModelDraftTextRequest,
   type LocalModelEnhanceAudioRequest,
   type LocalModelEnhancementProgressMessage,
+  type LocalModelInferenceProgressMessage,
   type LocalModelTimingRequest,
-  type LocalModelTimingProgressMessage,
   type LocalModelOffscreenRequest,
   type LocalModelOffscreenResponse
 } from '../core/local-model-offscreen-protocol';
+
+type ProgressRequest = LocalModelEnhanceAudioRequest | LocalModelTimingRequest | LocalModelDraftTextRequest;
+
+function reportsProgress(request: LocalModelOffscreenRequest): request is ProgressRequest {
+  return request.operation === 'enhanceAudio' || request.operation === 'timing' || request.operation === 'draftText';
+}
+
+function isProgressMessage(value: unknown): value is LocalModelEnhancementProgressMessage | LocalModelInferenceProgressMessage {
+  return isLocalModelEnhancementProgress(value, 'background') || isLocalModelTimingProgress(value, 'background') ||
+    isLocalModelDraftTextProgress(value, 'background');
+}
 
 const OFFSCREEN_DOCUMENT_PATH = 'offscreen.html';
 const OFFSCREEN_JUSTIFICATION = 'Run opted-in local speech models in an extension-origin document.';
@@ -33,7 +46,7 @@ export interface LocalModelOffscreenDependencies {
   workersReason: chrome.offscreen.Reason;
   extensionId?: string;
   offscreenDocumentUrl?: string;
-  sendProgressToTab?: (tabId: number, message: LocalModelEnhancementProgressMessage | LocalModelTimingProgressMessage, frameId: number) => Promise<void>;
+  sendProgressToTab?: (tabId: number, message: LocalModelEnhancementProgressMessage | LocalModelInferenceProgressMessage, frameId: number) => Promise<void>;
 }
 
 export function createLocalModelOffscreenBridge(dependencies: LocalModelOffscreenDependencies) {
@@ -45,7 +58,7 @@ export function createLocalModelOffscreenBridge(dependencies: LocalModelOffscree
   // One confirmed document per in-progress upload: its chunks skip hasDocument().
   const uploadSessions = new Map<string, Promise<void>>();
   const progressOwners = new Map<string, {
-    request: LocalModelEnhanceAudioRequest | LocalModelTimingRequest;
+    request: ProgressRequest;
     tabId: number;
     frameId: number;
   }>();
@@ -140,10 +153,10 @@ export function createLocalModelOffscreenBridge(dependencies: LocalModelOffscree
     request: LocalModelOffscreenRequest,
     sender?: chrome.runtime.MessageSender
   ): Promise<LocalModelOffscreenResponse> {
-    if ((request.operation === 'enhanceAudio' || request.operation === 'timing') && progressOwners.has(request.requestId)) {
+    if (reportsProgress(request) && progressOwners.has(request.requestId)) {
       return createLocalModelFailure(request, 'invalid-request', new Error('A local inference request ID is already active.'));
     }
-    if ((request.operation === 'enhanceAudio' || request.operation === 'timing') && sender !== undefined) {
+    if (reportsProgress(request) && sender !== undefined) {
       const tabId = sender.tab?.id, frameId = sender.frameId ?? 0;
       if (sender.id !== dependencies.extensionId || !Number.isSafeInteger(tabId) || (tabId as number) < 0 ||
         !Number.isSafeInteger(frameId) || frameId < 0) {
@@ -156,7 +169,7 @@ export function createLocalModelOffscreenBridge(dependencies: LocalModelOffscree
     } catch (error) {
       return createLocalModelFailure(request, 'offscreen-unavailable', error);
     } finally {
-      if (request.operation === 'enhanceAudio' || request.operation === 'timing') progressOwners.delete(request.requestId);
+      if (reportsProgress(request)) progressOwners.delete(request.requestId);
     }
   }
 
@@ -164,12 +177,14 @@ export function createLocalModelOffscreenBridge(dependencies: LocalModelOffscree
     if (!dependencies.extensionId || !dependencies.offscreenDocumentUrl ||
       sender.id !== dependencies.extensionId || sender.url !== dependencies.offscreenDocumentUrl ||
       sender.tab !== undefined ||
-      !(isLocalModelEnhancementProgress(value, 'background') || isLocalModelTimingProgress(value, 'background'))) return false;
+      !isProgressMessage(value)) return false;
     const owner = progressOwners.get(value.requestId);
     if (!owner || !dependencies.sendProgressToTab) return false;
     const matches = owner.request.operation === 'timing'
       ? isLocalModelTimingProgress(value, 'background', owner.request)
-      : isLocalModelEnhancementProgress(value, 'background', owner.request);
+      : owner.request.operation === 'draftText'
+        ? isLocalModelDraftTextProgress(value, 'background', owner.request)
+        : isLocalModelEnhancementProgress(value, 'background', owner.request);
     if (!matches) return false;
     await dependencies.sendProgressToTab(owner.tabId, { ...value, target: 'content' }, owner.frameId);
     return true;
@@ -245,14 +260,21 @@ function getDefaultDependencies(): LocalModelOffscreenDependencies | null {
 
 const defaultDependencies = getDefaultDependencies();
 const defaultBridge = defaultDependencies ? createLocalModelOffscreenBridge(defaultDependencies) : null;
+let defaultVolunteer: { status(): Promise<VolunteerStatus> } | null = null;
 export function sendLocalModelFromBackground(message: LocalModelOffscreenRequest): Promise<LocalModelOffscreenResponse> {
   if (!defaultBridge) return Promise.reject(new Error('Local model offscreen bridge is unavailable.'));
   return defaultBridge.handleRequest(message);
 }
+/** The service worker's own volunteer status; runtime messages from this context never reach its own listeners. */
+export function getBackgroundVolunteerStatus(): Promise<VolunteerStatus> {
+  return defaultVolunteer
+    ? defaultVolunteer.status()
+    : Promise.resolve({ state: 'error', detail: 'Volunteering isn’t available in this browser.' });
+}
 if (defaultDependencies && defaultBridge) {
   const bridge = defaultBridge;
   chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
-    if (isLocalModelEnhancementProgress(message, 'background') || isLocalModelTimingProgress(message, 'background')) {
+    if (isProgressMessage(message)) {
       void bridge.handleProgress(message, sender).then(sendResponse).catch((error: unknown) => {
         sendResponse({ ok: false, message: error instanceof Error ? error.message : String(error) });
       });
@@ -275,6 +297,7 @@ if (defaultDependencies && defaultBridge) {
     ensureDocument: bridge.ensureDocument,
     sendMessage: (message) => chrome.runtime.sendMessage(message)
   });
+  defaultVolunteer = volunteer;
   chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {
     if (!isVolunteerMessage(message, 'background')) return false;
     void (message.action === 'settings' ? loadSettings() : volunteer.status())

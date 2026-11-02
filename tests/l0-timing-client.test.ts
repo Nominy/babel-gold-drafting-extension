@@ -138,7 +138,7 @@ test('timing keeps its negotiated server release for POST and queue polls and st
   let pollCount = 0;
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
     if (String(url).endsWith('/capabilities')) {
-      assert.equal(new Headers(init?.headers).get('X-Babel-E2E-Release'), null);
+      assert.equal(new Headers(init?.headers).get('X-Babel-E2E-Release'), capability.release);
       return capabilityResponse();
     }
     operationHeaders.push(new Headers(init?.headers));

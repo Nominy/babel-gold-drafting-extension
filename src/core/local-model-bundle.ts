@@ -39,6 +39,8 @@ export type LocalModelStatus = {
   tested?: boolean;
   source?: ModelSource;
   verification?: LocalModelVerification | null;
+  /** With 'not-installed': the release whose models are installed for another model URL (an older Gold release). */
+  installedReleaseId?: string;
 };
 
 type ModelSource = { e2e: Record<string, unknown> };
@@ -541,7 +543,8 @@ async function readBundleState(normalizedBaseUrl: string): Promise<{ status: Loc
       error: 'The cached model bundle is the old local ensemble. Click Download to install the new e2e-tag model; old files remain until installation succeeds or you remove them.' } };
   }
 
-  return { status: { state: 'not-installed', completedBytes: 0, totalBytes: 0 } };
+  // Models of another release (Gold updated since they were downloaded) don't serve this one.
+  return { status: { state: 'not-installed', completedBytes: 0, totalBytes: 0, ...(pointer ? { installedReleaseId: pointer.releaseId } : {}) } };
 }
 
 export async function getLocalModelStatus(baseUrl: string): Promise<LocalModelStatus> {

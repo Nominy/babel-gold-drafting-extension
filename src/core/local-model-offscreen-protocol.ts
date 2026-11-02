@@ -16,8 +16,7 @@ export const LOCAL_MODEL_AUDIO_CHUNK_BYTES = 512 * 1024;
 export const LOCAL_MODEL_UPLOAD_MAX_IN_FLIGHT_CHUNKS = 4;
 export const LOCAL_MODEL_MAX_BUFFERED_AUDIO_BYTES = 512 * 1024 * 1024;
 export const LOCAL_MODEL_AUDIO_TRANSFER_STALE_MS = 10 * 60 * 1000;
-
-export type LocalModelOperation = 'upload' | 'timing' | 'lookup' | 'draft' | 'segment' | 'sampleTest' | 'enhanceAudio' | 'download' | 'release';
+export type LocalModelOperation = 'upload' | 'timing' | 'draftText' | 'lookup' | 'draft' | 'segment' | 'sampleTest' | 'enhanceAudio' | 'download' | 'release';
 
 /**
  * The content-facing result of Local timing: ownership identity and the lane
@@ -28,6 +27,15 @@ export interface L0TimingReceipt {
   taskId: string;
   tracks: Array<Pick<L0TimingTrack, 'lane' | 'tokens'>>;
   validation?: { validationOnly: boolean; strictNumericPass: boolean; productionApproved: boolean };
+}
+
+/**
+ * Content-facing result of a Local draft-text pass: the full LLM rows stay in the offscreen host, which renders them
+ * for 'draft' and 'segment'. `mode` 'ctc' means Draft renders the timing words directly and no pass ran.
+ */
+export interface LocalDraftTextReceipt {
+  taskId: string;
+  mode: 'llm' | 'ctc';
 }
 
 export type LocalModelMessageTarget = 'background' | 'offscreen';
@@ -133,6 +141,20 @@ export interface LocalModelLookupRequest extends LocalModelRequestBase {
   taskId: string;
 }
 
+/**
+ * Prepares the LLM draft text of a task whose Local timing exists. `audioTracks` may be empty: the host then reuses
+ * the encoder state retained from the timing run and answers 'draft-text-unavailable' when it has none. A
+ * `background` pass is aborted ('cancelled') by any later timing or lookup request so it never delays new timestamps.
+ */
+export interface LocalModelDraftTextRequest extends LocalModelRequestBase {
+  operation: 'draftText';
+  settings: ExtensionSettings;
+  job: TranscriptJob;
+  taskId: string;
+  audioTracks: WireCapturedAudioTrack[];
+  background: boolean;
+}
+
 export interface LocalModelDraftRequest extends LocalModelRequestBase {
   operation: 'draft';
   settings: ExtensionSettings;
@@ -176,6 +198,7 @@ export interface LocalModelReleaseRequest extends LocalModelRequestBase {
 export type LocalModelOffscreenRequest =
   | LocalModelUploadRequest
   | LocalModelTimingRequest
+  | LocalModelDraftTextRequest
   | LocalModelLookupRequest
   | LocalModelDraftRequest
   | LocalModelSegmentRequest
@@ -206,6 +229,21 @@ export interface LocalModelTimingProgressMessage {
   progress: LocalInferenceProgress;
 }
 
+/** Same progress shape as timing: 'row-llm' (generated tokens, clip = 1-based row), 'row-text' (learned rows per
+ * lane), plus encoder/segmentation phases when the pass must re-encode the audio. */
+export interface LocalModelDraftTextProgressMessage {
+  type: typeof LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE;
+  version: typeof LOCAL_MODEL_OFFSCREEN_VERSION;
+  target: 'background' | 'content';
+  event: 'draft-text-progress';
+  operation: 'draftText';
+  requestId: string;
+  taskId: string;
+  progress: LocalInferenceProgress;
+}
+
+export type LocalModelInferenceProgressMessage = LocalModelTimingProgressMessage | LocalModelDraftTextProgressMessage;
+
 interface LocalModelResponseBase {
   type: typeof LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE;
   version: typeof LOCAL_MODEL_OFFSCREEN_VERSION;
@@ -230,6 +268,12 @@ export interface LocalModelTimingSuccessResponse extends LocalModelResponseBase 
   ok: true;
   operation: 'timing';
   result: L0TimingReceipt;
+}
+
+export interface LocalModelDraftTextSuccessResponse extends LocalModelResponseBase {
+  ok: true;
+  operation: 'draftText';
+  result: LocalDraftTextReceipt;
 }
 
 export interface LocalModelLookupSuccessResponse extends LocalModelResponseBase {
@@ -285,6 +329,7 @@ export interface LocalModelReleaseSuccessResponse extends LocalModelResponseBase
 export type LocalModelSuccessResponse =
   | LocalModelUploadSuccessResponse
   | LocalModelTimingSuccessResponse
+  | LocalModelDraftTextSuccessResponse
   | LocalModelLookupSuccessResponse
   | LocalModelDraftSuccessResponse
   | LocalModelSegmentSuccessResponse
@@ -293,7 +338,12 @@ export type LocalModelSuccessResponse =
   | LocalModelDownloadSuccessResponse
   | LocalModelReleaseSuccessResponse;
 
-export type LocalModelErrorCode = 'invalid-request' | 'offscreen-unavailable' | 'inference-failed' | 'timing-unavailable';
+/**
+ * 'draft-text-unavailable': Local Draft needs an LLM draft-text pass first, or a draft-text pass has neither retained
+ * encoder state nor audio. 'cancelled': a background draft-text pass gave way to a newer timing or lookup request.
+ */
+export type LocalModelErrorCode = 'invalid-request' | 'offscreen-unavailable' | 'inference-failed' | 'timing-unavailable' |
+  'draft-text-unavailable' | 'cancelled';
 
 export interface LocalModelFailureResponse extends LocalModelResponseBase {
   ok: false;
@@ -374,6 +424,7 @@ function hasValidEnvelope(value: Record<string, unknown>): boolean {
     value.requestId.length > 0 &&
     (value.operation === 'upload' ||
       value.operation === 'timing' ||
+      value.operation === 'draftText' ||
       value.operation === 'lookup' ||
       value.operation === 'draft' ||
       value.operation === 'segment' ||
@@ -445,6 +496,11 @@ export function isLocalModelOffscreenRequest(
   if (value.operation === 'draft') {
     return typeof value.taskId === 'string' && value.taskId.length > 0 && !('audioTracks' in value);
   }
+  if (value.operation === 'draftText') {
+    return typeof value.taskId === 'string' && value.taskId.length > 0 && typeof value.background === 'boolean' &&
+      isTranscriptJob(value.job) && Array.isArray(value.audioTracks) && value.audioTracks.length <= 2 &&
+      value.audioTracks.every(isWireCapturedAudioTrack);
+  }
   return (
     isTranscriptJob(value.job) &&
     Array.isArray(value.audioTracks) &&
@@ -452,27 +508,43 @@ export function isLocalModelOffscreenRequest(
   );
 }
 
-export function isLocalModelTimingProgress(
-  value: unknown,
-  target?: LocalModelTimingProgressMessage['target'],
-  request?: LocalModelTimingRequest
-): value is LocalModelTimingProgressMessage {
+function isInferenceProgress(value: unknown, event: LocalModelInferenceProgressMessage['event'],
+  operation: LocalModelInferenceProgressMessage['operation'], target?: LocalModelInferenceProgressMessage['target']): boolean {
   if (!isRecord(value) || value.type !== LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE ||
-      value.version !== LOCAL_MODEL_OFFSCREEN_VERSION || value.event !== 'timing-progress' ||
-      value.operation !== 'timing' || (value.target !== 'background' && value.target !== 'content') ||
+      value.version !== LOCAL_MODEL_OFFSCREEN_VERSION || value.event !== event ||
+      value.operation !== operation || (value.target !== 'background' && value.target !== 'content') ||
       target !== undefined && value.target !== target ||
       typeof value.requestId !== 'string' || !value.requestId || typeof value.taskId !== 'string' || !value.taskId ||
       !isRecord(value.progress)) return false;
   const progress = value.progress;
-  if (typeof progress.phase !== 'string' || !progress.phase ||
+  return !(typeof progress.phase !== 'string' || !progress.phase ||
       !Number.isSafeInteger(progress.completed) || (progress.completed as number) < 0 ||
       !Number.isSafeInteger(progress.total) || (progress.total as number) < 0 ||
       (progress.total as number) > 0 && (progress.completed as number) > (progress.total as number) ||
       ['lane', 'model', 'unit'].some(key => progress[key] !== undefined && typeof progress[key] !== 'string') ||
       ['validationOnly', 'strictNumericPass'].some(key => progress[key] !== undefined && typeof progress[key] !== 'boolean') ||
       ['window', 'batch', 'clip', 'frame'].some(key => progress[key] !== undefined &&
-        (!Number.isSafeInteger(progress[key]) || (progress[key] as number) < 0))) return false;
-  return !request || value.requestId === request.requestId && value.taskId === request.job.jobId;
+        (!Number.isSafeInteger(progress[key]) || (progress[key] as number) < 0)));
+}
+
+export function isLocalModelTimingProgress(
+  value: unknown,
+  target?: LocalModelTimingProgressMessage['target'],
+  request?: LocalModelTimingRequest
+): value is LocalModelTimingProgressMessage {
+  if (!isInferenceProgress(value, 'timing-progress', 'timing', target)) return false;
+  const message = value as LocalModelTimingProgressMessage;
+  return !request || message.requestId === request.requestId && message.taskId === request.job.jobId;
+}
+
+export function isLocalModelDraftTextProgress(
+  value: unknown,
+  target?: LocalModelDraftTextProgressMessage['target'],
+  request?: LocalModelDraftTextRequest
+): value is LocalModelDraftTextProgressMessage {
+  if (!isInferenceProgress(value, 'draft-text-progress', 'draftText', target)) return false;
+  const message = value as LocalModelDraftTextProgressMessage;
+  return !request || message.requestId === request.requestId && message.taskId === request.taskId;
 }
 
 export function isLocalModelEnhancementProgress(
@@ -570,6 +642,8 @@ export function isLocalModelOffscreenResponse(
       (value.error.code === 'invalid-request' ||
         value.error.code === 'offscreen-unavailable' ||
         value.error.code === 'timing-unavailable' ||
+        value.error.code === 'draft-text-unavailable' ||
+        value.error.code === 'cancelled' ||
         value.error.code === 'inference-failed') &&
       typeof value.error.name === 'string' &&
       typeof value.error.message === 'string' &&
@@ -632,6 +706,10 @@ export function isLocalModelOffscreenResponse(
     // Options validates the complete current-bundle execution proof before marking it tested.
   }
   if (request.operation === 'timing') return isTimingReceipt(value.result);
+  if (request.operation === 'draftText') {
+    return isRecord(value.result) && Object.keys(value.result).every(key => key === 'taskId' || key === 'mode') &&
+      value.result.taskId === request.taskId && (value.result.mode === 'llm' || value.result.mode === 'ctc');
+  }
   if (request.operation === 'lookup') {
     return value.result === null || (isTimingReceipt(value.result) && value.result.taskId === request.taskId);
   }

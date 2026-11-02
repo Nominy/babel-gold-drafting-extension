@@ -7,6 +7,7 @@ import {
   type L0TimingServiceDependencies
 } from '../src/content/l0-timing-service';
 import { HelperAudioNotReadyError } from '../src/core/audio-cues';
+import { LocalModelBridgeError } from '../src/core/local-model-client';
 import { getL0TimingAvailability, publishL0TimingAvailability } from '../src/content/l0-timing-availability';
 import { DEFAULT_SETTINGS } from '../src/core/settings';
 import { buildCanonicalTaskIdentity } from '../src/core/transcript';
@@ -55,6 +56,7 @@ function dependencies(overrides: Partial<L0TimingServiceDependencies> = {}): L0T
     getSettings: async () => ({ ...DEFAULT_SETTINGS, executionLocation: 'remote', l0CustomBaseUrl: 'https://gpu.example' }),
     lookupTiming: async () => null,
     requestLocalDraft: async () => ({ rows: [], summary: {}, models: {} }),
+    requestDraftText: async (_settings, requested) => ({ taskId: buildCanonicalTaskIdentity(requested), mode: 'ctc' }),
     requestTiming: async () => response,
     publish: () => undefined,
     now: () => 1_000,
@@ -789,4 +791,103 @@ test('cached Local timing retains validation-only warning flags when no inferenc
   service.onLifecycleOpportunity();
   await flushAsyncWork();
   assert.deepEqual(getL0TimingAvailability(), { taskId, status: 'available', ...validation });
+});
+
+type DraftTextCall = { background: boolean; audio: CapturedAudioTrack[] };
+
+test('Local timestamps start background Draft text only when it is turned on, and never for remote', async () => {
+  for (const [settings, expected] of [
+    [{ ...DEFAULT_SETTINGS }, 1],
+    [{ ...DEFAULT_SETTINGS, prepareDraftText: false }, 0],
+    [{ ...DEFAULT_SETTINGS, executionLocation: 'remote', l0CustomBaseUrl: 'https://gpu.example' }, 0]
+  ] as const) {
+    const calls: DraftTextCall[] = [];
+    const service = new L0TimingService(dependencies({
+      getSettings: async () => settings,
+      requestDraftText: async (_settings, requested, audio, options) => {
+        calls.push({ background: options.background, audio });
+        return { taskId: buildCanonicalTaskIdentity(requested), mode: 'llm' };
+      }
+    }));
+    service.onLifecycleOpportunity();
+    await flushAsyncWork();
+    assert.equal(getL0TimingAvailability()?.status, 'available');
+    assert.equal(calls.length, expected, JSON.stringify(settings));
+    if (expected) {
+      assert.deepEqual(calls, [{ background: true, audio: [] }], 'the first attempt reuses the timing run’s encoder state');
+      assert.equal(service.isDraftTextReady(settings, job), true);
+    }
+  }
+});
+
+test('background Draft text captures the Original audio once when the worker kept no encoder state', async () => {
+  const calls: DraftTextCall[] = [];
+  let captures = 0;
+  const warn = console.warn;
+  console.warn = () => undefined;
+  try {
+    const service = new L0TimingService(dependencies({
+      getSettings: async () => ({ ...DEFAULT_SETTINGS }),
+      lookupTiming: async () => response,
+      captureAudio: async () => { captures++; return tracks.map(track => ({ ...track })); },
+      requestDraftText: async (_settings, requested, audio, options) => {
+        calls.push({ background: options.background, audio });
+        if (!audio.length) throw new LocalModelBridgeError('draftText', 'draft-text-unavailable', 'No encoder state.');
+        return { taskId: buildCanonicalTaskIdentity(requested), mode: 'llm' };
+      }
+    }));
+    service.onLifecycleOpportunity();
+    await flushAsyncWork();
+    await flushAsyncWork();
+    assert.equal(captures, 1, 'the cached timing itself needed no capture');
+    assert.deepEqual(calls.map(call => [call.background, call.audio.length]), [[true, 0], [true, 2]]);
+    assert.ok(calls[1]!.audio.every(track => track.originalBlob === track.blob && track.originalSource === track.source));
+    assert.equal(service.isDraftTextReady({ ...DEFAULT_SETTINGS }, job), true);
+  } finally {
+    console.warn = warn;
+  }
+});
+
+test('Draft joins background Draft text, redoes a cancelled pass in the foreground, and refreshes a lost one', async () => {
+  const settings: ExtensionSettings = { ...DEFAULT_SETTINGS };
+  const calls: DraftTextCall[] = [];
+  const background = deferred<void>();
+  const drafts: string[] = [];
+  let lostDraftText = true;
+  const service = new L0TimingService(dependencies({
+    getSettings: async () => settings,
+    lookupTiming: async () => response,
+    requestDraftText: async (_settings, requested, audio, options) => {
+      calls.push({ background: options.background, audio });
+      if (options.background) {
+        await background.promise;
+        throw new LocalModelBridgeError('draftText', 'cancelled', 'A timing request superseded background draft text.');
+      }
+      options.onProgress?.({ phase: 'row-llm', completed: 1, total: 2, lane: 'Speaker 1', clip: 1 });
+      return { taskId: buildCanonicalTaskIdentity(requested), mode: 'llm' };
+    },
+    requestLocalDraft: async () => {
+      drafts.push('draft');
+      if (lostDraftText) {
+        lostDraftText = false;
+        throw new LocalModelBridgeError('draft', 'draft-text-unavailable', 'Draft text isn’t prepared.');
+      }
+      return { rows: [], summary: {}, models: {} };
+    }
+  }));
+  service.onLifecycleOpportunity();
+  await flushAsyncWork();
+  assert.deepEqual(calls.map(call => call.background), [true]);
+  assert.equal(service.isDraftTextReady(settings, job), false);
+  const progress: string[] = [];
+  const draft = service.generateLocalDraft(settings, job, { onProgress: item => progress.push(item.phase) });
+  await flushAsyncWork();
+  assert.deepEqual(calls.map(call => call.background), [true], 'Draft joins the in-flight background pass');
+  background.resolve();
+  await draft;
+  assert.deepEqual(calls.map(call => call.background), [true, false, false],
+    'a cancelled background pass and a lost draft text are each redone once in the foreground');
+  assert.deepEqual(drafts, ['draft', 'draft']);
+  assert.deepEqual(progress, ['row-llm', 'row-llm']);
+  assert.equal(service.isDraftTextReady(settings, job), true);
 });

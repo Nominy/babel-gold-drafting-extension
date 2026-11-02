@@ -12,10 +12,10 @@ import { captureOriginalAudioTracksForEnhancement, isAudioSelectionReady, waitFo
 import { redistributeTextWithBroker } from '../core/backend-client';
 import { generateL0SegmentDraft } from '../core/l0-client';
 import { enhanceLocalAudio, generateLocalL0SegmentDraft, LocalModelBridgeError } from '../core/local-model-client';
-import { getCurrentL0TimingGeneration, recoverCurrentLocalL0Timing, waitForCurrentL0Timing } from './l0-timing-service';
+import { captureCurrentOriginalAudio, getCurrentL0TimingGeneration, renderCurrentLocalDraft, waitForCurrentL0Timing } from './l0-timing-service';
 import { isBrowserLocalMode, loadSettings } from '../core/settings';
 import { buildCanonicalTaskIdentity, captureTranscriptJob, readTranscriptTaskIdentity } from '../core/transcript';
-import type { ExtensionSettings, TranscriptRow } from '../core/types';
+import type { ExtensionSettings, TranscriptJob, TranscriptRow } from '../core/types';
 
 const AI_BROKER_CONTENT_BUILD = 'port-stream-postmortem-2026-06-23';
 const AI_BROKER_CONTENT_BUILD_ATTR = 'data-babel-gold-drafting-ai-broker-build';
@@ -145,29 +145,25 @@ function isCurrentAudioTask(taskId: string): boolean {
 export type L0SegmentGenerators = {
   remote: typeof generateL0SegmentDraft;
   local: typeof generateLocalL0SegmentDraft;
+  /** Local: renders once the task's draft text is ready, recovering a lost timing or draft text once each. */
+  withDraftText: typeof renderCurrentLocalDraft;
 };
 
 const DEFAULT_L0_SEGMENT_GENERATORS: L0SegmentGenerators = {
   remote: generateL0SegmentDraft,
-  local: generateLocalL0SegmentDraft
+  local: generateLocalL0SegmentDraft,
+  withDraftText: renderCurrentLocalDraft
 };
 
 export async function generateConfiguredL0SegmentText(
   settings: ExtensionSettings,
-  taskId: string,
+  job: TranscriptJob,
   targetRow: TranscriptRow,
   generators: L0SegmentGenerators = DEFAULT_L0_SEGMENT_GENERATORS
 ): Promise<string> {
-  if (!isBrowserLocalMode(settings)) return generators.remote(settings, taskId, targetRow);
-  try {
-    return await generators.local(settings, taskId, targetRow, []);
-  } catch (error) {
-    if (!(error instanceof LocalModelBridgeError) || error.code !== 'timing-unavailable') throw error;
-    const job = captureTranscriptJob();
-    if (buildCanonicalTaskIdentity(job) !== taskId) throw new Error('The task changed. Try again.');
-    await recoverCurrentLocalL0Timing(settings, job);
-    return generators.local(settings, taskId, targetRow, []);
-  }
+  if (!isBrowserLocalMode(settings)) return generators.remote(settings, job, targetRow, captureCurrentOriginalAudio);
+  const taskId = buildCanonicalTaskIdentity(job);
+  return generators.withDraftText(settings, job, () => generators.local(settings, taskId, targetRow, []));
 }
 
 async function handleBrokerRequest(
@@ -234,7 +230,7 @@ async function handleBrokerRequest(
           getCurrentL0TimingGeneration() === generation;
       };
       if (!(await isCurrent())) return brokerError('stale-task', 'The task or settings changed. Try again.', false);
-      const text = await generateConfiguredL0SegmentText(settings, taskId, row);
+      const text = await generateConfiguredL0SegmentText(settings, job, row);
       if (!(await isCurrent())) return brokerError('stale-task', 'The task or settings changed. Try again.', false);
       return message.operation === 'transcribeSegmentL0'
         ? { ok: true, provider: isBrowserLocalMode(settings) ? 'local-l0' : 'remote-e2e', result: { text } }

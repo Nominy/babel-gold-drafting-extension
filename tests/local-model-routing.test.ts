@@ -127,15 +127,20 @@ test('segment redrafting uses the same execution location and surfaces remote fa
   const calls: string[] = [];
   const generators = {
     local: async () => { calls.push('local'); return 'shared local text'; },
-    remote: async () => { calls.push('remote'); return 'shared remote text'; }
+    remote: async () => { calls.push('remote'); return 'shared remote text'; },
+    withDraftText: async <T>(_settings: unknown, _job: unknown, render: () => Promise<T>) => {
+      calls.push('draft text');
+      return render();
+    }
   };
-  assert.equal(await generateConfiguredL0SegmentText(localSettings, 'task-1', targetRow, generators), 'shared local text');
-  assert.equal(await generateConfiguredL0SegmentText(settings, 'task-1', targetRow, generators), 'shared remote text');
-  assert.deepEqual(calls, ['local', 'remote']);
+  assert.equal(await generateConfiguredL0SegmentText(localSettings, job, targetRow, generators), 'shared local text');
+  assert.equal(await generateConfiguredL0SegmentText(settings, job, targetRow, generators), 'shared remote text');
+  assert.deepEqual(calls, ['draft text', 'local', 'remote']);
   const failure = new Error('Remote checkpoint does not match');
-  await assert.rejects(generateConfiguredL0SegmentText(settings, 'task-1', targetRow, {
+  await assert.rejects(generateConfiguredL0SegmentText(settings, job, targetRow, {
     local: async () => { assert.fail('Remote failure must not run local inference'); },
-    remote: async () => { throw failure; }
+    remote: async () => { throw failure; },
+    withDraftText: async () => { assert.fail('Remote segments never prepare Local draft text'); }
   }), error => error === failure);
 });
 

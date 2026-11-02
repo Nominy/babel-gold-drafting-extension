@@ -1,13 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  advanceDraftTextOverall,
   advanceL0TimingOverall,
+  DRAFT_STAGE_WEIGHTS_WITH_TEXT,
   draftOverallFraction,
   formatOverallLabel,
   holdOverall,
   modelDownloadFraction,
   overallPercent,
   type DraftStage,
+  type DraftTextOverall,
   type L0TimingOverall,
   type L0TimingProgressPlan
 } from '../src/core/overall-progress';
@@ -16,8 +19,8 @@ import type { LocalInferenceProgress } from '../src/core/types';
 const event = (phase: string, completed: number, total: number, extra: Partial<LocalInferenceProgress> = {}): LocalInferenceProgress =>
   ({ phase, completed, total, ...extra });
 
-/** The local LLM pipeline's event order for two lanes, with per-window/per-row counters that restart. */
-function llmRun(): LocalInferenceProgress[] {
+/** A local pipeline's event order for two lanes, with per-window/per-row counters that restart. */
+function pipelineRun(): LocalInferenceProgress[] {
   const events: LocalInferenceProgress[] = [
     event('waiting-local-pipeline', 0, 1), event('waiting-local-pipeline', 1, 1),
     event('loading-text-decoder', 0, 4, { unit: 'files' }), event('loading-text-decoder', 4, 4, { unit: 'files' }),
@@ -55,27 +58,25 @@ function run(events: readonly LocalInferenceProgress[], plan: L0TimingProgressPl
 }
 
 test('timing overall never decreases across phases, windows, rows, pieces and lanes', () => {
-  for (const textDecoder of ['llm', 'ctc'] as const) {
-    const states = run(llmRun(), { laneCount: 2, textDecoder });
-    let shown = 0;
-    for (const state of states) {
-      if (state.fraction === undefined) continue;
-      assert.ok(state.fraction >= shown, `${textDecoder}: ${state.fraction} fell below ${shown} at "${state.step}"`);
-      shown = state.fraction;
-    }
-    // Every structural transition moves forward: the second lane's encoder, then each lane's rows.
-    const at = (phase: string, lane: string) => states.find((_, index) => {
-      const item = llmRun()[index]!;
-      return item.phase === phase && item.lane === lane;
-    })!.fraction!;
-    assert.ok(at('decoding-audio', 'Speaker 2') > at('decoding-audio', 'Speaker 1'));
-    assert.ok(at('learned-rows', 'Speaker 1') > at('decoding-audio', 'Speaker 2'));
-    assert.ok(at('learned-rows', 'Speaker 2') > at('learned-rows', 'Speaker 1'));
+  const states = run(pipelineRun(), { laneCount: 2 });
+  let shown = 0;
+  for (const state of states) {
+    if (state.fraction === undefined) continue;
+    assert.ok(state.fraction >= shown, `${state.fraction} fell below ${shown} at "${state.step}"`);
+    shown = state.fraction;
   }
+  // Every structural transition moves forward: the second lane's encoder, then each lane's rows.
+  const at = (phase: string, lane: string) => states.find((_, index) => {
+    const item = pipelineRun()[index]!;
+    return item.phase === phase && item.lane === lane;
+  })!.fraction!;
+  assert.ok(at('decoding-audio', 'Speaker 2') > at('decoding-audio', 'Speaker 1'));
+  assert.ok(at('learned-rows', 'Speaker 1') > at('decoding-audio', 'Speaker 2'));
+  assert.ok(at('learned-rows', 'Speaker 2') > at('learned-rows', 'Speaker 1'));
 });
 
 test('timing overall reaches 100% only at completion', () => {
-  const states = run(llmRun(), { laneCount: 2, textDecoder: 'llm' });
+  const states = run(pipelineRun(), { laneCount: 2 });
   const last = states.at(-1)!.fraction!;
   assert.ok(last < 1, 'the last pipeline event still leaves result assembly');
   assert.equal(overallPercent(last), 99);
@@ -84,7 +85,7 @@ test('timing overall reaches 100% only at completion', () => {
 });
 
 test('timing overall is indeterminate through setup, then determinate, then held', () => {
-  const plan: L0TimingProgressPlan = { laneCount: 2, textDecoder: 'llm' };
+  const plan: L0TimingProgressPlan = { laneCount: 2 };
   let state = advanceL0TimingOverall(undefined, event('waiting-local-pipeline', 0, 1), plan);
   assert.equal(state.fraction, undefined);
   assert.equal(state.step, 'waiting for the GPU');
@@ -107,7 +108,7 @@ test('timing overall is indeterminate through setup, then determinate, then held
 });
 
 test('a server-side model download makes the setup share determinate', () => {
-  const plan: L0TimingProgressPlan = { laneCount: 1, textDecoder: 'ctc' };
+  const plan: L0TimingProgressPlan = { laneCount: 1 };
   const half = advanceL0TimingOverall(undefined, event('loading-model', 50, 100, { model: 'bundle-download' }), plan);
   assert.ok(half.fraction! > 0 && half.fraction! < 0.05);
   const encoding = advanceL0TimingOverall(half, event('decoding-audio', 0, 1, { lane: 'A' }), plan);
@@ -116,18 +117,53 @@ test('a server-side model download makes the setup share determinate', () => {
 });
 
 test('row text is placed by row once the lane row count is known', () => {
-  const plan: L0TimingProgressPlan = { laneCount: 1, textDecoder: 'llm' };
+  const plan: L0TimingProgressPlan = { laneCount: 1 };
   let state = advanceL0TimingOverall(undefined, event('learned-edges', 1, 1, { lane: 'A' }), plan);
-  const textStart = advanceL0TimingOverall(state, event('row-llm', 30, 40, { lane: 'A', clip: 1 }), plan).fraction;
+  const textStart = advanceL0TimingOverall(state, event('row-text-decode', 30, 40, { lane: 'A', clip: 1 }), plan).fraction;
   assert.equal(textStart, state.fraction, 'before the row count is known, row decoding holds');
   state = advanceL0TimingOverall(state, event('row-text', 1, 4, { lane: 'A' }), plan);
   const afterRow1 = state.fraction!;
-  state = advanceL0TimingOverall(state, event('row-llm', 20, 40, { lane: 'A', clip: 2 }), plan);
+  state = advanceL0TimingOverall(state, event('row-text-decode', 20, 40, { lane: 'A', clip: 2 }), plan);
   assert.ok(state.fraction! > afterRow1);
   assert.equal(state.step, 'decoding');
   const midRow2 = state.fraction!;
   state = advanceL0TimingOverall(state, event('row-text', 2, 4, { lane: 'A' }), plan);
   assert.ok(state.fraction! > midRow2);
+});
+
+function runDraftText(events: readonly LocalInferenceProgress[], laneCount: number): DraftTextOverall[] {
+  const states: DraftTextOverall[] = [];
+  let state: DraftTextOverall | undefined;
+  for (const item of events) states.push(state = advanceDraftTextOverall(state, item, laneCount));
+  return states;
+}
+
+test('draft text with retained encoder state is row text only, placed by LLM row tokens', () => {
+  let state = advanceDraftTextOverall(undefined, event('loading-text-decoder', 0, 4, { unit: 'files' }), 1);
+  assert.equal(state.fraction, undefined);
+  assert.equal(state.step, 'loading the text model');
+  state = advanceDraftTextOverall(state, event('row-text', 0, 4, { lane: 'A' }), 1);
+  assert.equal(state.fraction, 0, 'no encoder pass: the first row starts the pass');
+  assert.equal(state.reencoding, false);
+  state = advanceDraftTextOverall(state, event('row-llm', 20, 40, { lane: 'A', clip: 1 }), 1);
+  assert.equal(state.fraction, 0.125);
+  assert.equal(state.step, 'writing text');
+  state = advanceDraftTextOverall(state, event('row-llm', 40, 40, { lane: 'A', clip: 4 }), 1);
+  assert.equal(state.fraction, 1);
+});
+
+test('draft text that re-encodes gives the encoder its share and never decreases', () => {
+  const states = runDraftText(pipelineRun(), 2);
+  let shown = 0;
+  for (const state of states) {
+    if (state.fraction === undefined) continue;
+    assert.ok(state.fraction >= shown, `${state.fraction} fell below ${shown} at "${state.step}"`);
+    shown = state.fraction;
+  }
+  const firstRow = states.find((_, index) => pipelineRun()[index]!.phase === 'row-llm')!;
+  assert.equal(firstRow.reencoding, true);
+  assert.ok(firstRow.fraction! > 0.19, 'the encoder pass and segmentation came first');
+  assert.ok(states.at(-1)!.fraction! > 0.99);
 });
 
 test('draft overall advances through its stages and stays below 100% while in progress', () => {
@@ -142,6 +178,15 @@ test('draft overall advances through its stages and stays below 100% while in pr
   assert.equal(draftOverallFraction(['timestamps', 'drafting', 'writing'], 'refining', 0.5), undefined);
   // A retried refinement is its own operation: its bar starts again at zero.
   assert.equal(draftOverallFraction(['refining'], 'refining', 0), 0);
+});
+
+test('drafting is a substantial share while Local draft text still has to be prepared', () => {
+  const stages: DraftStage[] = ['timestamps', 'drafting', 'writing'];
+  const prepared = draftOverallFraction(stages, 'writing', 0)! - draftOverallFraction(stages, 'drafting', 0)!;
+  const unprepared = draftOverallFraction(stages, 'writing', 0, DRAFT_STAGE_WEIGHTS_WITH_TEXT)! -
+    draftOverallFraction(stages, 'drafting', 0, DRAFT_STAGE_WEIGHTS_WITH_TEXT)!;
+  assert.ok(prepared < 0.1);
+  assert.ok(unprepared > 0.5);
 });
 
 test('model download is one byte-weighted bar that leaves finishing for completion', () => {

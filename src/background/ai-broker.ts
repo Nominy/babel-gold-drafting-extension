@@ -1,6 +1,8 @@
-import './local-model-offscreen';
+import { getBackgroundVolunteerStatus } from './local-model-offscreen';
 import './l0-timing-token';
 import './error-task-broker';
+import { createCommunityCenter } from './community-center';
+import { isCommunityEnvelope, parseCommunityRequest, type CommunityFailureResponse } from '../core/community-protocol';
 import {
   AI_BROKER_EXTERNAL_MESSAGE_TYPE,
   AI_BROKER_INTERNAL_MESSAGE_TYPE,
@@ -14,7 +16,7 @@ import {
   type AiBrokerResponse
 } from '../core/ai-broker-protocol';
 import { getLocalModelStatus, getCachedBundleDescriptor, type LocalModelStatus } from '../core/local-model-bundle';
-import { isBrowserLocalMode, LOCAL_MODEL_BASE_URL, loadSettings } from '../core/settings';
+import { IS_DEV_LOCAL_MODEL, isBrowserLocalMode, LOCAL_MODEL_BASE_URL, loadSettings, saveSettings } from '../core/settings';
 import { isOpenLocalModelOptionsMessage } from '../core/local-model-suggestion-protocol';
 import type { ExtensionSettings } from '../core/types';
 
@@ -293,6 +295,23 @@ async function handleBrokerPortRequest(
   forwardPortToTab(admission.tabId, request, admission.fallbackAllowed, port);
 }
 
+const communityCenter = createCommunityCenter({
+  version: globalThis.chrome?.runtime?.getManifest?.()?.version ?? '',
+  volunteeringAvailable: !IS_DEV_LOCAL_MODEL,
+  loadSettings,
+  saveSettings,
+  getModelStatus: () => getLocalModelStatus(LOCAL_MODEL_BASE_URL),
+  getVolunteerStatus: getBackgroundVolunteerStatus,
+  hasHostPermission: async (url) => {
+    const permissions = globalThis.chrome?.permissions;
+    if (typeof permissions?.contains !== 'function') return true;
+    return permissions.contains({ origins: [`${new URL(url).origin}/*`] });
+  },
+  openOptionsPage: () => chrome.runtime.openOptionsPage(),
+  fetch: (input, init) => globalThis.fetch(input, init),
+  now: () => Date.now()
+});
+
 const externalMessageHandler = globalThis.chrome?.runtime?.onMessageExternal;
 globalThis.chrome?.runtime?.onInstalled?.addListener(() => {
   void (async () => {
@@ -305,6 +324,18 @@ globalThis.chrome?.runtime?.onInstalled?.addListener(() => {
 });
 if (externalMessageHandler && typeof externalMessageHandler.addListener === 'function') {
   externalMessageHandler.addListener((message, sender, sendResponse) => {
+    if (isCommunityEnvelope(message)) {
+      const request = parseCommunityRequest(message);
+      if (!request) {
+        const invalid: CommunityFailureResponse = { ok: false, error: 'Gold не понял этот запрос. Обновите Babel Helper и попробуйте снова.' };
+        sendResponse(invalid);
+        return false;
+      }
+      void communityCenter.handle(request)
+        .then(sendResponse)
+        .catch(() => sendResponse({ ok: false, error: 'Gold сейчас не смог это сделать. Попробуйте ещё раз через минуту.' } satisfies CommunityFailureResponse));
+      return true;
+    }
     if (!isBrokerRequest(message)) {
       return false;
     }
@@ -324,6 +355,13 @@ if (externalConnectHandler && typeof externalConnectHandler.addListener === 'fun
     }
 
     port.onMessage.addListener((message: unknown) => {
+      if (isCommunityEnvelope(message)) {
+        postPortMessage(port, {
+          type: 'error',
+          response: unavailable('unsupported-operation', 'Центр сообщества отправляет запросы к Gold отдельными сообщениями. Обновите Babel Helper.', false)
+        });
+        return;
+      }
       if (!isBrokerRequest(message)) {
         postPortMessage(port, {
           type: 'error',

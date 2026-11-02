@@ -130,6 +130,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
   const enhancementRemoteSettings = requireElement<HTMLElement>('[data-role="enhancement-remote-settings"]');
   const volunteerInferenceEnabledInput = requireElement<HTMLInputElement>('#volunteerInferenceEnabled');
   const localTextDecoderSelect = requireElement<HTMLSelectElement>('#localTextDecoder');
+  const prepareDraftTextInput = requireElement<HTMLInputElement>('#prepareDraftText');
   const volunteerLabel = document.querySelector<HTMLElement>('[data-role="volunteer-label"]');
   const volunteerDescription = document.querySelector<HTMLElement>('[data-role="volunteer-description"]');
   if (volunteerLabel) volunteerLabel.textContent = "Lend my GPU to other users";
@@ -240,6 +241,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     audioEnhancementBaseUrlInput.value = settings.audioEnhancementBaseUrl;
     volunteerInferenceEnabledInput.checked = settings.volunteerInferenceEnabled;
     localTextDecoderSelect.value = settings.localTextDecoder;
+    prepareDraftTextInput.checked = settings.prepareDraftText;
   };
   let persistedSettings = await loadSettings();
   const refreshVolunteerStatus = async (): Promise<void> => {
@@ -511,7 +513,8 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
       volunteerInferenceEnabled: IS_DEV_LOCAL_MODEL
         ? persistedSettings.volunteerInferenceEnabled
         : volunteerInferenceEnabledInput.checked,
-      localTextDecoder: localTextDecoderSelect.value
+      localTextDecoder: localTextDecoderSelect.value,
+      prepareDraftText: prepareDraftTextInput.checked
     };
     const requestRemoteAccess = async (): Promise<void> => {
       if (settingsToSave.executionLocation === 'remote') {

@@ -6,9 +6,15 @@ import { joinL0CreatedRows } from '../core/l0-created-row-matcher';
 import { assessAudioCaptureForDrafting, type AudioCaptureIssue } from '../core/audio-capture-guard';
 import { captureAudioTracksForDrafting, isAudioSelectionReady, waitForAudioSelection } from '../core/audio-cues';
 import { isBrowserLocalMode, loadSettings, PRIVATE_LOCAL_VALIDATION_NOTICE } from '../core/settings';
-import { draftOverallFraction, formatOverallLabel, holdOverall, overallPercent, type DraftStage } from '../core/overall-progress';
+import {
+  advanceDraftTextOverall, DRAFT_STAGE_WEIGHTS, DRAFT_STAGE_WEIGHTS_WITH_TEXT, draftOverallFraction, formatOverallLabel,
+  holdOverall, overallPercent, type DraftStage, type DraftStageWeights, type DraftTextOverall
+} from '../core/overall-progress';
 import { applyDraftRows, buildCanonicalTaskIdentity, buildDiffPreviewItems, captureTranscriptJob, readTranscriptTaskIdentity, removeWordFinalEllipsis, restoreCapturedRows } from '../core/transcript';
-import { generateCurrentLocalL0Draft, getCurrentL0TimingGeneration, waitForCurrentL0Timing } from './l0-timing-service';
+import {
+  captureCurrentOriginalAudio, generateCurrentLocalL0Draft, getCurrentL0TimingGeneration, isCurrentLocalDraftTextReady, waitForCurrentL0Timing,
+  type DraftTextOptions
+} from './l0-timing-service';
 import {
   getL0TimingAvailability,
   requestL0TimingRegeneration,
@@ -50,11 +56,12 @@ const DEFAULT_L0_DRAFT_GENERATORS: L0DraftGenerators = {
 export function generateConfiguredL0Draft(
   settings: ExtensionSettings,
   job: TranscriptJob,
-  generators: L0DraftGenerators = DEFAULT_L0_DRAFT_GENERATORS
+  generators: L0DraftGenerators = DEFAULT_L0_DRAFT_GENERATORS,
+  draftText?: Omit<DraftTextOptions, 'refresh'>
 ) {
   return isBrowserLocalMode(settings)
-    ? generators.local(settings, job)
-    : generators.remote(settings, job);
+    ? generators.local(settings, job, draftText)
+    : generators.remote(settings, job, captureCurrentOriginalAudio);
 }
 
 
@@ -175,8 +182,10 @@ export class DraftingOverlayController {
   private streamedSummary: DraftSummary | null = null;
   private streamedCompletedRows = 0;
   private streamedTotalRows = 0;
-  /** The current draft operation's stages and its monotonic overall value (undefined while indeterminate). */
-  private draftProgress: { stages: readonly DraftStage[]; fraction?: number; timingTaskId?: string; timingAction?: string } | null = null;
+  /** The current draft operation's stages, their weights and its monotonic overall value (undefined while indeterminate). */
+  private draftProgress: {
+    stages: readonly DraftStage[]; weights: DraftStageWeights; fraction?: number; timingTaskId?: string; timingAction?: string;
+  } | null = null;
   private activeDraftLabel = 'Draft';
   private busy = false;
   private draftAbort: AbortController | null = null;
@@ -398,9 +407,12 @@ export class DraftingOverlayController {
     if (retry) retry.hidden = status !== 'unavailable';
   }
 
-  /** Starts a new draft operation: its bar is indeterminate until the first stage reports a value. */
-  private beginDraftProgress(stages: readonly DraftStage[]): void {
-    this.draftProgress = { stages };
+  /**
+   * Starts a new draft operation: its bar is indeterminate until the first stage reports a value. `weights` size the
+   * stages; a Local Draft whose text is not prepared yet runs the draft-text pass inside 'drafting'.
+   */
+  private beginDraftProgress(stages: readonly DraftStage[], weights: DraftStageWeights = DRAFT_STAGE_WEIGHTS): void {
+    this.draftProgress = { stages, weights };
     const activity = this.overlay?.querySelector<HTMLElement>('.bgd-activity');
     if (activity) renderProgressBar(activity, undefined, this.statusEl?.textContent ?? '');
   }
@@ -409,7 +421,7 @@ export class DraftingOverlayController {
   private advanceDraft(stage: DraftStage, stageFraction: number | undefined, action: string, step = ''): void {
     const draft = this.draftProgress;
     if (draft) {
-      const next = stageFraction === undefined ? undefined : draftOverallFraction(draft.stages, stage, stageFraction);
+      const next = stageFraction === undefined ? undefined : draftOverallFraction(draft.stages, stage, stageFraction, draft.weights);
       draft.fraction = holdOverall(draft.fraction, next);
       if (stage !== 'timestamps') {
         draft.timingTaskId = undefined;
@@ -877,7 +889,8 @@ export class DraftingOverlayController {
       this.streamedTotalRows = capturedJob.rows.length;
       this.beginDraftProgress(shouldRunGoldLlmAfterL0(settings)
         ? ['timestamps', 'drafting', 'writing', 'refining']
-        : ['timestamps', 'drafting', 'writing']);
+        : ['timestamps', 'drafting', 'writing'],
+      isCurrentLocalDraftTextReady(settings, capturedJob) ? DRAFT_STAGE_WEIGHTS : DRAFT_STAGE_WEIGHTS_WITH_TEXT);
       this.render();
 
       this.activeDraftLabel = isBrowserLocalMode(settings)
@@ -975,7 +988,20 @@ export class DraftingOverlayController {
     const timingGeneration = getCurrentL0TimingGeneration();
     await this.requireCurrentDraft(capturedJob, settings, timingGeneration);
     this.advanceDraft('drafting', 0, 'Drafting');
-    const generated = await generateConfiguredL0Draft(settings, capturedJob);
+    // A Local LLM Draft first waits for (or runs) the draft-text pass; its rows drive the drafting share of the bar.
+    const laneCount = Math.min(2, Math.max(1,
+      new Set(capturedJob.rows.map(row => row.speakerKey.trim().toLocaleLowerCase()).filter(Boolean)).size));
+    let draftText: DraftTextOverall | undefined;
+    const generated = await generateConfiguredL0Draft(settings, capturedJob, undefined, {
+      signal: this.draftAbort?.signal,
+      onProgress: progress => {
+        if (capturedJob !== this.state.capturedJob) return;
+        draftText = advanceDraftTextOverall(draftText, progress, laneCount);
+        // Rendering the prepared rows is the small remainder of the stage.
+        this.advanceDraft('drafting', draftText.fraction === undefined ? undefined : 0.95 * draftText.fraction,
+          'Writing Draft text', draftText.step);
+      }
+    });
     // LLM rows stay verbatim (the A/B that chose the LLM judged its raw output); CTC rows keep the ellipsis rule.
     const textModel = generated.models.e2e;
     const llmText = typeof textModel === 'object' && textModel !== null && 'llm' in textModel && textModel.llm === true;

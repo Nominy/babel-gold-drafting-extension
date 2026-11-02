@@ -139,7 +139,7 @@ export async function transcribeErrorTaskClip(options: {
   let parsed;
   try {
     parsed = parseL0TimingResponse(payload, taskId);
-    assertRemoteModelResult(parsed.models, capability);
+    assertRemoteModelResult(parsed.models, capability, false);
   } catch {
     throw new ErrorTaskError('invalid-provider-response', 'Remote ASR returned an incompatible model or invalid clip identity/timings.');
   }
