@@ -58,7 +58,7 @@ function run(script, args = []) { execFileSync(process.execPath, [path.join(root
 run('esbuild.config.mjs');
 run('scripts/pack.mjs', ['--no-build']);
 run('scripts/build-inference-backend.mjs');
-const enhancement = JSON.parse(await readFile(path.join(root, 'src/core/audio-enhancement-webgpu-model.json'), 'utf8'));
+const enhancement = JSON.parse(await readFile(new URL(import.meta.resolve('@nominy/babel-zipenhancer/descriptor')), 'utf8'));
 if (['id', 'sha256', 'sourceGraphSha256'].some(key => backendEvidence.health.enhancement[key] !== enhancement[key])) {
   throw new Error('Backend enhancement evidence does not match the packaged ZipEnhancer artifact.');
 }

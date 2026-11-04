@@ -405,7 +405,7 @@ Helper owns the native strength slider and Original/Enhanced mixing. Drafting, s
 
 `audio-enhancement-cache.ts` retains one enhanced pair in extension-origin IndexedDB (`babel-gold-drafting-audio-enhancement`, store `current`, key `pair`). Identity binds the plan, weights, runtime/kernel/DSP implementation and sorted recording-ID/source-SHA pairs, independent of review action or transcript edits. Selection atomically replaces an old pair with a byte-free reservation; both verified WAVs commit only while its nonce remains current. Late results cannot repopulate an evicted pair. Hits verify clocks/digests, restore current request order/labels, and skip decoded-PCM allocation, GPU setup, and inference. Browser eviction is a cache miss; database/quota errors do not turn valid enhancement into failure, and model errors are never replaced by cache success.
 
-Model provenance/license remain in `models/zipenhancer.NOTICE` and `.LICENSE`. The original ONNX and `audio-enhancement-model.json` remain source/export references, not shipped inference assets. `scripts/export-zipenhancer-webgpu.py` exports the primary FP32 plan under the normal asset names. Export/build/runtime guards reject half tensors and casts, including nested fused steps. `scripts/zip-webgpu-artifact.mjs` authenticates the primary plan/weights and binds them, the exporter, builder and runtime implementation into `audio-enhancement-webgpu-model.json`. A changed artifact invalidates the one-pair cache and changes the advertised swarm capability.
+`@nominy/babel-zipenhancer` owns the static engine, injected DSP pipeline, FP32 guards, model descriptors, plan/weights, original exporter ONNX, and `models/zipenhancer.NOTICE`/`.LICENSE`. Its `tools/export-zipenhancer-webgpu.py` exports the primary FP32 plan; `build/zip-webgpu-artifact.mjs` authenticates checkpoint, graph, ABI and weights and fingerprints package implementation plus consumed core/ORT sources, never Gold UI/product files or the generated descriptor itself. Gold copies package-owned assets and imports `/descriptor`; Chrome worker URLs, one-pair IndexedDB cache, settings, remote routing and volunteer glue remain here. A changed artifact invalidates the one-pair cache and changes advertised swarm capability.
 
 The fixed `[1, 201, 641]` engine reuses pinned ORT WGSL operators without a WASM session. It retains 24 tiled relative-attention consumers, 40 exact source-DAG Swoosh fusions, shape/uniform specialization and lifetime-checked activation-buffer reuse. Every learned floating-point tensor, intermediate and operator uses FP32; integer/boolean metadata remains typed. No low-rank compression or retraining is selected. Fusion provenance accounts for all 2,115 original GPU nodes; every window must observe all selected compute groups, not fabricated per-source dispatch events.
 
@@ -442,15 +442,16 @@ The 0.2.45 cold/warm WAVs were identical, with relative waveform RMSE 0.0853% / 
 Optional `--capture` also passed distinct-input replay and full-wave checks, but measured only 7.03–7.07 s warm. It remains off in production: that small sample does not justify the extra replay state. **Native CUDA's 1.971 s is not the browser result.** The tested browser exposes FP16/subgroups/timestamps but no matrix/tensor-core API; the portable WGSL attention implementation does not execute CUDA WMMA.
 
 ```powershell
-python scripts/export-zipenhancer-webgpu.py --precision mixed-float16 --out-dir models
-node scripts/benchmark-zipenhancer-webgpu.mjs --plan models/zipenhancer-webgpu.plan.json --out PRIVATE_NEW_DIR --runs 3 --executable PATH_TO_CHROME
+$zip = '../../shared/babel-inference/packages/babel-zipenhancer'
+python "$zip/tools/export-zipenhancer-webgpu.py" --precision float32 --out-dir "$zip/models"
+node "$zip/bench/benchmark-zipenhancer-webgpu.mjs" --plan "$zip/models/zipenhancer-webgpu.plan.json" --audio PRIVATE_LANE1 --audio PRIVATE_LANE2 --reference PRIVATE_REFERENCE1 --reference PRIVATE_REFERENCE2 --out PRIVATE_NEW_DIR --runs 3 --executable PATH_TO_CHROME
 ```
 
 Use the existing Python environment with ONNX/ONNX Runtime for export. The benchmark serves only loopback assets, runs real hardware WebGPU, records full-window dispatch proofs and both WAVs, and uploads artifacts in verified 4 MiB chunks. Keep recording-derived artifacts private. Local evidence: `D:/babel_experiment_runs/zipenhancer-webgpu-port-20261009`.
 
 The reconstructed editor smoke used the actual packaged Gold/Helper bundles: automatic replacement matched the benchmark WAV hashes, Original switching restored exact source hashes, both lanes played, native S split 20 rows into 21, and timed ghost-cursor projection survived Original/Enhanced switching using the retained deployed timing fixture. Reload restored the cached pair in 2.32 s from navigation, with cache-hit progress and no enhancement windows.
 
-The older `profile-zip-kernels.mjs` / `watch-zip-kernel-profile.mjs` tools remain explicit original-ONNX kernel comparisons, not the new engine benchmark. Their default graph now comes from the retained source `models/zipenhancer.onnx`, which is no longer copied into the extension distribution.
+The package's `bench/profile-zip-kernels.mjs` / `bench/watch-zip-kernel-profile.mjs` remain explicit original-ONNX kernel comparisons, not the new engine benchmark. Their default graph comes from the package-owned `models/zipenhancer.onnx`, which is not copied into the extension distribution. All private audio/reference/checkpoint/package paths are explicit CLI inputs; native scripts and their adjacent optimization helpers live together under `tools/`. Historical measurements below do not verify the extracted package.
 
 ### GPU swarm fallback and privacy
 
@@ -477,14 +478,15 @@ Acceptance includes real reconstructed-editor inference with only Gold and Helpe
 
 ### Native CUDA speed experiments (not the extension runtime)
 
-`scripts/benchmark-zipenhancer-native.py` benchmarks the original verified checkpoint in PyTorch/CUDA. It does not replace Gold's WebGPU model, start a native inference service, or change the browser audio/cache path. The target is one warm second for **both complete 63.63-second recordings**, without an output-cache hit. Original four-second windows, three-second stride, per-lane normalization and output clocks are retained.
+The shared package's `tools/benchmark-zipenhancer-native.py` benchmarks the original verified checkpoint in PyTorch/CUDA. It does not replace Gold's WebGPU model, start a native inference service, or change the browser audio/cache path. The target is one warm second for **both complete 63.63-second recordings**, without an output-cache hit. Original four-second windows, three-second stride, per-lane normalization and output clocks are retained.
 
 Run from the workspace root using the existing CUDA environment and private reference packages:
 
 ```powershell
 $env:TORCHINDUCTOR_USE_STATIC_CUDA_LAUNCHER = '0'
-../babel_experiment/.venv-gigaam/Scripts/python.exe drafting/gold-drafting-extension/scripts/benchmark-zipenhancer-native.py --candidate autocastfp16 --batch-size 1 --compile --cuda-graph --fp16-residuals --repeats 5 --baseline-dir D:/babel_experiment_runs/zipenhancer-native-speed-20261009/baseline-v6 --out D:/babel_experiment_runs/zipenhancer-native-speed-20261009
-node drafting/gold-drafting-extension/scripts/watch-zip-native-bench.mjs D:/babel_experiment_runs/zipenhancer-native-speed-20261009 53927
+$zip = 'shared/babel-inference/packages/babel-zipenhancer'
+python "$zip/tools/benchmark-zipenhancer-native.py" --reference-root PRIVATE_CHECKPOINT_DIR --packages PRIVATE_MODELSCOPE_PACKAGES --audio PRIVATE_LANE1 --audio PRIVATE_LANE2 --browser-wav PRIVATE_REFERENCE1 --browser-wav PRIVATE_REFERENCE2 --candidate autocastfp16 --batch-size 1 --compile --cuda-graph --fp16-residuals --repeats 5 --baseline-dir PRIVATE_BASELINE_DIR --out PRIVATE_RUN_DIR
+node "$zip/bench/watch-zip-native-bench.mjs" PRIVATE_RUN_DIR 53927
 ```
 
 The launcher switch selects Triton's supported CUDA launcher; the installed PyTorch 2.9.1 Windows static launcher raised `OverflowError: Python int too large to convert to C long` in some compiled/captured variants. This is not a CPU fallback or a precision change. Compile/capture setup is reported separately and took several minutes for new graphs; warm timings must not be presented as first-use latency.
@@ -505,7 +507,7 @@ With ORT 1.23.2, verbose construction explicitly reported no CUDA kernel for `/m
 Build with CUDA 12.8 for the tested SM120 device from a compatible x64 Visual C++ developer environment (v142 was used):
 
 ```powershell
-nvcc -std=c++17 -O3 -arch=sm_120 -lineinfo --shared -Xcompiler /MT drafting/gold-drafting-extension/scripts/zipenhancer_tiled_attention.cu -o D:/babel_experiment_runs/zipenhancer-native-speed-20261009/zipenhancer_tiled_attention-final.dll
+nvcc -std=c++17 -O3 -arch=sm_120 -lineinfo --shared -Xcompiler /MT shared/babel-inference/packages/babel-zipenhancer/tools/zipenhancer_tiled_attention.cu -o PRIVATE_RUN_DIR/zipenhancer_tiled_attention-final.dll
 ```
 
 Add `--tiled-attention-library D:/babel_experiment_runs/zipenhancer-native-speed-20261009/zipenhancer_tiled_attention-final.dll` to the native benchmark command above. Initial compilation/capture is excluded from warm timing and remains expensive. Five final full-pair warm runs measured 1.927–2.012 s, median 1.971 s, with approximately 0.090%/0.102% waveform relative RMSE versus native FP32. PyTorch-tracked peak allocated tensor memory fell from about 1.37 GB to 0.16 GB. Twenty deterministic head/batch/sequence-tail cases and CUDA graph replay were exercised. Larger query tiles and SFU exponentials did not improve the result and are not selected; batch four was slower at about 2.12 s.
@@ -854,7 +856,7 @@ Browser checks use the [shared browser setup](../../shared/babel-extension-platf
 Model-authoring FP32 export guards (in the existing Python/ONNX export environment):
 
 ```sh
-python tests/zipenhancer_precision_policy_test.py
+python ../../shared/babel-inference/packages/babel-zipenhancer/test/zipenhancer_precision_policy_test.py
 ```
 
 

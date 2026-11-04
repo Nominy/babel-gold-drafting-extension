@@ -1,14 +1,16 @@
 import type { AudioEnhancementCacheStatus, AudioEnhancementProgress, AudioEnhancementTrackMetadata } from '@nominy/babel-babel-runtime';
-import modelArtifact from './audio-enhancement-webgpu-model.json';
-import type { ZipWebGpuEngine } from './zipenhancer-webgpu';
-import type { ZipWebGpuPlan } from './zipenhancer-webgpu-plan';
+import modelArtifact from '@nominy/babel-zipenhancer/descriptor';
+import type { ZipWebGpuEngine } from '@nominy/babel-zipenhancer/runtime';
+import type { ZipWebGpuPlan } from '@nominy/babel-zipenhancer/plan';
+import type { ZipWebGpuArtifactMetadata as ZipModelArtifact } from '@nominy/babel-zipenhancer/assets';
+import { assertZipWebGpuRuntimePrecision } from '@nominy/babel-zipenhancer/validation';
 import { enhanceAudioThroughSwarm } from './audio-enhancement-swarm';
 import type { EnhancementModelDescriptor } from './audio-enhancement-swarm-protocol';
 import { selectZipEnhancementBackend } from './audio-enhancement-backend';
 import type { ZipEnhancementBackend } from './audio-enhancement-backend';
 import { LOCAL_MODEL_AUDIO_CHUNK_BYTES } from './local-model-offscreen-protocol';
 import { decodeEnhancementWav, ZIP_BINS } from '@nominy/babel-inference-core/enhancement-dsp';
-import { enhanceZipSamplesInWorker } from './audio-enhancement-pipeline';
+import { enhanceZipSamplesInWorker } from '@nominy/babel-zipenhancer/pipeline';
 import { createPackagedZipDspWorker } from './packaged-workers';
 import { throwIfZipCancelled, ZipDspWorkerClient } from '@nominy/babel-inference-core/enhancement-worker-client';
 import { runExclusiveGpuInference } from '@nominy/babel-ort-webgpu/queue';
@@ -19,27 +21,6 @@ import type { AudioEnhancementPairCache, PreparedEnhancementSource } from './aud
 const MODEL_IDLE_MS = 2 * 60 * 1000;
 const INPUT_FRAMES = 641;
 const TENSOR_ELEMENTS = ZIP_BINS * INPUT_FRAMES;
-interface ZipModelArtifact {
-  planSha256: string;
-  weightsSha256: string;
-  weightsByteLength: number;
-  planPath: string;
-  weightsPath: string;
-  precision: 'float32';
-  id: string;
-  sha256: string;
-  checkpointSha256: string;
-  sourceGraphSha256: string;
-  kernelAbi: string;
-  sampleRate: number;
-  fftSize: number;
-  hopSize: number;
-  winSize: number;
-  compressFactor: number;
-  chunkSeconds: number;
-  strideSeconds: number;
-  inputFrames: number;
-}
 export interface EnhancedAudioTrack {
   metadata: AudioEnhancementTrackMetadata;
   bytes: Uint8Array<ArrayBuffer>;
@@ -77,13 +58,6 @@ export function getAudioEnhancementModel(): EnhancementModelDescriptor {
   return { id: metadata.id, sha256: metadata.sha256, sourceGraphSha256: metadata.sourceGraphSha256 };
 }
 
-function containsFloat16(value: unknown): boolean {
-  if (!value || typeof value !== 'object') return false;
-  if (Array.isArray(value)) return value.some(containsFloat16);
-  const record = value as Record<string, unknown>;
-  return record.dataType === 10 || record.outputType === 10 || record.to === 10 ||
-    Object.values(record).some(containsFloat16);
-}
 
 
 async function initialize(
@@ -101,9 +75,7 @@ async function initialize(
   throwIfZipCancelled(signal);
   if (weightsBytes.byteLength !== metadata.weightsByteLength) throw new Error('ZipEnhancer browser asset length mismatch.');
   const plan = JSON.parse(new TextDecoder().decode(planBytes)) as ZipWebGpuPlan;
-  if (plan.precision !== 'float32' || containsFloat16(plan.tensors) || containsFloat16(plan.nodes)) {
-    throw new Error('The primary ZipEnhancer browser plan must use float32 tensors and casts exclusively.');
-  }
+  assertZipWebGpuRuntimePrecision(plan);
   if (plan.precision !== metadata.precision || plan.kernelAbi !== metadata.kernelAbi ||
       plan.weights.byteLength !== metadata.weightsByteLength ||
       plan.weights.file !== metadata.weightsPath.slice('models/'.length)) {
@@ -111,7 +83,7 @@ async function initialize(
   }
   // Platform-specific import: JSEP evaluates browser-only GPU APIs, unavailable
   // to GPU-ineligible browsers and Node offscreen-host tests. Cache hits never load it.
-  const { createZipWebGpuEngine } = await import('./zipenhancer-webgpu');
+  const { createZipWebGpuEngine } = await import('@nominy/babel-zipenhancer/runtime');
   throwIfZipCancelled(signal);
   return { engine: await createZipWebGpuEngine(plan, new Uint8Array(weightsBytes), { adapter: selection.adapter }) };
 }

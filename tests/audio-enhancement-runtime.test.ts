@@ -6,12 +6,12 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { IDBFactory } from 'fake-indexeddb';
-import modelArtifact from '../src/core/audio-enhancement-webgpu-model.json';
+import modelArtifact from '@nominy/babel-zipenhancer/descriptor';
 import { enhancementSha256 } from '../src/core/audio-enhancement-cache';
 import { encodeEnhancementWav, readEnhancementWavHeader } from '@nominy/babel-inference-core/enhancement-dsp';
 import { createZipDspWorkerHandler } from '@nominy/babel-inference-core/enhancement-worker';
 import type { ZipDspRequest, ZipDspWorkerPort } from '@nominy/babel-inference-core/enhancement-worker-protocol';
-import type { ZipWebGpuEngine } from '../src/core/zipenhancer-webgpu';
+import type { ZipWebGpuEngine } from '@nominy/babel-zipenhancer/runtime';
 import type { AudioEnhancementProgress } from '@nominy/babel-babel-runtime';
 import type * as EnhancementRuntime from '../src/core/audio-enhancement-runtime';
 import {
@@ -59,7 +59,7 @@ function compiledRuntime(): Promise<string> {
     await build({ entryPoints: [fileURLToPath(new URL('../src/core/audio-enhancement-runtime.ts', import.meta.url))],
       outfile, bundle: true, platform: 'node', format: 'esm', target: 'node22', logLevel: 'silent', plugins: [{
         name: 'controlled-neural-boundary', setup(builder) {
-          builder.onResolve({ filter: /^\.\/zipenhancer-webgpu$/ }, () => ({ path: 'engine', namespace: 'controlled-neural-boundary' }));
+          builder.onResolve({ filter: /^@nominy\/babel-zipenhancer\/runtime$/ }, () => ({ path: 'engine', namespace: 'controlled-neural-boundary' }));
           builder.onLoad({ filter: /.*/, namespace: 'controlled-neural-boundary' }, () => ({
             contents: `const fixture = ${fixtureLookup};\nexport const createZipWebGpuEngine = (...args) => fixture.createEngine(...args);`, loader: 'js'
           }));

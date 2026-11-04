@@ -3,7 +3,7 @@
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { collectFiles, packExtension } from '@nominy/babel-extension-build';
-import { zipWebGpuAssets } from './zip-webgpu-artifact.mjs';
+import { zipWebGpuAssets } from '@nominy/babel-zipenhancer/assets';
 
 const ROOT = resolve(import.meta.dirname, '..');
 if (process.env.BABEL_DEV_LOCAL_MODEL_URL?.trim()) {

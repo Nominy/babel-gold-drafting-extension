@@ -17,7 +17,7 @@ for (let index = 2; index < process.argv.length; index += 2) {
   else throw new Error(`Unknown argument ${key}`);
 }
 if (!coordinator || !out || audio.length !== 2) throw new Error('Supply --coordinator URL --audio WAV --audio WAV --out NEW_PRIVATE_DIRECTORY');
-const artifact = JSON.parse(await readFile(new URL('../src/core/audio-enhancement-webgpu-model.json', import.meta.url), 'utf8'));
+const artifact = JSON.parse(await readFile(new URL(import.meta.resolve('@nominy/babel-zipenhancer/descriptor')), 'utf8'));
 const model = parseEnhancementModel({ id: artifact.id, sha256: artifact.sha256, sourceGraphSha256: artifact.sourceGraphSha256 });
 const sources: PreparedEnhancementSource[] = await Promise.all(audio.map(async (file, index) => {
   const bytes = Uint8Array.from(await readFile(file)).buffer;

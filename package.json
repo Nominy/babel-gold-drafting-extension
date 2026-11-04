@@ -43,6 +43,7 @@
     "@nominy/babel-extension-frontend": "file:../../shared/babel-extension-platform/packages/babel-extension-frontend",
     "@nominy/babel-inference-core": "file:../../shared/babel-inference/packages/babel-inference-core",
     "@nominy/babel-ort-webgpu": "file:../../shared/babel-inference/packages/babel-ort-webgpu",
-    "@nominy/babel-lfm3": "file:../../shared/babel-inference/packages/babel-lfm3"
+    "@nominy/babel-lfm3": "file:../../shared/babel-inference/packages/babel-lfm3",
+    "@nominy/babel-zipenhancer": "file:../../shared/babel-inference/packages/babel-zipenhancer"
   }
 }

@@ -6,7 +6,7 @@ import { openBuildCache, pruneDirectory, uncachedBuildInputs } from './scripts/b
 import { inferenceRuntimeBuildOptions } from './scripts/inference-runtime-build.mjs';
 import { ortRuntimeAssetNames, resolveOrtRuntimeAsset } from '@nominy/babel-ort-webgpu/assets';
 import { ortLfm3RuntimeAssets, ortLfm3RuntimeAssetNames } from '@nominy/babel-lfm3/assets';
-import { prepareZipWebGpuArtifact, zipWebGpuAssets } from './scripts/zip-webgpu-artifact.mjs';
+import { prepareZipWebGpuArtifact, resolveZipWebGpuAsset, zipWebGpuAssets } from '@nominy/babel-zipenhancer/assets';
 import { inferenceSourceIdentityPlugin } from './scripts/inference-source-identity.mjs';
 
 const watch = process.argv.includes('--watch');
@@ -37,7 +37,7 @@ const ortLfm3RuntimeOutputDir = path.join(rootDir, 'dist/vendor/ort-lfm3');
 
 async function prepareExtensionAssets() {
   const inputs = dev ? await openBuildCache(rootDir) : uncachedBuildInputs;
-  await prepareZipWebGpuArtifact(rootDir, inputs);
+  await prepareZipWebGpuArtifact(inputs);
   await Promise.all([
     pruneDirectory(ortRuntimeOutputDir, ortRuntimeAssetNames),
     pruneDirectory(ortLfm3RuntimeOutputDir, ortLfm3RuntimeAssetNames),
@@ -48,7 +48,7 @@ async function prepareExtensionAssets() {
   await Promise.all([
     inputs.copy(offscreenPageSourcePath, offscreenPageOutputPath),
     ...zipWebGpuAssets.map((name) =>
-      inputs.copy(path.join(rootDir, 'models', name), path.join(zipModelOutputDir, name))
+      inputs.copy(resolveZipWebGpuAsset(name), path.join(zipModelOutputDir, name))
     ),
     ...ortRuntimeAssetNames.map((assetName) =>
       inputs.copy(resolveOrtRuntimeAsset(assetName), path.join(ortRuntimeOutputDir, assetName))

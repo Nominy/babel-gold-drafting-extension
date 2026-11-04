@@ -16,12 +16,11 @@ async function sourceFixture(t: TestContext) {
     'package.json': '{"name":"source-fixture"}', 'package-lock.json': '{}', 'esbuild.config.mjs': 'export {};',
     'tsconfig.json': '{}',
     'scripts/build-cache.mjs': 'export {};', 'scripts/inference-runtime-build.mjs': 'export {};',
-    'scripts/zip-webgpu-artifact.mjs': 'export {};',
     'scripts/e2e-tag-parity.ts': 'export {};',
     'scripts/build-inference-backend.mjs': 'export {};',
     'scripts/inference-source-identity.mjs': await readFile(new URL('../scripts/inference-source-identity.mjs', import.meta.url), 'utf8')
   };
-  for (const name of ['babel-babel-runtime', 'babel-extension-frontend', 'babel-inference-core', 'babel-ort-webgpu', 'babel-lfm3']) {
+  for (const name of ['babel-babel-runtime', 'babel-extension-frontend', 'babel-inference-core', 'babel-ort-webgpu', 'babel-lfm3', 'babel-zipenhancer']) {
     content[`node_modules/@nominy/${name}/package.json`] = JSON.stringify({ name: `@nominy/${name}` });
     content[`node_modules/@nominy/${name}/src/index.mjs`] = 'export const integration = 1;';
   }

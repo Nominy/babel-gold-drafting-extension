@@ -2,9 +2,10 @@ import type { AudioEnhancementProgress, AudioEnhancementTrackMetadata } from '@n
 import { enhancementSha256 } from './audio-enhancement-cache';
 import { readEnhancementWavHeader } from '@nominy/babel-inference-core/enhancement-dsp';
 import { LOCAL_MODEL_AUDIO_CHUNK_BYTES } from './local-model-offscreen-protocol';
+import modelArtifact from '@nominy/babel-zipenhancer/descriptor';
 
-export const ENHANCEMENT_MODEL_ID = 'zipenhancer-webgpu-2026-10-09-r1';
-export const ENHANCEMENT_SOURCE_GRAPH_SHA256 = '2f18c8f7ff10a2702d6243ce1230db9e73e6804dd6cd7b20d8e191ee06924016';
+export const ENHANCEMENT_MODEL_ID = modelArtifact.id;
+export const ENHANCEMENT_SOURCE_GRAPH_SHA256 = modelArtifact.sourceGraphSha256;
 export const ENHANCEMENT_MAX_TRACK_BYTES = 240 * 1024 * 1024;
 export const ENHANCEMENT_MAX_REQUEST_BYTES = 500 * 1024 * 1024;
 export const ENHANCEMENT_MAX_SECONDS = 4 * 60 * 60;

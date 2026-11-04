@@ -4,14 +4,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inferenceRuntimeBuildOptions } from './inference-runtime-build.mjs';
 import { ortRuntimeAssetNames, resolveOrtRuntimeAsset } from '@nominy/babel-ort-webgpu/assets';
-import { prepareZipWebGpuArtifact, zipWebGpuAssets } from './zip-webgpu-artifact.mjs';
+import { prepareZipWebGpuArtifact, resolveZipWebGpuAsset, zipWebGpuAssets } from '@nominy/babel-zipenhancer/assets';
 import { inferenceSourceIdentityPlugin } from './inference-source-identity.mjs';
 import { ortLfm3RuntimeAssets } from '@nominy/babel-lfm3/assets';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { version } = JSON.parse(await readFile(path.join(root, 'manifest.json'), 'utf8'));
 const destination = path.join(root, '.artifacts/inference-backend/extension');
 await mkdir(destination, { recursive: true });
-await prepareZipWebGpuArtifact(root);
+await prepareZipWebGpuArtifact();
 await build({ ...inferenceRuntimeBuildOptions, entryPoints: [path.join(root, 'src/backend/inference-page.ts')], outfile: path.join(destination, 'inference.js'),
   bundle: true, platform: 'browser', format: 'esm', target: 'chrome114', conditions: ['onnxruntime-web-use-extern-wasm'],
   plugins: [...inferenceRuntimeBuildOptions.plugins, inferenceSourceIdentityPlugin(root)],
@@ -28,7 +28,7 @@ await build({ entryPoints: [path.join(root, 'src/workers/local-asr-frontend.ts')
 await rm(path.join(destination, 'dist/models'), { recursive: true, force: true });
 await mkdir(path.join(destination, 'dist/models'), { recursive: true });
 for (const name of zipWebGpuAssets) {
-  await copyFile(path.join(root, 'models', name), path.join(destination, 'dist/models', name));
+  await copyFile(resolveZipWebGpuAsset(name), path.join(destination, 'dist/models', name));
 }
 // Transcription Studio hosts this page in WebView2 and maps lane audio to the https://studio-audio.example virtual host.
 // A fixed public key (not the store extension's) pins the id lpheeelinpiegglaogcfhnenmjiebadd, so the origin owning
