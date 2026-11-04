@@ -1,5 +1,5 @@
 import { INFERENCE_RELEASE } from './inference-release';
-import { LFM3_TEXT_DECODER_PATH } from './local-lfm3-decoder';
+import { LFM3_TEXT_DECODER_PATH } from '@nominy/babel-lfm3/helpers';
 import type { CachedBundleDescriptor } from './local-model-bundle';
 import type { LocalTranscriptResult } from './local-model-runtime';
 

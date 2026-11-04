@@ -3,8 +3,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildExtension, defineExtensionBuild } from '@nominy/babel-extension-build';
 import { openBuildCache, pruneDirectory, uncachedBuildInputs } from './scripts/build-cache.mjs';
-import { inferenceRuntimeBuildOptions, ortLfm3RuntimeAssetNames, resolveOrtLfm3RuntimeAsset } from './scripts/inference-runtime-build.mjs';
+import { inferenceRuntimeBuildOptions } from './scripts/inference-runtime-build.mjs';
 import { ortRuntimeAssetNames, resolveOrtRuntimeAsset } from '@nominy/babel-ort-webgpu/assets';
+import { ortLfm3RuntimeAssets, ortLfm3RuntimeAssetNames } from '@nominy/babel-lfm3/assets';
 import { prepareZipWebGpuArtifact, zipWebGpuAssets } from './scripts/zip-webgpu-artifact.mjs';
 import { inferenceSourceIdentityPlugin } from './scripts/inference-source-identity.mjs';
 
@@ -52,8 +53,8 @@ async function prepareExtensionAssets() {
     ...ortRuntimeAssetNames.map((assetName) =>
       inputs.copy(resolveOrtRuntimeAsset(assetName), path.join(ortRuntimeOutputDir, assetName))
     ),
-    ...ortLfm3RuntimeAssetNames.map((assetName) =>
-      inputs.copy(resolveOrtLfm3RuntimeAsset(assetName), path.join(ortLfm3RuntimeOutputDir, assetName))
+    ...ortLfm3RuntimeAssets.map(({ name, sourcePath }) =>
+      inputs.copy(sourcePath, path.join(ortLfm3RuntimeOutputDir, name))
     )
   ]);
   await inputs.save();

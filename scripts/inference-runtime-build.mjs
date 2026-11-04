@@ -1,36 +1,18 @@
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createOrtJsepBuildOptions } from '@nominy/babel-ort-webgpu/build';
 import { readOrtRuntimeSnapshot } from '@nominy/babel-ort-webgpu/identity';
+import { readOrtLfm3RuntimeSnapshot } from '@nominy/babel-lfm3/identity';
 
-// Gold composes two independent runtimes: patched 1.29 JSEP and the prebuilt 1.30
-// native-WebGPU LFM decoder. Only the latter's assets remain application-owned.
-const lfmPackage = 'onnxruntime-web-lfm3';
-const lfmVersion = '1.30.0';
-const lfmRoot = path.resolve(path.dirname(fileURLToPath(import.meta.resolve(`${lfmPackage}/webgpu`))), '..');
-export const ortLfm3RuntimeAssetNames = Object.freeze(['ort-wasm-simd-threaded.asyncify.mjs', 'ort-wasm-simd-threaded.asyncify.wasm']);
-export function resolveOrtLfm3RuntimeAsset(name) {
-  if (!ortLfm3RuntimeAssetNames.includes(name)) throw new Error(`Unknown LFM3 runtime asset: ${name}`);
-  return path.join(lfmRoot, 'dist', name);
-}
+// Compose independently owned 1.29 JSEP and 1.30 native-WebGPU inventories.
+// The composition adapter itself is guarded too, so watch builds never claim stale build logic.
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 async function readLfmRuntimeSnapshot() {
-  const metadataBytes = await readFile(path.join(lfmRoot, 'package.json'));
-  const metadata = JSON.parse(metadataBytes);
-  if (metadata.name !== 'onnxruntime-web' || metadata.version !== lfmVersion) {
-    throw new Error(`Unexpected ${lfmPackage} resolution: ${metadata.name}@${metadata.version}`);
-  }
-  const files = [[`${lfmPackage}/package.json`, digest(metadataBytes)]];
-  for (const name of ['ort.webgpu.min.mjs', ...ortLfm3RuntimeAssetNames]) {
-    const hash = createHash('sha256');
-    for await (const chunk of createReadStream(path.join(lfmRoot, 'dist', name))) hash.update(chunk);
-    files.push([`${lfmPackage}/dist/${name}`, hash.digest('hex')]);
-  }
-  files.push(['babel/scripts/inference-runtime-build.mjs', digest(await readFile(fileURLToPath(import.meta.url)))]);
-  const manifest = { versions: { [lfmPackage]: metadata.version }, files };
+  const snapshot = await readOrtLfm3RuntimeSnapshot();
+  const files = [...snapshot.files,
+    ['babel/scripts/inference-runtime-build.mjs', digest(await readFile(fileURLToPath(import.meta.url)))]];
+  const manifest = { versions: snapshot.versions, files };
   return { ...manifest, sha256: digest(JSON.stringify(manifest)) };
 }
 function composeIdentity(jsep, lfm, baseline) {

@@ -2,10 +2,11 @@ import { build } from 'esbuild';
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { inferenceRuntimeBuildOptions, ortLfm3RuntimeAssetNames, resolveOrtLfm3RuntimeAsset } from './inference-runtime-build.mjs';
+import { inferenceRuntimeBuildOptions } from './inference-runtime-build.mjs';
 import { ortRuntimeAssetNames, resolveOrtRuntimeAsset } from '@nominy/babel-ort-webgpu/assets';
 import { prepareZipWebGpuArtifact, zipWebGpuAssets } from './zip-webgpu-artifact.mjs';
 import { inferenceSourceIdentityPlugin } from './inference-source-identity.mjs';
+import { ortLfm3RuntimeAssets } from '@nominy/babel-lfm3/assets';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { version } = JSON.parse(await readFile(path.join(root, 'manifest.json'), 'utf8'));
 const destination = path.join(root, '.artifacts/inference-backend/extension');
@@ -48,8 +49,8 @@ for (const name of ortRuntimeAssetNames) {
 }
 // The LFM3 text decoder (LLM Draft text, model test) runs on ORT 1.30's native WebGPU loader/WASM pair.
 await mkdir(path.join(destination, 'dist/vendor/ort-lfm3'), { recursive: true });
-for (const name of ortLfm3RuntimeAssetNames) {
-  await copyFile(resolveOrtLfm3RuntimeAsset(name), path.join(destination, 'dist/vendor/ort-lfm3', name));
+for (const { name, sourcePath } of ortLfm3RuntimeAssets) {
+  await copyFile(sourcePath, path.join(destination, 'dist/vendor/ort-lfm3', name));
 }
 await copyFile(path.join(root, 'model-release.json'), path.join(root, '.artifacts/inference-backend/model-release.json'));
 await copyFile(path.join(root, 'scripts/inference-backend-worker.mjs'), path.join(root, '.artifacts/inference-backend/worker.mjs'));

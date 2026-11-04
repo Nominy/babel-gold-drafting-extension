@@ -21,7 +21,7 @@ async function sourceFixture(t: TestContext) {
     'scripts/build-inference-backend.mjs': 'export {};',
     'scripts/inference-source-identity.mjs': await readFile(new URL('../scripts/inference-source-identity.mjs', import.meta.url), 'utf8')
   };
-  for (const name of ['babel-babel-runtime', 'babel-extension-frontend', 'babel-inference-core', 'babel-ort-webgpu']) {
+  for (const name of ['babel-babel-runtime', 'babel-extension-frontend', 'babel-inference-core', 'babel-ort-webgpu', 'babel-lfm3']) {
     content[`node_modules/@nominy/${name}/package.json`] = JSON.stringify({ name: `@nominy/${name}` });
     content[`node_modules/@nominy/${name}/src/index.mjs`] = 'export const integration = 1;';
   }

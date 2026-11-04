@@ -123,7 +123,7 @@ The precise Clef error-task workflow from 0.2.55 is preserved. Model setup uses 
 Quantitative model comparisons remain historical; the owner approved this release after a personal test drive.
 
 
-`npm run build` is a development build: it emits source maps, reuses verified hashes and copies for unchanged assets, and incrementally synchronizes the owned unpacked directory (including removal of stale files). `npm run build:watch` watches bundles but does not synchronize the unpacked directory; run `npm run sync:unpacked` after a watch rebuild before reloading it. `npm run build:core` is the release build: it rechecks all asset digests, omits source maps and removes maps left by development builds. Packaging invokes `build:core` without updating the unpacked installation. Two ORT loader/WASM pairs are shipped: the 1.29 JSEP pair in `dist/vendor/ort/` (encoder, segmentation and edges graphs) and, for the LFM3 text decoder (`src/core/local-lfm3-decoder.ts`, not yet wired), the ORT 1.30 native-WebGPU pair from the `onnxruntime-web-lfm3` alias (`npm:onnxruntime-web@1.30.0`) in `dist/vendor/ort-lfm3/`. Development input-cache records live in `node_modules/.cache/babel-gold-build/`; removing them forces re-verification on the next development build.
+`npm run build` is a development build: it emits source maps, reuses verified hashes and copies for unchanged assets, and incrementally synchronizes the owned unpacked directory (including removal of stale files). `npm run build:watch` watches bundles but does not synchronize the unpacked directory; run `npm run sync:unpacked` after a watch rebuild before reloading it. `npm run build:core` is the release build: it rechecks all asset digests, omits source maps and removes maps left by development builds. Packaging invokes `build:core` without updating the unpacked installation. Two ORT loader/WASM pairs are shipped: the 1.29 JSEP pair in `dist/vendor/ort/` (encoder, segmentation and edges graphs) and the separately pinned ORT 1.30 native-WebGPU pair in `dist/vendor/ort-lfm3/`, resolved through `@nominy/babel-lfm3/assets` for the LFM3 text decoder. Gold imports pure helpers/types from `@nominy/babel-lfm3/helpers` and the decoder factory from `/runtime`; the package owns the runtime aliases, pure tests/fixtures and `bench/lfm3-parity` harnesses. Both extension and private-backend builds copy the package-owned assets unchanged. Development input-cache records live in `node_modules/.cache/babel-gold-build/`; removing them forces re-verification on the next development build.
 
 ## Shared remote inference
 
@@ -654,17 +654,17 @@ immediately; unknown-total work does not invent a completion. There is no delaye
 flush queue. This bounds DSP progress traffic without changing model execution,
 results, or the locally recorded phase timings.
 
-The e2e-tag execution receipt is bound to an independently compiled ORT backend identity (`__BABEL_ORT_RUNTIME_BUILD_SHA256__`), not a claimed build hash. The canonical identity covers the resolved ORT/JSEP and ORT-common sources and versions, shipped JSEP loader/WASM, kernel transforms and helper sources, backend build defines, and the ORT 1.30 (`onnxruntime-web-lfm3`) package manifest, WebGPU bundle and loader/WASM pair. Watch builds recheck backend inputs and require a process restart if they change, while application-only rebuilds remain incremental.
+The e2e-tag execution receipt is bound to an independently compiled ORT backend identity (`__BABEL_ORT_RUNTIME_BUILD_SHA256__`), not a claimed build hash. The canonical identity covers the resolved ORT/JSEP and ORT-common sources and versions, shipped JSEP loader/WASM, kernel transforms and helper sources, backend build defines, and the exact ORT 1.30 package manifest, WebGPU bundle and loader/WASM inventory supplied by `@nominy/babel-lfm3/identity`. Watch builds recheck both runtime inventories and require a process restart if they change, while application-only rebuilds remain incremental.
 
 `@nominy/babel-ort-webgpu` owns the patched 1.29 runtime, placement audits, GPU admission queue,
 precision/address helpers, private JSEP source resolution and build transforms. Gold's
-`scripts/inference-runtime-build.mjs` composes its independent inventory with the still application-owned
-1.30 native-WebGPU inventory. Both are checked at build start; the 1.29 runtime resolves from its own
+`scripts/inference-runtime-build.mjs` composes its independent inventory with the
+1.30 native-WebGPU inventory owned by `@nominy/babel-lfm3`. Both are checked at build start; the 1.29 runtime resolves from its own
 package rather than a physical Gold ORT path. Direct Zip JSEP imports use the package build plugin and profiler types use
 the package's structural observation contract. Pure kernel tests and GPU harnesses live in the package.
 
 The separate compiled `applicationSourceSha256` binds the actual application sources, compiler configuration,
-build helpers and the installed Babel platform, inference-core and ORT packages using `scripts/inference-source-identity.mjs`.
+build helpers and the installed Babel platform, inference-core, ORT and LFM packages using `scripts/inference-source-identity.mjs`.
 It is refreshed after asset preparation and on watch rebuilds. Generated release/approval metadata is excluded,
 so approval-only metadata changes do not create a circular digest. These identities describe the executing
 software; they are not model-quality approval gates.

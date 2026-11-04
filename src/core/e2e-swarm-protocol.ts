@@ -1,6 +1,6 @@
 import { INFERENCE_RELEASE } from './inference-release';
 import type { CachedBundleDescriptor } from './local-model-bundle';
-import { LFM3_TEXT_DECODER_PATH } from './local-lfm3-decoder';
+import { LFM3_TEXT_DECODER_PATH } from '@nominy/babel-lfm3/helpers';
 import type { L0TimingResponse } from '@nominy/babel-inference-core/contracts';
 import type { TranscriptJob } from './types';
 

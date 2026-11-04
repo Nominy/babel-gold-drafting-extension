@@ -2,7 +2,7 @@ import { INFERENCE_RELEASE } from './inference-release';
 import { parseAsrFrontend } from '@nominy/babel-inference-core/asr-frontend';
 import { parseSegmentationModel } from '@nominy/babel-inference-core/e2e-shared';
 import { E2E_CTC_TARGETS_PATH, assertE2ETargetEncoderMatches, createE2ETargetEncoder, type E2ECtcHeadVocabulary } from '@nominy/babel-inference-core/e2e-encode';
-import { LFM3_TEXT_DECODER_PATH, parseLfm3TextDecoderDeclaration } from './local-lfm3-decoder';
+import { LFM3_TEXT_DECODER_PATH, parseLfm3TextDecoderDeclaration } from '@nominy/babel-lfm3/helpers';
 import type { LocalModelVerification } from '@nominy/babel-inference-core/contracts';
 import {
   MODEL_CACHE_CHUNK_BYTES, copyModelResponseChunks, isCachedModelFileComplete,
