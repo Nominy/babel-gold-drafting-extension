@@ -15,7 +15,8 @@
     "setup:github-secrets": "node scripts/setup-github-secrets.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test --test-concurrency=2 tests/*.test.ts",
-    "test:webgpu-normalization": "node scripts/test-webgpu-normalization.mjs",
+    "test:webgpu-normalization": "babel-ort-normalization",
+    "test:webgpu-kernel-stress": "babel-ort-kernel-stress",
     "models:serve-dev": "node scripts/serve-dev-local-model.mjs",
     "announcement:schedule": "node --import tsx scripts/schedule-update-announcement.mjs",
     "build:backend": "node scripts/build-inference-backend.mjs",
@@ -41,7 +42,7 @@
     "@nominy/babel-babel-runtime": "file:../../shared/babel-extension-platform/packages/babel-babel-runtime",
     "@nominy/babel-extension-frontend": "file:../../shared/babel-extension-platform/packages/babel-extension-frontend",
     "@nominy/babel-inference-core": "file:../../shared/babel-inference/packages/babel-inference-core",
-    "onnxruntime-web": "1.29.0",
+    "@nominy/babel-ort-webgpu": "file:../../shared/babel-inference/packages/babel-ort-webgpu",
     "onnxruntime-web-lfm3": "npm:onnxruntime-web@1.30.0"
   }
 }

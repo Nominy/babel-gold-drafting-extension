@@ -656,8 +656,15 @@ results, or the locally recorded phase timings.
 
 The e2e-tag execution receipt is bound to an independently compiled ORT backend identity (`__BABEL_ORT_RUNTIME_BUILD_SHA256__`), not a claimed build hash. The canonical identity covers the resolved ORT/JSEP and ORT-common sources and versions, shipped JSEP loader/WASM, kernel transforms and helper sources, backend build defines, and the ORT 1.30 (`onnxruntime-web-lfm3`) package manifest, WebGPU bundle and loader/WASM pair. Watch builds recheck backend inputs and require a process restart if they change, while application-only rebuilds remain incremental.
 
+`@nominy/babel-ort-webgpu` owns the patched 1.29 runtime, placement audits, GPU admission queue,
+precision/address helpers, private JSEP source resolution and build transforms. Gold's
+`scripts/inference-runtime-build.mjs` composes its independent inventory with the still application-owned
+1.30 native-WebGPU inventory. Both are checked at build start; the 1.29 runtime resolves from its own
+package rather than a physical Gold ORT path. Direct Zip JSEP imports use the package build plugin and profiler types use
+the package's structural observation contract. Pure kernel tests and GPU harnesses live in the package.
+
 The separate compiled `applicationSourceSha256` binds the actual application sources, compiler configuration,
-build helpers and the two installed Babel integration packages using `scripts/inference-source-identity.mjs`.
+build helpers and the installed Babel platform, inference-core and ORT packages using `scripts/inference-source-identity.mjs`.
 It is refreshed after asset preparation and on watch rebuilds. Generated release/approval metadata is excluded,
 so approval-only metadata changes do not create a circular digest. These identities describe the executing
 software; they are not model-quality approval gates.
@@ -674,7 +681,7 @@ Each row runs on its own 64-invocation workgroup (upstream ORT used one invocati
 memory, 25–50× faster on the shipped shapes.
 
 Run `npm run test:webgpu-normalization -- --out <durable-run-directory>` inside a detached
-psmux session after `npm run build:backend`; add `--legacy-half-array` to exercise
+psmux session; the package builds its standalone runtime, without a Gold backend build. Add `--legacy-half-array` to exercise
 the Uint16 half-float representation used when the browser lacks native Float16Array.
 The fixture suite checks actual GPU dispatch and centered Float64 references for scalar,
 unpacked and packed widths, constant, low-variance and ordinary inputs in FP16 and FP32.
@@ -682,11 +689,11 @@ Per-case results, source-bound checkpoints and STOP/resume controls remain in th
 Passing this suite covers the reproduced cancellation defect, not every driver or device fault.
 
 FP16 GEMM-family kernels (packed MatMul/Conv2DMatMul, grouped Conv, GemmShared and MatMulNaive) keep FP16
-storage but accumulate in FP32 and round once on output (`src/core/webgpu-fp32-accumulation.ts`); GemmShared
+storage but accumulate in FP32 and round once on output (`@nominy/babel-ort-webgpu/kernels`); GemmShared
 (the LFM3 audio connector of the e2e graph) and MatMulNaive previously accumulated in FP16. The connector's
 GemmShared (A [M, K] · B [N, K]ᵀ) is register-tiled: vec4 FP16 tiles, 2x2 outputs per invocation, two K slices;
 about 1.45x faster than the scalar FP32 version and faster than the old FP16-accumulating kernel.
-`node scripts/test-webgpu-kernel-stress.mjs --out <durable-run-directory> [--seed N] [--cases N] [--families …]
+`npm run test:webgpu-kernel-stress -- --out <durable-run-directory> [--seed N] [--cases N] [--families …]
 [--bench N]`, run inside a detached psmux session, stresses the patched kernels (LayerNormalization, MatMul, Gemm,
 Conv, Add/Sub/Mul/Div, MatMulNBits, plus the `connector` and `naive` benchmark shapes) on this machine's WebGPU
 adapter over random shapes and value ranges against Float64 references, with STOP/resume and per-case receipts.

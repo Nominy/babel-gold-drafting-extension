@@ -3,8 +3,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildExtension, defineExtensionBuild } from '@nominy/babel-extension-build';
 import { openBuildCache, pruneDirectory, uncachedBuildInputs } from './scripts/build-cache.mjs';
-import { ortJsepBuildOptions } from './scripts/ort-jsep-options.mjs';
-import { ORT_LFM3_PACKAGE, ortLfm3RuntimeAssetNames } from './scripts/ort-runtime-identity.mjs';
+import { inferenceRuntimeBuildOptions, ortLfm3RuntimeAssetNames, resolveOrtLfm3RuntimeAsset } from './scripts/inference-runtime-build.mjs';
+import { ortRuntimeAssetNames, resolveOrtRuntimeAsset } from '@nominy/babel-ort-webgpu/assets';
 import { prepareZipWebGpuArtifact, zipWebGpuAssets } from './scripts/zip-webgpu-artifact.mjs';
 import { inferenceSourceIdentityPlugin } from './scripts/inference-source-identity.mjs';
 
@@ -31,8 +31,6 @@ const ortRuntimeOutputDir = path.join(rootDir, 'dist/vendor/ort');
 const zipModelOutputDir = path.join(rootDir, 'dist/models');
 const offscreenPageSourcePath = path.join(rootDir, 'src/offscreen/offscreen.html');
 const offscreenPageOutputPath = path.join(rootDir, 'offscreen.html');
-// The bundled ORT loader is compiled with JSEP enabled and loads only this pair.
-const ortRuntimeAssetNames = ['ort-wasm-simd-threaded.jsep.mjs', 'ort-wasm-simd-threaded.jsep.wasm'];
 // The LFM3 text decoder's ORT 1.30 native-WebGPU loader/WASM pair, kept apart from the 1.29 JSEP pair.
 const ortLfm3RuntimeOutputDir = path.join(rootDir, 'dist/vendor/ort-lfm3');
 
@@ -52,10 +50,10 @@ async function prepareExtensionAssets() {
       inputs.copy(path.join(rootDir, 'models', name), path.join(zipModelOutputDir, name))
     ),
     ...ortRuntimeAssetNames.map((assetName) =>
-      inputs.copy(fileURLToPath(import.meta.resolve(`onnxruntime-web/${assetName}`)), path.join(ortRuntimeOutputDir, assetName))
+      inputs.copy(resolveOrtRuntimeAsset(assetName), path.join(ortRuntimeOutputDir, assetName))
     ),
     ...ortLfm3RuntimeAssetNames.map((assetName) =>
-      inputs.copy(fileURLToPath(import.meta.resolve(`${ORT_LFM3_PACKAGE}/${assetName}`)), path.join(ortLfm3RuntimeOutputDir, assetName))
+      inputs.copy(resolveOrtLfm3RuntimeAsset(assetName), path.join(ortLfm3RuntimeOutputDir, assetName))
     )
   ]);
   await inputs.save();
@@ -69,11 +67,11 @@ const config = defineExtensionBuild({
     sourcemap: dev,
     target: 'chrome114',
     conditions: ['onnxruntime-web-use-extern-wasm'],
-    alias: ortJsepBuildOptions.alias,
-    plugins: [...ortJsepBuildOptions.plugins, inferenceSourceIdentityPlugin(rootDir)],
-    external: ortJsepBuildOptions.external,
+    alias: inferenceRuntimeBuildOptions.alias,
+    plugins: [...inferenceRuntimeBuildOptions.plugins, inferenceSourceIdentityPlugin(rootDir)],
+    external: inferenceRuntimeBuildOptions.external,
     inject: [path.join(rootDir, 'scripts/inference-source-identity.mjs')],
-    define: { ...ortJsepBuildOptions.define, __BABEL_DEV_LOCAL_MODEL_URL__: JSON.stringify(devModelUrl),
+    define: { ...inferenceRuntimeBuildOptions.define, __BABEL_DEV_LOCAL_MODEL_URL__: JSON.stringify(devModelUrl),
       __BABEL_PRIVATE_VALIDATION_BUILD__: JSON.stringify(dev) },
     format: 'iife',
     logLevel: 'info'

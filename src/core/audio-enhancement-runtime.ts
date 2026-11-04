@@ -11,7 +11,7 @@ import { decodeEnhancementWav, ZIP_BINS } from '@nominy/babel-inference-core/enh
 import { enhanceZipSamplesInWorker } from './audio-enhancement-pipeline';
 import { createPackagedZipDspWorker } from './packaged-workers';
 import { throwIfZipCancelled, ZipDspWorkerClient } from '@nominy/babel-inference-core/enhancement-worker-client';
-import { runExclusiveGpuInference } from './local-gpu-run-queue';
+import { runExclusiveGpuInference } from '@nominy/babel-ort-webgpu/queue';
 import { createAudioEnhancementPairCache, enhancementSha256, runWithAudioEnhancementPairCache } from './audio-enhancement-cache';
 import type { CapturedAudioTrack, ExtensionSettings } from './types';
 import type { AudioEnhancementPairCache, PreparedEnhancementSource } from './audio-enhancement-cache';

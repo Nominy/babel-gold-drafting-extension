@@ -2,8 +2,8 @@ import { build } from 'esbuild';
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ortJsepBuildOptions } from './ort-jsep-options.mjs';
-import { ORT_LFM3_PACKAGE, ortLfm3RuntimeAssetNames } from './ort-runtime-identity.mjs';
+import { inferenceRuntimeBuildOptions, ortLfm3RuntimeAssetNames, resolveOrtLfm3RuntimeAsset } from './inference-runtime-build.mjs';
+import { ortRuntimeAssetNames, resolveOrtRuntimeAsset } from '@nominy/babel-ort-webgpu/assets';
 import { prepareZipWebGpuArtifact, zipWebGpuAssets } from './zip-webgpu-artifact.mjs';
 import { inferenceSourceIdentityPlugin } from './inference-source-identity.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -11,11 +11,11 @@ const { version } = JSON.parse(await readFile(path.join(root, 'manifest.json'), 
 const destination = path.join(root, '.artifacts/inference-backend/extension');
 await mkdir(destination, { recursive: true });
 await prepareZipWebGpuArtifact(root);
-await build({ ...ortJsepBuildOptions, entryPoints: [path.join(root, 'src/backend/inference-page.ts')], outfile: path.join(destination, 'inference.js'),
+await build({ ...inferenceRuntimeBuildOptions, entryPoints: [path.join(root, 'src/backend/inference-page.ts')], outfile: path.join(destination, 'inference.js'),
   bundle: true, platform: 'browser', format: 'esm', target: 'chrome114', conditions: ['onnxruntime-web-use-extern-wasm'],
-  plugins: [...ortJsepBuildOptions.plugins, inferenceSourceIdentityPlugin(root)],
+  plugins: [...inferenceRuntimeBuildOptions.plugins, inferenceSourceIdentityPlugin(root)],
   inject: [path.join(root, 'scripts/inference-source-identity.mjs')],
-  define: { ...ortJsepBuildOptions.define, __BABEL_DEV_LOCAL_MODEL_URL__: JSON.stringify(process.env.BABEL_DEV_LOCAL_MODEL_URL || ''),
+  define: { ...inferenceRuntimeBuildOptions.define, __BABEL_DEV_LOCAL_MODEL_URL__: JSON.stringify(process.env.BABEL_DEV_LOCAL_MODEL_URL || ''),
     __BABEL_PRIVATE_VALIDATION_BUILD__: process.env.BABEL_PRIVATE_VALIDATION_BUILD === '1' ? 'true' : 'false' }
 });
 await build({ entryPoints: [path.join(root, 'src/workers/audio-enhancement.ts')],
@@ -43,13 +43,13 @@ await writeFile(path.join(destination, 'manifest.json'), JSON.stringify({ manife
 await writeFile(path.join(destination, 'background.js'), 'chrome.runtime.onInstalled.addListener(() => {});');
 await writeFile(path.join(destination, 'inference.html'), '<!doctype html><meta charset="utf-8"><title>Babel inference</title><script type="module" src="inference.js"></script>');
 await mkdir(path.join(destination, 'dist/vendor/ort'), { recursive: true });
-for (const name of ['ort-wasm-simd-threaded.jsep.wasm', 'ort-wasm-simd-threaded.jsep.mjs']) {
-  await copyFile(fileURLToPath(import.meta.resolve(`onnxruntime-web/${name}`)), path.join(destination, 'dist/vendor/ort', name));
+for (const name of ortRuntimeAssetNames) {
+  await copyFile(resolveOrtRuntimeAsset(name), path.join(destination, 'dist/vendor/ort', name));
 }
 // The LFM3 text decoder (LLM Draft text, model test) runs on ORT 1.30's native WebGPU loader/WASM pair.
 await mkdir(path.join(destination, 'dist/vendor/ort-lfm3'), { recursive: true });
 for (const name of ortLfm3RuntimeAssetNames) {
-  await copyFile(fileURLToPath(import.meta.resolve(`${ORT_LFM3_PACKAGE}/${name}`)), path.join(destination, 'dist/vendor/ort-lfm3', name));
+  await copyFile(resolveOrtLfm3RuntimeAsset(name), path.join(destination, 'dist/vendor/ort-lfm3', name));
 }
 await copyFile(path.join(root, 'model-release.json'), path.join(root, '.artifacts/inference-backend/model-release.json'));
 await copyFile(path.join(root, 'scripts/inference-backend-worker.mjs'), path.join(root, '.artifacts/inference-backend/worker.mjs'));
