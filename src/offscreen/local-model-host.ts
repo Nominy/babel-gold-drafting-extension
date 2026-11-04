@@ -1,18 +1,8 @@
 import { enhanceAudioTracks, type AudioEnhancementRunOptions } from '../core/audio-enhancement-runtime';
-import type { PreparedL0Track } from '../core/l0-client';
 import type { L0TimingRequestCallbacks } from '../core/l0-timing-client';
 import { IS_DEV_LOCAL_MODEL } from '../core/settings';
 import { buildCanonicalTaskIdentity } from '../core/transcript';
-import {
-  generateLocalDraftText,
-  generateLocalL0DraftFromTiming,
-  generateLocalL0SegmentDraft,
-  generateLocalL0Timing,
-  isLocalDraftTextCurrent,
-  isLocalTimingCurrent,
-  resolveLocalDraftTextMode,
-  transcribeLocalAudio
-} from '../core/local-model-runtime';
+import { localInference } from '../core/inference-host';
 import { LocalDraftTextUnavailableError, LocalTimingUnavailableError } from '@nominy/babel-inference-core/errors';
 import { createVolunteer, defaultVolunteerDependencies, loadVolunteerSettings } from './volunteer';
 import { isVolunteerMessage } from '../core/volunteer-protocol';
@@ -44,17 +34,10 @@ import {
   type LocalModelTimingSuccessResponse,
   type LocalModelUploadRequest,
   type LocalModelUploadSuccessResponse,
-  type WireCapturedAudioTrack,
-  type WirePreparedL0Track
+  type WireCapturedAudioTrack
 } from '../core/local-model-offscreen-protocol';
+import type { CapturedAudioTrack, ExtensionSettings } from '../core/types';
 import type {
-  CapturedAudioTrack,
-  ExtensionSettings,
-  TranscriptJob,
-  TranscriptRow
-} from '../core/types';
-import type {
-  L0DraftResponse,
   L0TimingResponse,
   LocalInferenceProgress,
   LocalModelVerification
@@ -67,37 +50,9 @@ function publicTimingReceipt(timing: L0TimingResponse): L0TimingReceipt {
       strictNumericPass: verification.strictNumericPass, productionApproved: verification.productionApproved } } : {}) };
 }
 
-type LocalModelRuntime = {
-  isLocalTimingCurrent: (timing: L0TimingResponse) => Promise<boolean>;
-  generateLocalL0Timing: (
-    settings: ExtensionSettings,
-    job: TranscriptJob,
-    audioTracks: CapturedAudioTrack[],
-    callbacks?: L0TimingRequestCallbacks
-  ) => Promise<L0TimingResponse>;
-  resolveLocalDraftTextMode: (settings: ExtensionSettings) => Promise<'llm' | 'ctc'>;
-  generateLocalDraftText: (
-    settings: ExtensionSettings,
-    job: TranscriptJob,
-    audioTracks: CapturedAudioTrack[] | null,
-    callbacks?: L0TimingRequestCallbacks,
-    taskIdOverride?: string,
-    signal?: AbortSignal
-  ) => Promise<L0TimingResponse>;
-  isLocalDraftTextCurrent: (draftText: L0TimingResponse) => Promise<boolean>;
-  generateLocalL0DraftFromTiming: (
-    timing: L0TimingResponse,
-    preserveRows?: TranscriptJob['rows'],
-    draftText?: L0TimingResponse | null
-  ) => Promise<L0DraftResponse>;
-  generateLocalL0SegmentDraft: (
-    settings: ExtensionSettings,
-    taskId: string,
-    row: TranscriptRow,
-    tracks: PreparedL0Track[],
-    draftText?: L0TimingResponse | null
-  ) => Promise<string>;
-};
+type LocalModelRuntime = Pick<typeof localInference,
+  'isTimingCurrent' | 'generateTiming' | 'resolveDraftTextMode' | 'generateDraftText' |
+  'isDraftTextCurrent' | 'renderDraft' | 'renderSegment'>;
 
 export type LocalModelRuntimeLoader = () => Promise<LocalModelRuntime>;
 
@@ -106,7 +61,7 @@ export interface LocalModelHostOptions {
   maxBufferedBytes?: number;
   staleTransferMs?: number;
   enhanceAudio?: typeof enhanceAudioTracks;
-  transcribeSample?: typeof transcribeLocalAudio;
+  transcribeSample?: typeof localInference.transcribe;
   loadSettings?: typeof loadVolunteerSettings;
   onProgress?: (message: LocalModelEnhancementProgressMessage | LocalModelInferenceProgressMessage) => void | Promise<void>;
 }
@@ -151,8 +106,7 @@ class InvalidAudioTransferError extends Error {
 }
 
 async function loadLocalModelRuntime(): Promise<LocalModelRuntime> {
-  return { generateLocalL0Timing, resolveLocalDraftTextMode, generateLocalDraftText, isLocalDraftTextCurrent,
-    generateLocalL0DraftFromTiming, generateLocalL0SegmentDraft, isLocalTimingCurrent };
+  return localInference;
 }
 
 /** Remembers at most two tasks' results: the current task and the one just left. */
@@ -324,13 +278,6 @@ export function createLocalModelHost(
     return tracks.map(resolveCapturedAudioTrack);
   }
 
-  function resolvePreparedTracks(tracks: WirePreparedL0Track[]): PreparedL0Track[] {
-    return tracks.map((track) => ({
-      lane: track.lane,
-      fieldName: track.fieldName,
-      audio: resolveCapturedAudioTrack(track.audio)
-    }));
-  }
 
   function consumeTransfers(transferIds: Iterable<string>): void {
     for (const transferId of new Set(transferIds)) {
@@ -369,14 +316,14 @@ export function createLocalModelHost(
   async function currentDraftText(runtime: LocalModelRuntime, taskId: string): Promise<L0TimingResponse | null> {
     const draftText = draftTexts.get(taskId);
     if (!draftText) return null;
-    if (await runtime.isLocalDraftTextCurrent(draftText)) return draftText;
+    if (await runtime.isDraftTextCurrent(draftText)) return draftText;
     draftTexts.delete(taskId);
     return null;
   }
 
   /** Draft text for a draft/segment render: null in 'ctc' mode; throws when the LLM text is not prepared. */
   async function requireDraftText(runtime: LocalModelRuntime, settings: ExtensionSettings, taskId: string): Promise<L0TimingResponse | null> {
-    if (await runtime.resolveLocalDraftTextMode(settings) === 'ctc') return null;
+    if (await runtime.resolveDraftTextMode(settings) === 'ctc') return null;
     const draftText = await currentDraftText(runtime, taskId);
     if (!draftText) throw new LocalDraftTextUnavailableError(taskId);
     return draftText;
@@ -387,10 +334,10 @@ export function createLocalModelHost(
       // A background pass that was superseded while it waited for the GPU never starts.
       signal.throwIfAborted();
       const runtime = await loadRuntime();
-      const mode = await runtime.resolveLocalDraftTextMode(request.settings);
+      const mode = await runtime.resolveDraftTextMode(request.settings);
       if (mode === 'llm' && !(await currentDraftText(runtime, request.taskId))) {
         const tracks = request.audioTracks.length ? resolveCapturedAudioTracks(request.audioTracks) : null;
-        const draftText = await runtime.generateLocalDraftText(request.settings, request.job, tracks,
+        const draftText = await runtime.generateDraftText(request.settings, request.job, tracks,
           forwardInferenceProgress(progress => ({
             type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
             target: 'background', event: 'draft-text-progress', operation: 'draftText',
@@ -452,7 +399,7 @@ export function createLocalModelHost(
       }
       if (request.operation === 'lookup') {
         let timing = timings.get(request.taskId);
-        if (timing && !(await (await loadRuntime()).isLocalTimingCurrent(timing))) {
+        if (timing && !(await (await loadRuntime()).isTimingCurrent(timing))) {
           timings.delete(request.taskId);
           timing = undefined;
         }
@@ -468,7 +415,7 @@ export function createLocalModelHost(
         const controller = new AbortController();
         sampleControllers.set(request.audioTrack.audioTransferId, controller);
         try {
-          const result = await (options.transcribeSample ?? transcribeLocalAudio)(audio.blob, {
+          const result = await (options.transcribeSample ?? localInference.transcribe)(audio.blob, {
             maxDurationSeconds: request.maxDurationSeconds, signal: controller.signal
           });
           controller.signal.throwIfAborted();
@@ -481,14 +428,14 @@ export function createLocalModelHost(
       if (request.operation === 'draftText') return await executeDraftText(request, signal ?? new AbortController().signal);
       if (request.operation === 'timing') {
         let result = timings.get(buildCanonicalTaskIdentity(request.job));
-        if (result && !(await (await loadRuntime()).isLocalTimingCurrent(result))) {
+        if (result && !(await (await loadRuntime()).isTimingCurrent(result))) {
           timings.delete(result.taskId);
           result = undefined;
         }
         if (!result) {
           const tracks = resolveCapturedAudioTracks(request.audioTracks);
           const runtime = await loadRuntime();
-          result = await runtime.generateLocalL0Timing(request.settings, request.job, tracks, forwardInferenceProgress(progress => ({
+          result = await runtime.generateTiming(request.job, tracks, forwardInferenceProgress(progress => ({
             type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
             target: 'background', event: 'timing-progress', operation: 'timing',
             requestId: request.requestId, taskId: request.job.jobId, progress
@@ -510,12 +457,12 @@ export function createLocalModelHost(
       if (request.operation === 'draft') {
         const timing = timings.get(request.taskId);
         const runtime = timing ? await loadRuntime() : null;
-        if (!timing || !runtime || !(await runtime.isLocalTimingCurrent(timing))) {
+        if (!timing || !runtime || !(await runtime.isTimingCurrent(timing))) {
           timings.delete(request.taskId);
           return createLocalModelFailure(request, 'timing-unavailable', new LocalTimingUnavailableError(request.taskId));
         }
         const draftText = await requireDraftText(runtime, request.settings, request.taskId);
-        const result = await runtime.generateLocalL0DraftFromTiming(timing, undefined, draftText);
+        const result = await runtime.renderDraft(timing, undefined, draftText);
         const response: LocalModelDraftSuccessResponse = {
           type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
           version: LOCAL_MODEL_OFFSCREEN_VERSION,
@@ -526,7 +473,8 @@ export function createLocalModelHost(
         };
         return response;
       }
-      const tracks = resolvePreparedTracks(request.tracks);
+      // Segment rendering needs no audio, but transferred inputs still must be valid before rendering.
+      for (const track of request.tracks) resolveCapturedAudioTrack(track.audio);
       const runtime = await loadRuntime();
       let draftText: L0TimingResponse | null;
       try {
@@ -534,19 +482,13 @@ export function createLocalModelHost(
       } catch (error) {
         // Missing timing comes first: recovering it replaces the learned rows any draft text would belong to.
         const timing = timings.get(request.taskId);
-        if (error instanceof LocalDraftTextUnavailableError && (!timing || !(await runtime.isLocalTimingCurrent(timing)))) {
+        if (error instanceof LocalDraftTextUnavailableError && (!timing || !(await runtime.isTimingCurrent(timing)))) {
           timings.delete(request.taskId);
           throw new LocalTimingUnavailableError(request.taskId);
         }
         throw error;
       }
-      const result = await runtime.generateLocalL0SegmentDraft(
-        request.settings,
-        request.taskId,
-        request.row,
-        tracks,
-        draftText
-      );
+      const result = await runtime.renderSegment(request.taskId, request.row, draftText);
       const response: LocalModelSegmentSuccessResponse = {
         type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
         version: LOCAL_MODEL_OFFSCREEN_VERSION,

@@ -57,7 +57,7 @@ const TIMING_LANES_SHARE = 0.94;
 type LaneStage = 'encode' | 'segment' | 'text';
 type LaneShares = Readonly<Record<LaneStage, number>>;
 
-// Pipeline order (local-model-runtime recognizeSharedLanes): every lane's encoder pass first, then per lane the
+// Pipeline order (babel-inference-runtime recognizeSharedLanes): every lane's encoder pass first, then per lane the
 // learned segmentation and the row text. Timing rows are always CTC words (Local, remote and volunteer alike), with
 // shares from measured stageTimingsMs of the sample test (encode = decoding-audio + asr-frontend + shared-encoder
 // ≈ 80 ms; segmentation = learned-rows + edge-mel + edge-statistics + learned-edges and their graph runs ≈ 50 ms;

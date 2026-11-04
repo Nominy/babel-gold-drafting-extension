@@ -6,7 +6,7 @@ import {
   remoteInferenceHeaders
 } from '../core/inference-release';
 import { parseL0TimingResponse } from '../core/l0-timing-client';
-import type { LocalTranscriptResult } from '../core/local-model-runtime';
+import type { LocalTranscriptResult } from '@nominy/babel-inference-runtime/types';
 import { PUBLIC_L0_BASE_URL } from '../core/settings';
 import type { ExtensionSettings } from '../core/types';
 import type { MaiPcmAudio } from './mai-audio';

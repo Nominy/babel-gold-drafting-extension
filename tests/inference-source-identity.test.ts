@@ -20,7 +20,7 @@ async function sourceFixture(t: TestContext) {
     'scripts/build-inference-backend.mjs': 'export {};',
     'scripts/inference-source-identity.mjs': await readFile(new URL('../scripts/inference-source-identity.mjs', import.meta.url), 'utf8')
   };
-  for (const name of ['babel-babel-runtime', 'babel-extension-frontend', 'babel-inference-core', 'babel-ort-webgpu', 'babel-lfm3', 'babel-zipenhancer']) {
+  for (const name of ['babel-babel-runtime', 'babel-extension-frontend', 'babel-inference-core', 'babel-ort-webgpu', 'babel-lfm3', 'babel-zipenhancer', 'babel-inference-runtime']) {
     content[`node_modules/@nominy/${name}/package.json`] = JSON.stringify({ name: `@nominy/${name}` });
     content[`node_modules/@nominy/${name}/src/index.mjs`] = 'export const integration = 1;';
   }
@@ -51,7 +51,10 @@ test('source snapshot binds actual source and installed integration bytes, not g
   assert.notEqual(changedBuild.sha256, changedIntegration.sha256);
   // Inference packages (decoding, record assembly) are application source too.
   await writeFile(path.join(root, 'node_modules/@nominy/babel-inference-core/src/index.mjs'), 'export const integration = 3;');
-  assert.notEqual((await readInferenceSourceSnapshot({ rootDir: root })).sha256, changedBuild.sha256);
+  const changedCore = await readInferenceSourceSnapshot({ rootDir: root });
+  assert.notEqual(changedCore.sha256, changedBuild.sha256);
+  await writeFile(path.join(root, 'node_modules/@nominy/babel-inference-runtime/src/index.mjs'), 'export const integration = 4;');
+  assert.notEqual((await readInferenceSourceSnapshot({ rootDir: root })).sha256, changedCore.sha256);
 });
 
 test('native Python bytecode caches do not change browser identity, but neighboring source still does', async t => {

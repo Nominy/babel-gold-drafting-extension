@@ -1,7 +1,7 @@
 import { INFERENCE_RELEASE } from './inference-release';
 import { LFM3_TEXT_DECODER_PATH } from '@nominy/babel-lfm3/helpers';
 import type { CachedBundleDescriptor } from './local-model-bundle';
-import type { LocalTranscriptResult } from './local-model-runtime';
+import type { LocalTranscriptResult } from '@nominy/babel-inference-runtime/types';
 
 /** A model test passes only when every released graph (and an LLM bundle's text decoder) provably ran on the hardware GPU. */
 export function assertLocalModelTestEvidence(

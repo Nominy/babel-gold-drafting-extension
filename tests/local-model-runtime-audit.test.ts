@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as ort from '@nominy/babel-ort-webgpu/runtime';
-import { __localModelRuntimeTesting as runtime } from '../src/core/local-model-runtime';
+import { localInference } from '../src/core/inference-host';
 import type { PlacementGraph } from '@nominy/babel-ort-webgpu/placement';
+
+const runtime = localInference.testing;
 
 const graph: PlacementGraph = { path: 'fixture-audit.onnx', sha256: 'a'.repeat(64), nodes: [{ name: 'projection', opType: 'MatMul', placement: 'gpu', reason: 'Fixture neural projection',
   inputs: [{ name: 'x', dtype: 'float16', ancestry: 'neural-data' }], outputs: [{ name: 'y', dtype: 'float16', ancestry: 'neural-data' }] }] };

@@ -10,7 +10,7 @@ import type { EnhancementModelDescriptor } from '../core/audio-enhancement-swarm
 import { ERROR_TASK_MAX_AUDIO_BYTES, ErrorTaskError } from '../core/error-task-protocol';
 import type { L0TimingRequestCallbacks } from '../core/l0-timing-client';
 import type { CachedBundleDescriptor, LocalModelProgress, LocalModelStatus } from '../core/local-model-bundle';
-import type { LocalTranscriptResult } from '../core/local-model-runtime';
+import type { LocalTranscriptResult } from '@nominy/babel-inference-runtime/types';
 import { assertLocalModelTestEvidence } from '../core/local-model-test-evidence';
 import { MaiError } from '../core/mai-protocol';
 import type { CapturedAudioTrack, TranscriptJob } from '../core/types';

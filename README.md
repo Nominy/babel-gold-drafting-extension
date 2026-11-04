@@ -63,7 +63,7 @@ Load `babel-gold-drafting-extension/` unpacked in `chrome://extensions`. Run `np
   pass is never restarted for the same timing.
 - Fix (volunteers): render-only `e2e-draft` leases failed with "Full-lane e2e timing … is unavailable or belongs to an
   older model" when the worker already cached a different timing or draft text of the same task; the lease's records
-  now replace the cached ones (`requireCachedTask`, `src/core/local-model-runtime.ts`).
+  now replace the cached ones (`requireCachedTask`, `@nominy/babel-inference-runtime/runtime`).
 
 ### 0.4.3
 
@@ -650,6 +650,14 @@ Options sends sample audio through the chunked background → offscreen message 
 owns inference, so the Options bundle does not embed ONNX Runtime. Options checks actual WebGPU evidence
 and current installation ownership before recording its test stamp; a failed or stale test never activates models.
 
+`@nominy/babel-inference-runtime/runtime` owns the inference factory, sessions, retained encoder state,
+bounded task caches and profiling. Gold's `src/core/inference-host.ts` composes one `localInference` instance
+per realm with model storage, release/build identities, packaged workers and Chrome asset paths. The offscreen
+host and volunteer share that instance; the private backend owns another in its browser realm. Gold prepares
+task identity and lane audio lazily, so retained encoder state does not require recapturing/preparing audio.
+Portable diagnostic types are imported from `@nominy/babel-inference-runtime/types`, never through the
+compute implementation. Model installation, settings, editor/IPC policy and credentials remain Gold-owned.
+
 The offscreen host coalesces repetitive observations for the same request/unit
 before Chrome IPC, at a 250 ms interval. Initial observations, phase/lane/model
 or window/batch/clip changes, counter resets, and completion still pass
@@ -667,7 +675,7 @@ package rather than a physical Gold ORT path. Direct Zip JSEP imports use the pa
 the package's structural observation contract. Pure kernel tests and GPU harnesses live in the package.
 
 The separate compiled `applicationSourceSha256` binds the actual application sources, compiler configuration,
-build helpers and the installed Babel platform, inference-core, ORT and LFM packages using `scripts/inference-source-identity.mjs`.
+build helpers, the installed Babel platform packages and all five inference packages using `scripts/inference-source-identity.mjs`.
 It is refreshed after asset preparation and on watch rebuilds. Generated release/approval metadata is excluded,
 so approval-only metadata changes do not create a circular digest. These identities describe the executing
 software; they are not model-quality approval gates.

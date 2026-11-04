@@ -1,9 +1,7 @@
 import { setupLocalModels, getCachedBundleDescriptor, getLocalModelStatus, markLocalModelWebGpuTested, removeLocalModels } from '../core/local-model-bundle';
 import { INFERENCE_RELEASE, SHARED_E2E_PROTOCOL } from '../core/inference-release';
 import { IS_PRIVATE_VALIDATION_BUILD, LOCAL_MODEL_BASE_URL, LOCAL_MODEL_SAMPLE_URL, DEFAULT_SETTINGS } from '../core/settings';
-import {
-  generateLocalDraftText, generateLocalL0Timing, generateLocalL0DraftFromTiming, resolveLocalDraftTextMode, transcribeLocalAudio
-} from '../core/local-model-runtime';
+import { localInference } from '../core/inference-host';
 import type { L0TimingResponse, LocalInferenceProgress } from '@nominy/babel-inference-core/contracts';
 import type { TranscriptJob, TranscriptRow } from '../core/types';
 import { enhanceAudioTracks, getAudioEnhancementModel } from '../core/audio-enhancement-runtime';
@@ -25,7 +23,7 @@ async function prepare() {
   if (!response.ok) throw new Error('Backend GPU preflight sample is unavailable.');
   const sample = await response.blob();
   // The shared remote protocol serves CTC text (`llm: false`), whatever text decoder the bundle defaults to.
-  await transcribeLocalAudio(sample, { textDecoder: 'ctc' });
+  await localInference.transcribe(sample, { textDecoder: 'ctc' });
   await markLocalModelWebGpuTested(LOCAL_MODEL_BASE_URL, descriptor.identity);
   // Execute the packaged graph and DSP, not merely an adapter availability probe.
   const enhanced = await enhanceAudioTracks([0, 1].map(index => ({
@@ -54,7 +52,7 @@ async function prepareE2E(allowPrivateValidation = false, emit?: BackendEmit) {
   if (!descriptor) throw new Error('Shared E2E backend model installation failed.');
   const response = await fetch(LOCAL_MODEL_SAMPLE_URL);
   if (!response.ok) throw new Error('Shared E2E GPU preflight sample is unavailable.');
-  const result = await transcribeLocalAudio(await response.blob(), { textDecoder: 'ctc',
+  const result = await localInference.transcribe(await response.blob(), { textDecoder: 'ctc',
     callbacks: emit ? { onInferenceProgress: progress => { events.push(emit({ progress })); } } : undefined });
   await Promise.all(events);
   await markLocalModelWebGpuTested(LOCAL_MODEL_BASE_URL, descriptor.identity);
@@ -83,7 +81,7 @@ async function transcribe(payload: { taskId: string; tracks: Array<{ lane: strin
   });
   const events: Promise<void>[] = [];
   try {
-    return await generateLocalL0Timing({ ...DEFAULT_SETTINGS, localTextDecoder: 'ctc' }, job, tracks,
+    return await localInference.generateTiming(job, tracks,
       emit ? { onInferenceProgress: progress => { events.push(emit({ progress })); } } : undefined, payload.taskId);
   } finally { await Promise.all(events); }
 }
@@ -130,11 +128,11 @@ const hostApi = createHostApi({
   installModels: (onProgress, signal) => setupLocalModels(LOCAL_MODEL_BASE_URL, onProgress, signal),
   removeModels: removeLocalModels,
   markTested: identity => markLocalModelWebGpuTested(LOCAL_MODEL_BASE_URL, identity),
-  transcribe: transcribeLocalAudio,
-  timing: (job, tracks, callbacks, taskId, signal) => generateLocalL0Timing(DEFAULT_SETTINGS, job, tracks, callbacks, taskId, signal),
-  draftTextMode: () => resolveLocalDraftTextMode(DEFAULT_SETTINGS),
-  draftText: (job, tracks, callbacks, taskId, signal) => generateLocalDraftText(DEFAULT_SETTINGS, job, tracks, callbacks, taskId, signal),
-  renderDraft: generateLocalL0DraftFromTiming,
+  transcribe: localInference.transcribe,
+  timing: localInference.generateTiming,
+  draftTextMode: () => localInference.resolveDraftTextMode(DEFAULT_SETTINGS),
+  draftText: (job, tracks, callbacks, taskId, signal) => localInference.generateDraftText(DEFAULT_SETTINGS, job, tracks, callbacks, taskId, signal),
+  renderDraft: localInference.renderDraft,
   enhance: enhanceAudioTracks,
   enhancementModel: getAudioEnhancementModel
 });
@@ -147,7 +145,7 @@ Object.assign(globalThis, { babelInference: {
   transcribe,
   enhancePair,
   /** CTC timing words of a timing record (the shared remote protocol's `llm: false` draft). */
-  renderTimingDraft: (timing: L0TimingResponse, rows?: TranscriptRow[]) => generateLocalL0DraftFromTiming(timing, rows),
+  renderTimingDraft: (timing: L0TimingResponse, rows?: TranscriptRow[]) => localInference.renderDraft(timing, rows),
   // Native host API (contract: envelope results, requestId + cancel, audio sources by URL).
   ...hostApi
 } });

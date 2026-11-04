@@ -4,7 +4,7 @@ import { createErrorTaskBroker, type ErrorTaskBrokerDependencies } from '../src/
 import { ERROR_TASK_LOCAL_MODEL } from '../src/background/error-task-asr';
 import { ErrorTaskError, type ErrorTaskRequest, type ErrorTaskProgress } from '../src/core/error-task-protocol';
 import { DEFAULT_SETTINGS, PUBLIC_L0_BASE_URL } from '../src/core/settings';
-import type { LocalTranscriptResult } from '../src/core/local-model-runtime';
+import type { LocalTranscriptResult } from '@nominy/babel-inference-runtime/types';
 import type { ExtensionSettings } from '../src/core/types';
 import type { L0TimingResponse } from '@nominy/babel-inference-core/contracts';
 import { capability, capabilityResponse, remoteModels } from './remote-inference-fixtures';

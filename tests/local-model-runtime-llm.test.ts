@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { __localModelRuntimeTesting } from '../src/core/local-model-runtime';
+import { localInference } from '../src/core/inference-host';
 import { INFERENCE_RELEASE } from '../src/core/inference-release';
 import { assembleLane, createE2EModel, hydrateE2ETiming, renderTimingRows } from '@nominy/babel-inference-core/e2e-record';
 import { LocalTimingUnavailableError } from '@nominy/babel-inference-core/errors';
@@ -11,7 +11,7 @@ import type { E2ETextResources } from '@nominy/babel-inference-core/e2e-numerals
 import type { L0LlmChunk, L0TimingResponse } from '@nominy/babel-inference-core/contracts';
 
 // The runtime's task caches (resolveCachedTask) over record hydration/rendering, which live in core e2e-record.
-const runtime = { ...__localModelRuntimeTesting, renderTimingRows };
+const runtime = { ...localInference.testing, renderTimingRows };
 const coreFixture = (name: string) => new URL(import.meta.resolve(`@nominy/babel-inference-core/test-fixtures/${name}`));
 // LLM lanes (pipeline shared-encoder-learned-rows-llm-v1): verbatim LLM row text, units force-aligned on cached CTC frames.
 Object.assign(globalThis, { __BABEL_ORT_RUNTIME_BUILD_SHA256__: '5'.repeat(64), __BABEL_APPLICATION_SOURCE_SHA256__: '6'.repeat(64) });

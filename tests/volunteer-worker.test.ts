@@ -10,7 +10,7 @@ import { ENHANCEMENT_MAX_TRACK_BYTES, ENHANCEMENT_MODEL_ID, ENHANCEMENT_SOURCE_G
 import type { EnhancedAudioBatch } from '../src/core/audio-enhancement-runtime';
 import { INFERENCE_RELEASE } from '../src/core/inference-release';
 import { E2E_SWARM_LLM_MODEL, E2E_SWARM_TIMING_MODEL, e2eSwarmModelOf } from '../src/core/e2e-swarm-protocol';
-import { generateLocalL0Timing } from '../src/core/local-model-runtime';
+import { localInference } from '../src/core/inference-host';
 
 const enhancementModel = { id: ENHANCEMENT_MODEL_ID, sha256: 'e'.repeat(64), sourceGraphSha256: ENHANCEMENT_SOURCE_GRAPH_SHA256 };
 
@@ -532,7 +532,7 @@ test('replacement refuses changed Original bytes before invoking the acoustic mo
 test('cancelled replacement work cannot enter model preparation', async () => {
   const controller = new AbortController();
   controller.abort(new Error('lease withdrawn'));
-  await assert.rejects(generateLocalL0Timing(DEFAULT_SETTINGS, { jobId: 'cancelled', rows: [] }, [],
+  await assert.rejects(localInference.generateTiming({ jobId: 'cancelled', rows: [] }, [],
     undefined, 'cancelled', controller.signal), /lease withdrawn/);
 });
 

@@ -1,5 +1,5 @@
 import { isAudioEnhancementProgress, type AudioEnhancementChunk, type AudioEnhancementProgress, type AudioEnhancementResult, type AudioEnhancementTrackMetadata } from '@nominy/babel-babel-runtime';
-import type { LocalTranscriptResult } from './local-model-runtime';
+import type { LocalTranscriptResult } from '@nominy/babel-inference-runtime/types';
 import type { ExtensionSettings, TranscriptJob, TranscriptRow } from './types';
 import type { L0DraftResponse, L0TimingTrack, LocalInferenceProgress } from '@nominy/babel-inference-core/contracts';
 

@@ -5,7 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const defaultRoot = fileURLToPath(new URL('..', import.meta.url));
-const packages = ['@nominy/babel-babel-runtime', '@nominy/babel-extension-frontend', '@nominy/babel-inference-core', '@nominy/babel-ort-webgpu', '@nominy/babel-lfm3', '@nominy/babel-zipenhancer'];
+const packages = ['@nominy/babel-babel-runtime', '@nominy/babel-extension-frontend', '@nominy/babel-inference-core',
+  '@nominy/babel-ort-webgpu', '@nominy/babel-lfm3', '@nominy/babel-zipenhancer', '@nominy/babel-inference-runtime'];
 const buildFiles = ['package.json', 'package-lock.json', 'tsconfig.json', 'esbuild.config.mjs', 'scripts/build-cache.mjs',
   'scripts/inference-runtime-build.mjs',
   'scripts/build-inference-backend.mjs', 'scripts/inference-source-identity.mjs', 'scripts/e2e-tag-parity.ts'];

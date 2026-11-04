@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { __localModelRuntimeTesting as runtime } from '../src/core/local-model-runtime';
+import { localInference } from '../src/core/inference-host';
 import { INFERENCE_RELEASE } from '../src/core/inference-release';
 import { assembleLane, createE2EModel, decodeChunkOutputs, hydrateE2ETiming, renderTimingRows } from '@nominy/babel-inference-core/e2e-record';
 import { LocalTimingUnavailableError } from '@nominy/babel-inference-core/errors';
 import type { E2ETextResources } from '@nominy/babel-inference-core/e2e-numerals';
 import type { L0E2EUnit, L0TimingResponse } from '@nominy/babel-inference-core/contracts';
+
+const runtime = localInference.testing;
 
 // Explicit unit-test backend identity; production uses the independently compiled build.
 const TEST_RUNTIME_BUILD_SHA256 = '5'.repeat(64);

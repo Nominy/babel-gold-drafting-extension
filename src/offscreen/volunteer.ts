@@ -12,7 +12,7 @@ import {
 } from '../core/audio-enhancement-swarm-protocol';
 import { E2E_LEASE_BYTES, e2eSwarmModelOf, isE2ESwarmModel, parseE2ESwarmLease, type E2ESwarmModel, type E2ESwarmLease } from '../core/e2e-swarm-protocol';
 import { getCachedBundleDescriptor } from '../core/local-model-bundle';
-import { generateLocalL0Timing, generateLocalDraftText, generateLocalL0DraftFromTiming } from '../core/local-model-runtime';
+import { localInference } from '../core/inference-host';
 import { parseL0TimingResponse } from '../core/l0-timing-client';
 import { enhancementSha256 } from '../core/audio-enhancement-cache';
 import { advanceDraftTextOverall, advanceL0TimingOverall, formatOverallLabel, type DraftTextOverall, type L0TimingOverall } from '../core/overall-progress';
@@ -47,9 +47,9 @@ export interface VolunteerDependencies {
   ready: () => Promise<VolunteerReadiness>;
   runExclusive: <T>(action: () => Promise<T>) => Promise<T>;
   enhance: typeof enhanceAudioTracks;
-  transcribe: typeof generateLocalL0Timing;
-  draftText: typeof generateLocalDraftText;
-  draft: typeof generateLocalL0DraftFromTiming;
+  transcribe: typeof localInference.generateTiming;
+  draftText: typeof localInference.generateDraftText;
+  draft: typeof localInference.renderDraft;
   wait: (ms: number, signal: AbortSignal) => Promise<void>;
 }
 
@@ -93,9 +93,9 @@ export const defaultVolunteerDependencies: VolunteerDependencies = {
   },
   runExclusive: (action) => action(),
   enhance: enhanceAudioTracks,
-  transcribe: generateLocalL0Timing,
-  draftText: generateLocalDraftText,
-  draft: generateLocalL0DraftFromTiming,
+  transcribe: localInference.generateTiming,
+  draftText: localInference.generateDraftText,
+  draft: localInference.renderDraft,
   wait: (ms, signal) => new Promise<void>((resolve) => {
     if (signal.aborted) { resolve(); return; }
     const finish = () => {
@@ -271,7 +271,7 @@ async function executeE2ELease(lease: E2ESwarmLease, readiness: VolunteerReadine
       return { ...rows, draftText };
     }
     const tracks = await downloadOriginals();
-    const result = await dependencies.runExclusive(() => dependencies.transcribe(settings, job, tracks,
+    const result = await dependencies.runExclusive(() => dependencies.transcribe(job, tracks,
       { onInferenceProgress: publish }, taskId, signal));
     await progressTail;
     signal.throwIfAborted();
