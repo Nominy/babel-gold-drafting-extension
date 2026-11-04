@@ -3,6 +3,7 @@ import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ortJsepBuildOptions } from './ort-jsep-options.mjs';
+import { ORT_LFM3_PACKAGE, ortLfm3RuntimeAssetNames } from './ort-runtime-identity.mjs';
 import { prepareZipWebGpuArtifact, zipWebGpuAssets } from './zip-webgpu-artifact.mjs';
 import { inferenceSourceIdentityPlugin } from './inference-source-identity.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -28,16 +29,27 @@ await mkdir(path.join(destination, 'dist/models'), { recursive: true });
 for (const name of zipWebGpuAssets) {
   await copyFile(path.join(root, 'models', name), path.join(destination, 'dist/models', name));
 }
+// Transcription Studio hosts this page in WebView2 and maps lane audio to the https://studio-audio.example virtual host.
+// A fixed public key (not the store extension's) pins the id lpheeelinpiegglaogcfhnenmjiebadd, so the origin owning
+// the cached model bundle survives install-path changes. Unpacked loading needs no private key; none is kept.
+const BACKEND_EXTENSION_KEY = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA8/EczXM+oDWjjP2AbSlWFre68CfcO9m0I/B4NWefskYGYTxxG5U1uXT9cYwKy+G9ggzUUbJSU5wLxOUkxP4B1Wao7amYn1T4/DUXGp+/FvWf/oheaH93b5n+3vgHQGG4ycmVBnN7h909YHwtcYsqrRKud/thsEz385m+ODlkTKzNSVpXGkQxxBx8KnM7BMubXpsqTX37TLWrRvfmZ2ElwjZuvg86P56R1RiG+AuLW1GnVCA952Rpach2UblgYxLWv97ugqdf146HQSrDYvyX9DyrBcIIu5yqY6vZBCB+zstiyQK8JASlsagws8yOkIWIaIKB3I1pGQloHIIO3kNMtQIDAQAB';
 await writeFile(path.join(destination, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'Babel trusted e2e-tag runtime', version,
-  permissions: ['storage', 'unlimitedStorage'], host_permissions: ['https://reviewgen.ovh/*', 'http://127.0.0.1/*', 'http://localhost/*'],
+  key: BACKEND_EXTENSION_KEY,
+  permissions: ['storage', 'unlimitedStorage'],
+  host_permissions: ['https://reviewgen.ovh/*', 'http://127.0.0.1/*', 'http://localhost/*', 'https://studio-audio.example/*'],
   background: { service_worker: 'background.js' },
-  content_security_policy: { extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; connect-src 'self' https://reviewgen.ovh http://127.0.0.1:* http://localhost:*" }
+  content_security_policy: { extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; connect-src 'self' https://reviewgen.ovh http://127.0.0.1:* http://localhost:* https://studio-audio.example" }
 }, null, 2));
 await writeFile(path.join(destination, 'background.js'), 'chrome.runtime.onInstalled.addListener(() => {});');
 await writeFile(path.join(destination, 'inference.html'), '<!doctype html><meta charset="utf-8"><title>Babel inference</title><script type="module" src="inference.js"></script>');
 await mkdir(path.join(destination, 'dist/vendor/ort'), { recursive: true });
 for (const name of ['ort-wasm-simd-threaded.jsep.wasm', 'ort-wasm-simd-threaded.jsep.mjs']) {
   await copyFile(fileURLToPath(import.meta.resolve(`onnxruntime-web/${name}`)), path.join(destination, 'dist/vendor/ort', name));
+}
+// The LFM3 text decoder (LLM Draft text, model test) runs on ORT 1.30's native WebGPU loader/WASM pair.
+await mkdir(path.join(destination, 'dist/vendor/ort-lfm3'), { recursive: true });
+for (const name of ortLfm3RuntimeAssetNames) {
+  await copyFile(fileURLToPath(import.meta.resolve(`${ORT_LFM3_PACKAGE}/${name}`)), path.join(destination, 'dist/vendor/ort-lfm3', name));
 }
 await copyFile(path.join(root, 'model-release.json'), path.join(root, '.artifacts/inference-backend/model-release.json'));
 await copyFile(path.join(root, 'scripts/inference-backend-worker.mjs'), path.join(root, '.artifacts/inference-backend/worker.mjs'));

@@ -11,7 +11,8 @@ import { createSyntheticPrivateBundle, SYNTHETIC_APPLICATION_SOURCE_SHA256 } fro
 // Intentionally exercise module initialization with private-build defines before settings is evaluated.
 Object.assign(globalThis, { __BABEL_PRIVATE_VALIDATION_BUILD__: true, __BABEL_APPLICATION_SOURCE_SHA256__: SYNTHETIC_APPLICATION_SOURCE_SHA256 });
 const TEST_BUNDLE = createSyntheticPrivateBundle('options-admission');
-const { assertLocalModelTestEvidence, boot } = await import('../src/options/options');
+const { boot } = await import('../src/options/options');
+const { assertLocalModelTestEvidence } = await import('../src/core/local-model-test-evidence');
 const { getCachedBundleDescriptor, getLocalModelStatus } = await import('../src/core/local-model-bundle');
 const { loadSettings, permitsPrivateLocalValidation, PUBLIC_L0_BASE_URL } = await import('../src/core/settings');
 import {

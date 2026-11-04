@@ -71,7 +71,7 @@ try {
             audio[track.fieldName] = (await readFile(command.paths[track.fieldName])).toString('base64');
           }
           result = await page.evaluate(({ id, payload, audio }) =>
-            globalThis.babelInference.enhance(payload, audio, event => globalThis.babelBackendEvent(id, event)),
+            globalThis.babelInference.enhancePair(payload, audio, event => globalThis.babelBackendEvent(id, event)),
           { id: command.id, payload: command.payload, audio });
           if ([...active.outputs.values()].some(output => output.offset !== output.expected)) throw new Error('Backend returned incomplete audio.');
         } catch (error) {
@@ -94,7 +94,7 @@ try {
             globalThis.babelInference.transcribe(payload, audio, event => globalThis.babelBackendEvent(id, event)),
           { id: command.id, payload: command.payload, audio });
         } finally { active = undefined; }
-      } else if (command.operation === 'draft') result = await page.evaluate(({ timing, options }) => globalThis.babelInference.draft(timing, options?.preserveRows), command);
+      } else if (command.operation === 'draft') result = await page.evaluate(({ timing, options }) => globalThis.babelInference.renderTimingDraft(timing, options?.preserveRows), command);
       else throw new Error('Unsupported backend RPC operation.');
       process.stdout.write(`${JSON.stringify({ id: command.id, result })}\n`);
     } catch (error) {

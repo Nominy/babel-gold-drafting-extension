@@ -51,6 +51,42 @@ function clipWords(words: unknown, durationSeconds: number): ErrorTaskWord[] {
   return result;
 }
 
+/** The local (This PC) branch: Russian clips only, never a remote fallback. `secrets` are redacted from runtime errors. */
+export async function transcribeErrorTaskClipLocally(options: {
+  language: string | undefined;
+  audio: MaiPcmAudio;
+  signal: AbortSignal;
+  transcribeLocal: ErrorTaskLocalTranscriber;
+  publish: (phase: Extract<ErrorTaskProgress['phase'], 'waiting-local' | 'adapting'>) => void;
+  secrets: readonly string[];
+}): Promise<ErrorTaskAlignResult> {
+  const { audio, signal, publish } = options;
+  signal.throwIfAborted();
+  if (options.language?.split('-')[0] !== 'ru') {
+    throw new ErrorTaskError('unsupported-language', 'Local ASR alignment supports Russian only; no remote transcription fallback is used.');
+  }
+  publish('waiting-local');
+  signal.throwIfAborted();
+  let result: LocalTranscriptResult;
+  try { result = await options.transcribeLocal(new Blob([audio.bytes], { type: 'audio/wav' }), signal); }
+  catch (error) {
+    signal.throwIfAborted();
+    let detail = error instanceof Error ? error.message : String(error);
+    for (const secret of options.secrets) {
+      if (secret.trim()) detail = detail.replaceAll(secret.trim(), '[redacted]');
+    }
+    detail = detail.replace(/[\u0000-\u001f\u007f]/gu, ' ').slice(0, 1000);
+    throw new ErrorTaskError('local-model-unavailable',
+      `Local ASR failed: ${detail}. Check the installed local model in Gold settings; no remote transcription fallback was used.`);
+  }
+  signal.throwIfAborted();
+  publish('adapting');
+  if (!Number.isFinite(result.durationSeconds) || Math.abs(result.durationSeconds - audio.durationSeconds) > 1 / audio.sampleRate + 1e-7) {
+    throw new ErrorTaskError('invalid-provider-response', 'Local ASR returned a duration that does not match the captured clip.');
+  }
+  return { words: clipWords(result.tokens, audio.durationSeconds), receipt: { provider: 'local', model: ERROR_TASK_LOCAL_MODEL } };
+}
+
 export async function transcribeErrorTaskClip(options: {
   request: ErrorTaskRequest;
   audio: MaiPcmAudio;
@@ -64,29 +100,8 @@ export async function transcribeErrorTaskClip(options: {
   const { request, audio, key, settings, signal, publish } = options;
   signal.throwIfAborted();
   if (settings.executionLocation === 'local') {
-    if (request.comparison?.language.split('-')[0] !== 'ru') {
-      throw new ErrorTaskError('unsupported-language', 'Local ASR alignment supports Russian only; no remote transcription fallback is used.');
-    }
-    publish('waiting-local');
-    signal.throwIfAborted();
-    let result: LocalTranscriptResult;
-    try { result = await options.transcribeLocal(new Blob([audio.bytes], { type: 'audio/wav' }), signal); }
-    catch (error) {
-      signal.throwIfAborted();
-      let detail = error instanceof Error ? error.message : String(error);
-      for (const secret of [settings.openRouterApiKey, settings.remoteInferenceApiKey]) {
-        if (secret.trim()) detail = detail.replaceAll(secret.trim(), '[redacted]');
-      }
-      detail = detail.replace(/[\u0000-\u001f\u007f]/gu, ' ').slice(0, 1000);
-      throw new ErrorTaskError('local-model-unavailable',
-        `Local ASR failed: ${detail}. Check the installed local model in Gold settings; no remote transcription fallback was used.`);
-    }
-    signal.throwIfAborted();
-    publish('adapting');
-    if (!Number.isFinite(result.durationSeconds) || Math.abs(result.durationSeconds - audio.durationSeconds) > 1 / audio.sampleRate + 1e-7) {
-      throw new ErrorTaskError('invalid-provider-response', 'Local ASR returned a duration that does not match the captured clip.');
-    }
-    return { words: clipWords(result.tokens, audio.durationSeconds), receipt: { provider: 'local', model: ERROR_TASK_LOCAL_MODEL } };
+    return transcribeErrorTaskClipLocally({ language: request.comparison?.language, audio, signal,
+      transcribeLocal: options.transcribeLocal, publish, secrets: [settings.openRouterApiKey, settings.remoteInferenceApiKey] });
   }
 
   publish('checking-remote');

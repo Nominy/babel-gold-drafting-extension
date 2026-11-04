@@ -28,6 +28,9 @@ export type LocalModelProgress = {
   phase?: ModelCacheProgress['phase'];
   fileBytes?: number;
   fileTotalBytes?: number;
+  /** Zero-based manifest position of the current file, out of fileCount files (callback only; not persisted). */
+  fileIndex?: number;
+  fileCount?: number;
 };
 
 export type LocalModelStatus = {
@@ -586,11 +589,12 @@ export async function setupLocalModels(
   let completedBytes = 0, totalBytes = 0, currentFileBytes = 0;
   let currentPath = 'manifest.json';
   let phase: ModelCacheProgress['phase'] = 'downloading';
+  let manifestFiles: readonly ManifestFile[] = [];
   const publish = async (file?: ManifestFile, update?: ModelCacheProgress): Promise<void> => {
     if (update) { phase = update.phase; currentFileBytes = Math.max(currentFileBytes, update.fileBytes); }
     const progress: LocalModelProgress = { completedBytes: completedBytes + currentFileBytes, totalBytes, currentPath, phase,
       ...(file ? { fileBytes: currentFileBytes, fileTotalBytes: file.bytes } : {}) };
-    onProgress?.(progress);
+    onProgress?.(file ? { ...progress, fileIndex: manifestFiles.indexOf(file), fileCount: manifestFiles.length } : progress);
     await writeStatus({ baseUrl: normalizedBaseUrl, operationId, startedAt, updatedAt: Date.now(), state: 'downloading', ...progress });
   };
   try {
@@ -600,6 +604,7 @@ export async function setupLocalModels(
     if (!manifestResponse.ok) throw new Error(`Failed to download local model manifest: HTTP ${manifestResponse.status}`);
     const { manifest, bytes: manifestBytes } = await readManifestResponse(manifestResponse);
     totalBytes = manifest.totalBytes;
+    manifestFiles = manifest.files;
     completedBytes = 0;
     // An explicit install always rescans the active bundle; it never trusts this realm's memo.
     validatedGenerations.clear();
