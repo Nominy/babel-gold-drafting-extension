@@ -35,7 +35,11 @@ export async function readInferenceSourceSnapshot({ rootDir = defaultRoot, onPro
       const filename = path.join(directory, entry.name), key = `${prefix}/${entry.name}`;
       if (entry.isSymbolicLink()) throw new Error(`Inner symlink is not an inference source: ${key}`);
       if (entry.isDirectory()) await walk(filename, key, boundary, dependency);
-      else if (entry.isFile()) await add(filename, key, boundary);
+      else if (entry.isFile()) {
+        // Native exporter imports create bytecode caches; these are not browser source inputs.
+        if (dependency && entry.name.endsWith('.pyc')) continue;
+        await add(filename, key, boundary);
+      }
       else throw new Error(`Non-regular inference source: ${key}`);
     }
   }

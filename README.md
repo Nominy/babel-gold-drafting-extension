@@ -16,7 +16,7 @@ git clone --no-checkout -c "core.attributesfile=$PWD/.github/actions/checkout-pr
   https://github.com/Nominy/babel-extension-platform.git ../../shared/babel-extension-platform
 git -C ../../shared/babel-extension-platform checkout --detach 6ea88e03b880630ccdd6274e19f7cbbc2abd7613
 git clone --no-checkout https://github.com/Nominy/babel-inference.git ../../shared/babel-inference
-git -C ../../shared/babel-inference checkout --detach aadd3cacc8aed1675aa5cfc7ef55fea0313daa80
+git -C ../../shared/babel-inference checkout --detach b1a64c6cd999566a332510701bbd5a38a70b5560
 ```
 
 For an existing shared checkout, do not discard local changes. After saving them, configure its

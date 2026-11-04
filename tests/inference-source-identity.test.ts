@@ -54,6 +54,17 @@ test('source snapshot binds actual source and installed integration bytes, not g
   assert.notEqual((await readInferenceSourceSnapshot({ rootDir: root })).sha256, changedBuild.sha256);
 });
 
+test('native Python bytecode caches do not change browser identity, but neighboring source still does', async t => {
+  const root = await sourceFixture(t);
+  const first = await readInferenceSourceSnapshot({ rootDir: root });
+  const cache = path.join(root, 'node_modules/@nominy/babel-zipenhancer/tools/__pycache__');
+  await mkdir(cache, { recursive: true });
+  await writeFile(path.join(cache, 'exporter.cpython-312.pyc'), Uint8Array.of(1, 2, 3));
+  assert.equal((await readInferenceSourceSnapshot({ rootDir: root })).sha256, first.sha256);
+  await writeFile(path.join(cache, 'source.mjs'), 'export const changed = true;');
+  assert.notEqual((await readInferenceSourceSnapshot({ rootDir: root })).sha256, first.sha256);
+});
+
 test('only explicitly named installed package roots may be workspace links; inner escapes fail closed', async t => {
   const root = await sourceFixture(t), external = await mkdtemp(path.join(tmpdir(), 'babel-source-package-'));
   t.after(() => rm(external, { recursive: true, force: true }));
