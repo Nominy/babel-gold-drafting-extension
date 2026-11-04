@@ -41,6 +41,12 @@ jobs:
         working-directory: ../../shared/babel-extension-platform
         run: npm ci
 
+      - name: Install shared inference dependencies
+        working-directory: ../../shared/babel-inference
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+        run: npm ci
+
       - name: Install dependencies
         env:
           # Gold runs ONNX in the browser; Node CUDA binaries are not used.

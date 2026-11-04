@@ -16,7 +16,7 @@ git clone --no-checkout -c "core.attributesfile=$PWD/.github/actions/checkout-pr
   https://github.com/Nominy/babel-extension-platform.git ../../shared/babel-extension-platform
 git -C ../../shared/babel-extension-platform checkout --detach 6ea88e03b880630ccdd6274e19f7cbbc2abd7613
 git clone --no-checkout https://github.com/Nominy/babel-inference.git ../../shared/babel-inference
-git -C ../../shared/babel-inference checkout --detach 03ca706ef76bfb37408fbe624a4b2194b7f981ee
+git -C ../../shared/babel-inference checkout --detach aadd3cacc8aed1675aa5cfc7ef55fea0313daa80
 ```
 
 For an existing shared checkout, do not discard local changes. After saving them, configure its
@@ -31,6 +31,7 @@ From this directory:
 
 ```sh
 npm --prefix ../../shared/babel-extension-platform ci
+npm --prefix ../../shared/babel-inference ci
 npm ci
 npm run build
 ```
