@@ -1,4 +1,4 @@
-import type { LocalInferenceProgress } from './types';
+import type { LocalInferenceProgress } from '@nominy/babel-inference-core/contracts';
 
 /**
  * One progress bar per operation. `fraction` is the share (0..1) of the whole operation done so far, `undefined`

@@ -1,13 +1,8 @@
 import { RemoteInferenceError, assertRemoteInferenceCompatible, assertRemoteModelResult, getRemoteInferenceBaseUrl, remoteInferenceHeaders } from './inference-release';
 import { prepareL0TimingTracks, timingAuthorization } from './l0-timing-client';
 import { buildCanonicalTaskIdentity } from './transcript';
-import type {
-  CapturedAudioTrack,
-  ExtensionSettings,
-  L0DraftResponse,
-  L0DraftRow,
-  TranscriptJob
-} from './types';
+import type { CapturedAudioTrack, ExtensionSettings, TranscriptJob } from './types';
+import type { L0DraftResponse, L0DraftRow } from '@nominy/babel-inference-core/contracts';
 
 const L0_CUSTOM_PATH = '/v1/e2e/draft';
 const WAV_HEADER_BYTES = 12;

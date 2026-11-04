@@ -3,7 +3,7 @@ import path from 'node:path';
 import { enhanceAudioThroughSwarm } from '../src/core/audio-enhancement-swarm';
 import { enhancementSha256 } from '../src/core/audio-enhancement-cache';
 import type { PreparedEnhancementSource } from '../src/core/audio-enhancement-cache';
-import { readEnhancementWavHeader } from '../src/core/audio-enhancement-dsp';
+import { readEnhancementWavHeader } from '@nominy/babel-inference-core/enhancement-dsp';
 import { parseEnhancementModel } from '../src/core/audio-enhancement-swarm-protocol';
 
 const audio: string[] = [];

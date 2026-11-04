@@ -10,7 +10,8 @@ import {
   replaceTranscriptWithL0Rows,
   requireL0ReplacementConsumer
 } from '../src/core/l0-replacement-bridge';
-import type { L0DraftRow, TranscriptJob } from '../src/core/types';
+import type { L0DraftRow } from '@nominy/babel-inference-core/contracts';
+import type { TranscriptJob } from '../src/core/types';
 
 const rows: L0DraftRow[] = [
   { id: 'l0-1', lane: 'speaker-1', startSeconds: 0, endSeconds: 1.5, text: 'Первый.' },

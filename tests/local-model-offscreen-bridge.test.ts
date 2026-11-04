@@ -1,6 +1,6 @@
 import type { AudioEnhancementChunk, AudioEnhancementProgress } from '@nominy/babel-babel-runtime';
 import type { EnhancedAudioBatch } from '../src/core/audio-enhancement-runtime';
-import { enhanceZipSamples } from '../src/core/audio-enhancement-dsp';
+import { enhanceZipSamples } from '@nominy/babel-inference-core/enhancement-dsp';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { createLocalModelOffscreenBridge } from '../src/background/local-model-offscreen';
 import { LocalModelBridgeError, createLocalModelClient } from '../src/core/local-model-client';
-import { LocalDraftTextUnavailableError, LocalTimingUnavailableError } from '../src/core/local-model-runtime';
+import { LocalDraftTextUnavailableError, LocalTimingUnavailableError } from '@nominy/babel-inference-core/errors';
 import {
   LOCAL_MODEL_AUDIO_CHUNK_BYTES,
   LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE,
@@ -30,12 +30,8 @@ import {
 import { DEFAULT_SETTINGS } from '../src/core/settings';
 import { buildCanonicalTaskIdentity } from '../src/core/transcript';
 import type { PreparedL0Track } from '../src/core/l0-client';
-import type {
-  CapturedAudioTrack,
-  L0DraftResponse,
-  L0TimingResponse,
-  TranscriptJob
-} from '../src/core/types';
+import type { CapturedAudioTrack, TranscriptJob } from '../src/core/types';
+import type { L0DraftResponse, L0TimingResponse } from '@nominy/babel-inference-core/contracts';
 import { createLocalModelHost, type LocalModelHost } from '../src/offscreen/local-model-host';
 import { L0TimingService } from '../src/content/l0-timing-service';
 import { getL0TimingAvailability } from '../src/content/l0-timing-availability';

@@ -1,13 +1,7 @@
 import { isAudioEnhancementProgress, type AudioEnhancementChunk, type AudioEnhancementProgress, type AudioEnhancementResult, type AudioEnhancementTrackMetadata } from '@nominy/babel-babel-runtime';
 import type { LocalTranscriptResult } from './local-model-runtime';
-import type {
-  ExtensionSettings,
-  L0DraftResponse,
-  L0TimingTrack,
-  LocalInferenceProgress,
-  TranscriptJob,
-  TranscriptRow
-} from './types';
+import type { ExtensionSettings, TranscriptJob, TranscriptRow } from './types';
+import type { L0DraftResponse, L0TimingTrack, LocalInferenceProgress } from '@nominy/babel-inference-core/contracts';
 
 export const LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE = 'babel-gold-drafting:local-model-offscreen';
 export const LOCAL_MODEL_OFFSCREEN_VERSION = 7 as const;

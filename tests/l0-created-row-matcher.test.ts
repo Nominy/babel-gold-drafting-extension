@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { joinL0CreatedRows } from '../src/core/l0-created-row-matcher';
 import type { L0CreatedRowMapping } from '../src/core/l0-replacement-bridge';
-import type { L0DraftRow, TranscriptRow } from '../src/core/types';
+import type { L0DraftRow } from '@nominy/babel-inference-core/contracts';
+import type { TranscriptRow } from '../src/core/types';
 
 function engineRow(
   id: string,

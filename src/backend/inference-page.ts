@@ -2,7 +2,8 @@ import { setupLocalModels, getCachedBundleDescriptor, markLocalModelWebGpuTested
 import { INFERENCE_RELEASE, SHARED_E2E_PROTOCOL } from '../core/inference-release';
 import { IS_PRIVATE_VALIDATION_BUILD, LOCAL_MODEL_BASE_URL, LOCAL_MODEL_SAMPLE_URL, DEFAULT_SETTINGS } from '../core/settings';
 import { generateLocalL0Timing, generateLocalL0DraftFromTiming, transcribeLocalAudio } from '../core/local-model-runtime';
-import type { L0TimingResponse, LocalInferenceProgress, TranscriptJob, TranscriptRow } from '../core/types';
+import type { L0TimingResponse, LocalInferenceProgress } from '@nominy/babel-inference-core/contracts';
+import type { TranscriptJob, TranscriptRow } from '../core/types';
 import { enhanceAudioTracks, getAudioEnhancementModel } from '../core/audio-enhancement-runtime';
 import { parseEnhancementPayload, parseEnhancementTrackMetadata, parseEnhancementWorkerProgress, sameEnhancementModel, verifyEnhancementWav } from '../core/audio-enhancement-swarm-protocol';
 import type { EnhancementWorkerProgress } from '../core/audio-enhancement-swarm-protocol';

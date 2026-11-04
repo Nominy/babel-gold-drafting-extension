@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { IDBFactory } from 'fake-indexeddb';
 import { selectZipEnhancementBackend } from '../src/core/audio-enhancement-backend';
 import { enhanceAudioTracks, getAudioEnhancementModel } from '../src/core/audio-enhancement-runtime';
-import { encodeEnhancementWav } from '../src/core/audio-enhancement-dsp';
+import { encodeEnhancementWav } from '@nominy/babel-inference-core/enhancement-dsp';
 import { enhancementSha256 } from '../src/core/audio-enhancement-cache';
 import { getEnhancementClientId, type EnhancementSwarmPayload } from '../src/core/audio-enhancement-swarm-protocol';
 

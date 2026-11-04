@@ -11,10 +11,9 @@ import {
   isLocalDraftTextCurrent,
   isLocalTimingCurrent,
   resolveLocalDraftTextMode,
-  transcribeLocalAudio,
-  LocalDraftTextUnavailableError,
-  LocalTimingUnavailableError
+  transcribeLocalAudio
 } from '../core/local-model-runtime';
+import { LocalDraftTextUnavailableError, LocalTimingUnavailableError } from '@nominy/babel-inference-core/errors';
 import { createVolunteer, defaultVolunteerDependencies, loadVolunteerSettings } from './volunteer';
 import { isVolunteerMessage } from '../core/volunteer-protocol';
 import {
@@ -51,13 +50,15 @@ import {
 import type {
   CapturedAudioTrack,
   ExtensionSettings,
-  L0DraftResponse,
-  L0TimingResponse,
-  LocalInferenceProgress,
-  LocalModelVerification,
   TranscriptJob,
   TranscriptRow
 } from '../core/types';
+import type {
+  L0DraftResponse,
+  L0TimingResponse,
+  LocalInferenceProgress,
+  LocalModelVerification
+} from '@nominy/babel-inference-core/contracts';
 
 function publicTimingReceipt(timing: L0TimingResponse): L0TimingReceipt {
   const verification = (timing.models.execution as { verification?: LocalModelVerification } | undefined)?.verification;

@@ -11,7 +11,8 @@ import type { L0TimingReceipt } from '../core/local-model-offscreen-protocol';
 import { isBrowserLocalMode, loadSettings, normalizeSettings, SETTINGS_STORAGE_KEY } from '../core/settings';
 import { buildCanonicalTaskIdentity, captureTranscriptJob, readTranscriptTaskIdentity } from '../core/transcript';
 import { advanceL0TimingOverall, overallPercent, type L0TimingOverall } from '../core/overall-progress';
-import type { CapturedAudioTrack, ExtensionSettings, LocalInferenceProgress, TranscriptJob } from '../core/types';
+import type { CapturedAudioTrack, ExtensionSettings, TranscriptJob } from '../core/types';
+import type { LocalInferenceProgress } from '@nominy/babel-inference-core/contracts';
 import {
   getL0TimingAvailability,
   publishL0TimingAvailability,

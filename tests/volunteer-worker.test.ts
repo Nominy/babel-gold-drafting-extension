@@ -4,7 +4,7 @@ import { setImmediate } from 'node:timers/promises';
 import { createVolunteer, defaultVolunteerDependencies, parseLease, type VolunteerDependencies } from '../src/offscreen/volunteer';
 import { createVolunteerLifecycle } from '../src/background/local-model-offscreen';
 import { DEFAULT_SETTINGS, PUBLIC_L0_BASE_URL } from '../src/core/settings';
-import { encodeEnhancementWav } from '../src/core/audio-enhancement-dsp';
+import { encodeEnhancementWav } from '@nominy/babel-inference-core/enhancement-dsp';
 import { enhancementSha256 } from '../src/core/audio-enhancement-cache';
 import { ENHANCEMENT_MAX_TRACK_BYTES, ENHANCEMENT_MODEL_ID, ENHANCEMENT_SOURCE_GRAPH_SHA256, getEnhancementClientId } from '../src/core/audio-enhancement-swarm-protocol';
 import type { EnhancedAudioBatch } from '../src/core/audio-enhancement-runtime';

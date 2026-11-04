@@ -1,6 +1,6 @@
 import type { AudioEnhancementProgress, AudioEnhancementTrackMetadata } from '@nominy/babel-babel-runtime';
 import { enhancementSha256 } from './audio-enhancement-cache';
-import { readEnhancementWavHeader } from './audio-enhancement-dsp';
+import { readEnhancementWavHeader } from '@nominy/babel-inference-core/enhancement-dsp';
 import { LOCAL_MODEL_AUDIO_CHUNK_BYTES } from './local-model-offscreen-protocol';
 
 export const ENHANCEMENT_MODEL_ID = 'zipenhancer-webgpu-2026-10-09-r1';

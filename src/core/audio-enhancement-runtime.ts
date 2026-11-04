@@ -7,9 +7,10 @@ import type { EnhancementModelDescriptor } from './audio-enhancement-swarm-proto
 import { selectZipEnhancementBackend } from './audio-enhancement-backend';
 import type { ZipEnhancementBackend } from './audio-enhancement-backend';
 import { LOCAL_MODEL_AUDIO_CHUNK_BYTES } from './local-model-offscreen-protocol';
-import { decodeEnhancementWav, ZIP_BINS } from './audio-enhancement-dsp';
+import { decodeEnhancementWav, ZIP_BINS } from '@nominy/babel-inference-core/enhancement-dsp';
 import { enhanceZipSamplesInWorker } from './audio-enhancement-pipeline';
-import { createPackagedZipDspWorker, throwIfZipCancelled, ZipDspWorkerClient } from './audio-enhancement-worker-client';
+import { createPackagedZipDspWorker } from './packaged-workers';
+import { throwIfZipCancelled, ZipDspWorkerClient } from '@nominy/babel-inference-core/enhancement-worker-client';
 import { runExclusiveGpuInference } from './local-gpu-run-queue';
 import { createAudioEnhancementPairCache, enhancementSha256, runWithAudioEnhancementPairCache } from './audio-enhancement-cache';
 import type { CapturedAudioTrack, ExtensionSettings } from './types';

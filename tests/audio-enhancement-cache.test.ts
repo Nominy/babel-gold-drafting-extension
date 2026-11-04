@@ -7,7 +7,7 @@ import {
   createAudioEnhancementPairCache, enhancementSha256, runWithAudioEnhancementPairCache,
   type PreparedEnhancementSource, type ReadyEnhancementPair
 } from '../src/core/audio-enhancement-cache';
-import { decodeEnhancementWav, encodeEnhancementWav } from '../src/core/audio-enhancement-dsp';
+import { decodeEnhancementWav, encodeEnhancementWav } from '@nominy/babel-inference-core/enhancement-dsp';
 import type { EnhancedAudioTrack } from '../src/core/audio-enhancement-runtime';
 import { LOCAL_MODEL_AUDIO_CHUNK_BYTES, LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, LOCAL_MODEL_OFFSCREEN_VERSION, decodeAudioChunk } from '../src/core/local-model-offscreen-protocol';
 import type { CapturedAudioTrack } from '../src/core/types';

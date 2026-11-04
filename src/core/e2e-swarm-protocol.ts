@@ -1,7 +1,8 @@
 import { INFERENCE_RELEASE } from './inference-release';
 import type { CachedBundleDescriptor } from './local-model-bundle';
 import { LFM3_TEXT_DECODER_PATH } from './local-lfm3-decoder';
-import type { L0TimingResponse, TranscriptJob } from './types';
+import type { L0TimingResponse } from '@nominy/babel-inference-core/contracts';
+import type { TranscriptJob } from './types';
 
 /**
  * Swarm model protocol v2. A volunteer of this release advertises timing (`e2e-transcribe`: CTC timing words from

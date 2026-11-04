@@ -1,4 +1,5 @@
-import type { L0DraftRow, TranscriptJob } from './types';
+import type { L0DraftRow } from '@nominy/babel-inference-core/contracts';
+import type { TranscriptJob } from './types';
 
 export const L0_REPLACE_REQUEST_TYPE = 'babel-gold-drafting:l0-replace-request';
 export const L0_REPLACE_RESPONSE_TYPE = 'babel-gold-drafting:l0-replace-response';

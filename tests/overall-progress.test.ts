@@ -14,7 +14,7 @@ import {
   type L0TimingOverall,
   type L0TimingProgressPlan
 } from '../src/core/overall-progress';
-import type { LocalInferenceProgress } from '../src/core/types';
+import type { LocalInferenceProgress } from '@nominy/babel-inference-core/contracts';
 
 const event = (phase: string, completed: number, total: number, extra: Partial<LocalInferenceProgress> = {}): LocalInferenceProgress =>
   ({ phase, completed, total, ...extra });

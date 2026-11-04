@@ -1,8 +1,11 @@
 name: Check out pinned private dependencies
-description: Read-only deploy-key checkout of Gold's shared platform and replay source
+description: Read-only deploy-key checkout of Gold's shared platform, inference packages and replay source
 inputs:
   shared-key:
     description: Read-only shared-platform deploy key
+    required: true
+  inference-key:
+    description: Read-only babel-inference deploy key
     required: true
   helper-key:
     description: Read-only Helper replay-source deploy key
@@ -13,21 +16,28 @@ runs:
     - shell: bash
       env:
         SHARED_CHECKOUT_KEY: ${{ inputs.shared-key }}
+        INFERENCE_CHECKOUT_KEY: ${{ inputs.inference-key }}
         HELPER_CHECKOUT_KEY: ${{ inputs.helper-key }}
       run: |
         set -euo pipefail
         test -n "$SHARED_CHECKOUT_KEY"
+        test -n "$INFERENCE_CHECKOUT_KEY"
         test -n "$HELPER_CHECKOUT_KEY"
         key_dir="$(mktemp -d)"
         trap 'rm -rf "$key_dir"' EXIT
         printf '%s\n' "$SHARED_CHECKOUT_KEY" | tr -d '\r' > "$key_dir/shared"
+        printf '%s\n' "$INFERENCE_CHECKOUT_KEY" | tr -d '\r' > "$key_dir/inference"
         printf '%s\n' "$HELPER_CHECKOUT_KEY" | tr -d '\r' > "$key_dir/helper"
-        chmod 600 "$key_dir/shared" "$key_dir/helper"
+        chmod 600 "$key_dir/shared" "$key_dir/inference" "$key_dir/helper"
         mkdir -p ~/.ssh ../../shared
         ssh-keyscan github.com >> ~/.ssh/known_hosts
         export GIT_SSH_COMMAND="ssh -i $key_dir/shared -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
         git clone --filter=blob:none --no-checkout -c "core.attributesfile=$PWD/.github/actions/checkout-private-dependencies/shared.gitattributes" git@github.com:Nominy/babel-extension-platform.git ../../shared/babel-extension-platform
-        git -C ../../shared/babel-extension-platform checkout --detach 5d50f7fb0931b0c9bd32a7bdb3b217cf89abab08
+        git -C ../../shared/babel-extension-platform checkout --detach b0070670ebd095801f9df2c8f4a6cb5680d8a13f
+        # babel-inference's own .gitattributes pins LF for every text file (identical source identity bytes everywhere).
+        export GIT_SSH_COMMAND="ssh -i $key_dir/inference -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+        git clone --filter=blob:none --no-checkout git@github.com:Nominy/babel-inference.git ../../shared/babel-inference
+        git -C ../../shared/babel-inference checkout --detach ff5c4b42e5bc94647f2ca80b7c9027dac3c1a8d6
         export GIT_SSH_COMMAND="ssh -i $key_dir/helper -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
         git clone --filter=blob:none git@github.com:Nominy/babel-helper-extension.git ../../babel-helper-extension-repo
         git -C ../../babel-helper-extension-repo checkout --detach 4ec06efb91cb2990be0ca452d7e6f312a8934de0

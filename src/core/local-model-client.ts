@@ -33,11 +33,10 @@ import {
 import type {
   CapturedAudioTrack,
   ExtensionSettings,
-  L0DraftResponse,
-  LocalInferenceProgress,
   TranscriptJob,
   TranscriptRow
 } from './types';
+import type { L0DraftResponse, LocalInferenceProgress } from '@nominy/babel-inference-core/contracts';
 
 export type LocalModelMessageSender = (message: LocalModelOffscreenRequest) => Promise<unknown>;
 

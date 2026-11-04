@@ -32,9 +32,9 @@ import type {
   DraftSummary,
   ExtensionSettings,
   GenerateDraftResponse,
-  LocalModelVerification,
   TranscriptJob
 } from '../core/types';
+import type { LocalModelVerification } from '@nominy/babel-inference-core/contracts';
 
 const STYLE_ID = 'babel-gold-drafting-style';
 const BUTTON_ID = 'babel-gold-drafting-magic-button';

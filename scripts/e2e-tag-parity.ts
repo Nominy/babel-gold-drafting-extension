@@ -7,11 +7,11 @@
 //   terminal: decode the frames as a whole row (row-end accept set), as the extension's learned-row decode does.
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { createE2ETagConfig, decodeE2ETagProbabilities, type E2ETagSidecar } from '../src/core/local-e2e-tag';
-import { e2eRenderSkazUnits } from '../src/core/local-e2e-text';
-import { loadTypeScriptMorphology } from '../src/core/local-morphology-resources';
-import type { E2ETextResources } from '../src/core/local-e2e-numerals';
-import { parseE2ELanguageModel, type E2ELmSearchParams } from '../src/core/local-e2e-lm';
+import { createE2ETagConfig, decodeE2ETagProbabilities, type E2ETagSidecar } from '@nominy/babel-inference-core/e2e-tag';
+import { e2eRenderSkazUnits } from '@nominy/babel-inference-core/e2e-text';
+import { loadTypeScriptMorphology } from '@nominy/babel-inference-core/morphology-resources';
+import type { E2ETextResources } from '@nominy/babel-inference-core/e2e-numerals';
+import { parseE2ELanguageModel, type E2ELmSearchParams } from '@nominy/babel-inference-core/e2e-lm';
 
 const [sidecarPath, resourcesPath, manifestPath, lmPath, searchJson] = process.argv.slice(2).map(path => path.replace(/\\/g, '/'));
 if (!sidecarPath || !resourcesPath || !manifestPath) throw new Error('usage: e2e-tag-parity.ts <sidecar> <resources> <morphology manifest> [lm search-json]');

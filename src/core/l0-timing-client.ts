@@ -7,14 +7,8 @@ import {
   isL0TimingTokenResponse,
   type L0TimingTokenRequest
 } from './l0-timing-token-protocol';
-import type {
-  CapturedAudioTrack,
-  ExtensionSettings,
-  L0TimingResponse,
-  L0TimingToken,
-  LocalInferenceProgress,
-  TranscriptJob
-} from './types';
+import type { CapturedAudioTrack, ExtensionSettings, TranscriptJob } from './types';
+import type { L0TimingResponse, L0TimingToken, LocalInferenceProgress } from '@nominy/babel-inference-core/contracts';
 
 const L0_TIMING_PATH = '/v1/e2e/transcribe';
 const L0_TIMING_LOOKUP_PATH = '/v1/e2e/timing/lookup';

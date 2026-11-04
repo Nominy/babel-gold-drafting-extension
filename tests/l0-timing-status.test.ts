@@ -10,7 +10,8 @@ import {
 import { publishL0TimingAvailability, subscribeL0TimingAvailability } from '../src/content/l0-timing-availability';
 import { DEFAULT_SETTINGS } from '../src/core/settings';
 import { buildCanonicalTaskIdentity } from '../src/core/transcript';
-import type { CapturedAudioTrack, L0TimingResponse, LocalInferenceProgress, TranscriptJob } from '../src/core/types';
+import type { CapturedAudioTrack, TranscriptJob } from '../src/core/types';
+import type { L0TimingResponse, LocalInferenceProgress } from '@nominy/babel-inference-core/contracts';
 import type { L0TimingRequestCallbacks } from '../src/core/l0-timing-client';
 
 const tracks: CapturedAudioTrack[] = [

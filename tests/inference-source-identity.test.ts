@@ -21,7 +21,7 @@ async function sourceFixture(t: TestContext) {
     'scripts/build-inference-backend.mjs': 'export {};',
     'scripts/inference-source-identity.mjs': await readFile(new URL('../scripts/inference-source-identity.mjs', import.meta.url), 'utf8')
   };
-  for (const name of ['babel-babel-runtime', 'babel-extension-frontend']) {
+  for (const name of ['babel-babel-runtime', 'babel-extension-frontend', 'babel-inference-core']) {
     content[`node_modules/@nominy/${name}/package.json`] = JSON.stringify({ name: `@nominy/${name}` });
     content[`node_modules/@nominy/${name}/src/index.mjs`] = 'export const integration = 1;';
   }
@@ -48,7 +48,11 @@ test('source snapshot binds actual source and installed integration bytes, not g
   const changedIntegration = await readInferenceSourceSnapshot({ rootDir: root });
   assert.notEqual(changedIntegration.sha256, first.sha256);
   await writeFile(path.join(root, 'tsconfig.json'), '{"compilerOptions":{"useDefineForClassFields":true}}');
-  assert.notEqual((await readInferenceSourceSnapshot({ rootDir: root })).sha256, changedIntegration.sha256);
+  const changedBuild = await readInferenceSourceSnapshot({ rootDir: root });
+  assert.notEqual(changedBuild.sha256, changedIntegration.sha256);
+  // Inference packages (decoding, record assembly) are application source too.
+  await writeFile(path.join(root, 'node_modules/@nominy/babel-inference-core/src/index.mjs'), 'export const integration = 3;');
+  assert.notEqual((await readInferenceSourceSnapshot({ rootDir: root })).sha256, changedBuild.sha256);
 });
 
 test('only explicitly named installed package roots may be workspace links; inner escapes fail closed', async t => {

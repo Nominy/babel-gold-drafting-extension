@@ -2,7 +2,7 @@ import { INFERENCE_RELEASE } from '../src/core/inference-release';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
-import { parseSegmentationModel } from '../src/core/local-e2e-shared';
+import { parseSegmentationModel } from '@nominy/babel-inference-core/e2e-shared';
 import { createSyntheticPrivateBundle, type SyntheticPrivateBundle } from './fixtures/local-model-bundle';
 import type { LocalModelProgress } from '../src/core/local-model-bundle';
 // Exercise module initialization after private-build defines: a static import would evaluate settings before this test authority.

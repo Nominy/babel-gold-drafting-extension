@@ -29,7 +29,7 @@ export function createSyntheticPrivateBundle(label: string, options: {
   const graph = { sha256: sha(contents[graphPath]), bytes: contents[graphPath].byteLength };
   // LLM-text releases ship the CTC-target encoder, which activation checks against the sidecar's CTC head.
   const llm = 'e2e/text-decoder.json' in contents;
-  const targets = llm ? JSON.parse(readFileSync(new URL('./e2e-encode/ctc-targets.json', import.meta.url), 'utf8')) : null;
+  const targets = llm ? JSON.parse(readFileSync(new URL(import.meta.resolve('@nominy/babel-inference-core/test-fixtures/e2e-encode/ctc-targets.json')), 'utf8')) : null;
   const head = targets ? { pieces: targets.pieces.map((item: { piece: string }, id: number) => id === targets.unkId ? '⁇' : item.piece.replaceAll('▁', ' ')),
     specialTokens: targets.specialTokens, spaceId: targets.spaceId, unkId: targets.unkId, blankId: targets.blankId,
     numClasses: targets.numClasses, angleClasses: targets.angleClasses } : {};
@@ -42,7 +42,7 @@ export function createSyntheticPrivateBundle(label: string, options: {
         graph: 'lfm3/decoder_q8f16.onnx', externalData: [{ path: 'decoder_q8f16.onnx_data', file: 'lfm3/decoder_q8f16.onnx_data' }] } }));
   }
   // Real frozen GigaAM coefficients, labelled with the pinned release checkpoint (frontend bytes bind it).
-  const frontend = JSON.parse(readFileSync(new URL('./e2e/asr-frontend.json', import.meta.url), 'utf8'));
+  const frontend = JSON.parse(readFileSync(new URL(import.meta.resolve('@nominy/babel-inference-core/test-fixtures/e2e/asr-frontend.json')), 'utf8'));
   contents['e2e/asr-frontend.json'] = bytes(JSON.stringify({ ...frontend, checkpointSha256: INFERENCE_RELEASE.e2e.checkpointSha256 }));
   const graphs: Record<string, unknown> = {};
   for (const name of ['segmentation', 'edges']) {

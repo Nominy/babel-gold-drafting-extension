@@ -40,6 +40,7 @@
     "@noble/hashes": "2.4.0",
     "@nominy/babel-babel-runtime": "file:../../shared/babel-extension-platform/packages/babel-babel-runtime",
     "@nominy/babel-extension-frontend": "file:../../shared/babel-extension-platform/packages/babel-extension-frontend",
+    "@nominy/babel-inference-core": "file:../../shared/babel-inference/packages/babel-inference-core",
     "onnxruntime-web": "1.29.0",
     "onnxruntime-web-lfm3": "npm:onnxruntime-web@1.30.0"
   }

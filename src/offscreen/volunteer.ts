@@ -1,6 +1,7 @@
 import { INFERENCE_RELEASE, INFERENCE_HEADERS } from '../core/inference-release';
 import { IS_DEV_LOCAL_MODEL, LOCAL_MODEL_BASE_URL, PUBLIC_L0_BASE_URL, normalizeL0CustomBaseUrl, normalizeSettings } from '../core/settings';
-import type { CapturedAudioTrack, ExtensionSettings, L0TimingResponse, L0DraftResponse, LocalInferenceProgress } from '../core/types';
+import type { CapturedAudioTrack, ExtensionSettings } from '../core/types';
+import type { L0TimingResponse, L0DraftResponse, LocalInferenceProgress } from '@nominy/babel-inference-core/contracts';
 import type { VolunteerStatus } from '../core/volunteer-protocol';
 import { selectZipEnhancementBackend } from '../core/audio-enhancement-backend';
 import { enhanceAudioTracks, getAudioEnhancementModel, type EnhancedAudioBatch } from '../core/audio-enhancement-runtime';

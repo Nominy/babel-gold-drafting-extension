@@ -18,11 +18,10 @@ import { dispatchTranscriptEvent, parseTranscriptEvent, TRANSCRIPT_REQUEST_EVENT
 import type {
   CapturedAudioTrack,
   ExtensionSettings,
-  L0DraftResponse,
-  L0TimingResponse,
   TranscriptJob,
   TranscriptRow
 } from '../src/core/types';
+import type { L0DraftResponse, L0TimingResponse } from '@nominy/babel-inference-core/contracts';
 
 const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, executionLocation: 'remote', l0CustomBaseUrl: 'https://gpu.example' };
 const localSettings: ExtensionSettings = { ...DEFAULT_SETTINGS };

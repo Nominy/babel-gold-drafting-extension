@@ -1,5 +1,6 @@
 import type { L0CreatedRowMapping } from './l0-replacement-bridge';
-import type { L0DraftRow, TranscriptRow } from './types';
+import type { L0DraftRow } from '@nominy/babel-inference-core/contracts';
+import type { TranscriptRow } from './types';
 
 /**
  * Babel displays segment timestamps rounded to hundredths of a second. The

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { TypeScriptMorphology, type MorphologyTables } from '../src/core/local-morphology-analyzer';
+import { TypeScriptMorphology, type MorphologyTables } from '@nominy/babel-inference-core/morphology-analyzer';
 
 const root = process.argv[2]!;
 const tables = JSON.parse(readFileSync(resolve(root, 'tables.json'), 'utf8')) as MorphologyTables;

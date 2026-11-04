@@ -1,5 +1,5 @@
 import type { OverallProgress } from '../core/overall-progress';
-import type { LocalInferenceProgress } from '../core/types';
+import type { LocalInferenceProgress } from '@nominy/babel-inference-core/contracts';
 
 export type L0TimingAvailability = { validationOnly?: boolean; strictNumericPass?: boolean; productionApproved?: boolean } & (
   | { taskId: string; status: 'available' }

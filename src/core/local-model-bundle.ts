@@ -1,9 +1,9 @@
 import { INFERENCE_RELEASE } from './inference-release';
-import { parseAsrFrontend } from './local-asr-frontend';
-import { parseSegmentationModel } from './local-e2e-shared';
-import { E2E_CTC_TARGETS_PATH, assertE2ETargetEncoderMatches, createE2ETargetEncoder, type E2ECtcHeadVocabulary } from './local-e2e-encode';
+import { parseAsrFrontend } from '@nominy/babel-inference-core/asr-frontend';
+import { parseSegmentationModel } from '@nominy/babel-inference-core/e2e-shared';
+import { E2E_CTC_TARGETS_PATH, assertE2ETargetEncoderMatches, createE2ETargetEncoder, type E2ECtcHeadVocabulary } from '@nominy/babel-inference-core/e2e-encode';
 import { LFM3_TEXT_DECODER_PATH, parseLfm3TextDecoderDeclaration } from './local-lfm3-decoder';
-import type { LocalModelVerification } from './types';
+import type { LocalModelVerification } from '@nominy/babel-inference-core/contracts';
 import {
   MODEL_CACHE_CHUNK_BYTES, copyModelResponseChunks, isCachedModelFileComplete,
   openCachedModelFile, storeModelFileChunks,

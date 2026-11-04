@@ -1,5 +1,5 @@
 import type { AudioEnhancementProgress } from '@nominy/babel-babel-runtime';
-import { readEnhancementWavHeader } from './audio-enhancement-dsp';
+import { readEnhancementWavHeader } from '@nominy/babel-inference-core/enhancement-dsp';
 import { LOCAL_MODEL_AUDIO_CHUNK_BYTES } from './local-model-offscreen-protocol';
 import type { EnhancedAudioBatch, EnhancedAudioTrack } from './audio-enhancement-runtime';
 import type { CapturedAudioTrack } from './types';

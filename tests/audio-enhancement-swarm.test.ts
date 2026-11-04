@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
 import { enhanceAudioThroughSwarm } from '../src/core/audio-enhancement-swarm';
 import { enhancementSha256, type PreparedEnhancementSource } from '../src/core/audio-enhancement-cache';
-import { encodeEnhancementWav } from '../src/core/audio-enhancement-dsp';
+import { encodeEnhancementWav } from '@nominy/babel-inference-core/enhancement-dsp';
 import {
   ENHANCEMENT_MODEL_ID, ENHANCEMENT_SOURCE_GRAPH_SHA256, getEnhancementClientId, parseEnhancementPayload,
   parseEnhancementWorkerProgress, readBoundedSwarmBlob, sameEnhancementModel, verifyEnhancementWav,

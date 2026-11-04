@@ -11,7 +11,8 @@ import { LocalModelBridgeError } from '../src/core/local-model-client';
 import { getL0TimingAvailability, publishL0TimingAvailability } from '../src/content/l0-timing-availability';
 import { DEFAULT_SETTINGS } from '../src/core/settings';
 import { buildCanonicalTaskIdentity } from '../src/core/transcript';
-import type { CapturedAudioTrack, ExtensionSettings, L0TimingResponse, TranscriptJob } from '../src/core/types';
+import type { CapturedAudioTrack, ExtensionSettings, TranscriptJob } from '../src/core/types';
+import type { L0TimingResponse } from '@nominy/babel-inference-core/contracts';
 
 const job: TranscriptJob = {
   jobId: 'task-42',

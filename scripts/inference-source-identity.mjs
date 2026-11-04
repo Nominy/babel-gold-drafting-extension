@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const defaultRoot = fileURLToPath(new URL('..', import.meta.url));
-const packages = ['@nominy/babel-babel-runtime', '@nominy/babel-extension-frontend'];
+const packages = ['@nominy/babel-babel-runtime', '@nominy/babel-extension-frontend', '@nominy/babel-inference-core'];
 const buildFiles = ['package.json', 'package-lock.json', 'tsconfig.json', 'esbuild.config.mjs', 'scripts/build-cache.mjs',
   'scripts/ort-jsep-options.mjs', 'scripts/ort-kernel-transforms.mjs', 'scripts/zip-webgpu-artifact.mjs',
   'scripts/build-inference-backend.mjs', 'scripts/inference-source-identity.mjs', 'scripts/e2e-tag-parity.ts'];
@@ -18,7 +18,7 @@ const inside = (root, filename) => {
 };
 
 /** Actual application bytes, not generated release/receipt metadata or a dependency-version claim.
- * Only the two named package roots may resolve outside W. No nested package walk or inner symlink is accepted.
+ * Only the named package roots (`packages`) may resolve outside W. No nested package walk or inner symlink is accepted.
  * Optional progress reports source bytes/files; callers own their psmux/logging lifecycle. */
 export async function readInferenceSourceSnapshot({ rootDir = defaultRoot, onProgress } = {}) {
   const root = await realpath(rootDir), inventory = [];
