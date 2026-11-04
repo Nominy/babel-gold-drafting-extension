@@ -14,9 +14,9 @@ for fresh shared checkouts:
 mkdir -p ../../shared
 git clone --no-checkout -c "core.attributesfile=$PWD/.github/actions/checkout-private-dependencies/shared.gitattributes" \
   https://github.com/Nominy/babel-extension-platform.git ../../shared/babel-extension-platform
-git -C ../../shared/babel-extension-platform checkout --detach 6ea88e03b880630ccdd6274e19f7cbbc2abd7613
+git -C ../../shared/babel-extension-platform checkout --detach 6a6dd1b205b89f9ab8c0b8352df1f445cbd40f9d
 git clone --no-checkout https://github.com/Nominy/babel-inference.git ../../shared/babel-inference
-git -C ../../shared/babel-inference checkout --detach b1a64c6cd999566a332510701bbd5a38a70b5560
+git -C ../../shared/babel-inference checkout --detach 16a25297b3fe8210e999846d7a9d3469f4dd4c71
 ```
 
 For an existing shared checkout, do not discard local changes. After saving them, configure its
@@ -39,6 +39,17 @@ npm run build
 Load `babel-gold-drafting-extension/` unpacked in `chrome://extensions`. Run `npm run build` to rebuild that folder, then reload the extension and refresh the Babel dashboard. Keep Babel Helper installed for native editor replacement and word navigation. Options offers **Run on: This PC / Remote GPU**, plus an independent **LLM refinement** switch, off by default.
 
 `build` preserves the version. Use `npm run version:patch` explicitly when preparing a new release. The manifest includes the official public identity key so the unpacked extension keeps its normal broker identity.
+
+### 0.4.6
+
+- Gold's GPU compute now comes from five packages in `shared/babel-inference`:
+  inference-core, ORT WebGPU, LFM3, ZipEnhancer, and the owned inference runtime.
+  Chrome messaging, settings, model installation and editor integration remain in Gold.
+- Offscreen, volunteer and private/Studio hosts share the same runtime implementation;
+  offscreen and volunteer retain one instance per realm, with bounded task caches and encoder reuse.
+- Kernel stress, normalization, decoder parity, Zip profiling/export and real-model comparison
+  tools live beside the implementations. ORT 1.29 JSEP and ORT 1.30 native WebGPU remain separate.
+- No model-weight, inference-policy, default background-work or Chrome permission change.
 
 ### 0.4.5
 
