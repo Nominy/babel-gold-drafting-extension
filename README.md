@@ -573,11 +573,15 @@ external-data files) and `e2e/ctc-targets.json` (the CTC head's SentencePiece/sp
 `e2e/text-decoder.json` default to CTC text), *LLM* or *CTC*; a choice the installed bundle cannot run is an
 actionable error, never a silent switch. Remote GPU and volunteer leases time with CTC and draft only with the LLM
 (see *Shared remote inference*). In LLM mode the lane pass fetches only CTC scores and encoder features
-(`audio_token_count = 1`); then, per learned row, the row's 16 kHz lane audio (rows over 20 s are cut at the
-quietest 120 ms within ±2 s of every 16 s, `asr_eval.low_energy_boundaries`, so pieces last at most 18 s) is
+(`audio_token_count = 1`); then, per learned row, the row's 16 kHz lane audio (rows over the whole-row limit are cut
+at the quietest 120 ms within ±2 s of every 16 s, `asr_eval.low_energy_boundaries`, so pieces last at most 18 s) is
 featurized, the encoder returns only `audio_embeddings` for `audioTokenCount(samples)` placeholders, and the
 greedy decoder generates the text (progress phase `row-llm`, generated tokens of the maximum); pieces join with one
-space. A row whose LLM text fails stops the task with an error naming the row; there is no CTC fallback. The text
+space. The whole-row limit is 20 s unless the declaration's `llm.wholeRowMaxSeconds` (20 < value ≤ 190, inside the
+encoder's 200 s rotary table) raises it for a model trained on whole rows. An optional `llm.encoder`
+(`{ graph: "e2e/llm-encoder.fp16.onnx", sidecar: "e2e/llm-encoder.json" }`, same I/O and sidecar schema as the shared
+graph, with its own GPU placement policy `llmEncoder`) then supplies the `audio_embeddings`, while segmentation, edges
+and CTC timing keep the shared graph. A row whose LLM text fails stops the task with an error naming the row; there is no CTC fallback. The text
 is kept and shown verbatim (no row polish: the A/B that chose the LLM judged its raw output). For timing, the literal
 text is parsed exactly like `e2e_tag_text.parse_surface` (`@nominy/babel-inference-core/e2e-literal`), turned into the CTC
 head's training targets (`strip_iskazh`, `to_target` right to left, `glue_lone_quotes`, `strip_quotes`,

@@ -1,12 +1,12 @@
 {
-  "id": "local-lfm3-llm-text-2026-10-31-r1",
+  "id": "local-lfm3-ed-b-2026-11-08-r1",
   "remoteReleaseId": "c-denoise-v3-2026-10-03-r2",
   "protocolVersion": 4,
   "bundleSchema": "babel-e2e-tag-bundle-v2",
   "minimumExtensionVersion": "0.4.0",
   "distribution": "http-download",
-  "bundleTargetBytes": 2800000000,
-  "modelBaseUrl": "https://reviewgen.ovh/browser-model/local-lfm3-llm-text-2026-10-31-r1",
+  "bundleTargetBytes": 3200000000,
+  "modelBaseUrl": "http://127.0.0.1:8798/local-model",
   "e2e": {
     "checkpointSha256": "e61f719d804c6d2b7e9618d146c3bfdefba61026a6a668aeeb7de5aa85990181",
     "checkpointConfigSha256": "05fd17655b93e1d949f699f67ba16617b49aafc2840de9b5ee32333713948db6",
@@ -14,18 +14,19 @@
     "sidecarSha256": "8e607e2a9d5acd1b556a71e99234b6ea73e49e9b9273e7dddfe176fd58c5eb74",
     "frontendSha256": "30abb46cc9a2dacab455a940b0258eaf8e88e83536dce841aaa9f93df3216867",
     "segmentationSha256": "aa77f330549dcb5aa80c3433b50a8e0bdc895e512d97f4e8800375ed6be9b0eb",
-    "textDecoderSha256": "caa315dd4a25debceadfcd1607e0c2c8b2965c36a99cf01dd38021026d139a25"
+    "textDecoderSha256": "02ac3f06ad638078797038f34492ebfe396009a88f5248e494e0b65638efd2af"
   },
   "resources": {
     "e2e/asr-frontend.json": "30abb46cc9a2dacab455a940b0258eaf8e88e83536dce841aaa9f93df3216867",
     "e2e/ctc-targets.json": "5cf12e583cca20c77581c6d595ae3ef8db9b82bd2bba5d5e8837ac384dabbbe9",
     "e2e/e2e-tag.json": "8e607e2a9d5acd1b556a71e99234b6ea73e49e9b9273e7dddfe176fd58c5eb74",
-    "e2e/gpu-placement.json": "e762e758f2946062faaf830e08e9b38d422ebc5437c889b1ffad906c26ec383a",
+    "e2e/gpu-placement.json": "370b302c05b6b123a3bb48770c33f58cbee9b6d43483c1e2df7e3c4c1302d6dd",
+    "e2e/llm-encoder.json": "fbcc41939bbe45b2db5e4347350db648249dced8b696ce1a8481dabfe6e939b5",
     "e2e/segmentation.json": "aa77f330549dcb5aa80c3433b50a8e0bdc895e512d97f4e8800375ed6be9b0eb",
-    "e2e/text-decoder.json": "caa315dd4a25debceadfcd1607e0c2c8b2965c36a99cf01dd38021026d139a25",
+    "e2e/text-decoder.json": "02ac3f06ad638078797038f34492ebfe396009a88f5248e494e0b65638efd2af",
     "e2e/text-resources.json": "44be5d6ce6f408cdfc81909e19a75bba48718f108e8c2c88e3cb953f9055027e",
     "lfm3/decoder_q8f16.onnx": "7b1b4d3ddb1aac1753627dc85a0fbdba30ec52a8c892b9050d3a221acf0cef69",
-    "lfm3/decoder_q8f16.onnx_data": "f9e7fbc03321e835a683bfc9e6140eac732713cc9efb9283f7199e2e93e745ba",
+    "lfm3/decoder_q8f16.onnx_data": "60b95bd752845bd11dedf19e156688e8a70de6a68a60db9c319a9f9de99f7f5c",
     "lfm3/lfm3-text.json": "841fa60183cfdec1231359af2dced644c3f6f79e4d2a88accc60d5be28fee5fd",
     "lfm3/lfm3-vocab.bin": "14e20f4c81f38da0a947759702551b97e7424e33eb90ad7c7e78460acc72f2fb",
     "licenses/GigaAM-LICENSE.txt": "7d96ce0fed1a606c9160ffb29430192ea785f922e2e65a5e8ef63f339854f53d",
@@ -44,6 +45,7 @@
   "graphs": {
     "e2e/e2e-tag.fp16.onnx": "33bb7ac75f00164ff1286e9f1af58f883b892cb8cefced3f9c85d331946dd39a",
     "e2e/segmentation.onnx": "64a975fa0b42d118ff22299f4ca0f4f10002a617b6e15658c8073d89acdcf75c",
-    "e2e/edges.onnx": "83a96ce136a63645ef1b50a2864d8463d9869f9e017cb3dfa63a64c4edb39606"
+    "e2e/edges.onnx": "83a96ce136a63645ef1b50a2864d8463d9869f9e017cb3dfa63a64c4edb39606",
+    "e2e/llm-encoder.fp16.onnx": "90485aa1e9501d3819cc30d7c220c5c625a5d3e6752266a62fda779a52003da5"
   }
 }

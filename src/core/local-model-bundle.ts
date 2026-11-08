@@ -213,7 +213,14 @@ async function validateBundleShapes(cache: Cache, baseUrl: string, files: readon
   // LLM-text bundles: the decoder declaration names bundled files and the CTC-target encoder matches this CTC head.
   const paths = new Set(files.map(file => file.path));
   if (paths.has(LFM3_TEXT_DECODER_PATH)) {
-    parseLfm3TextDecoderDeclaration(await document(LFM3_TEXT_DECODER_PATH), paths);
+    const declaration = parseLfm3TextDecoderDeclaration(await document(LFM3_TEXT_DECODER_PATH), paths);
+    if (declaration.encoder) {
+      const llmGraph = files.find(file => file.path === declaration.encoder!.graph);
+      const llmSidecar = await document(declaration.encoder.sidecar);
+      if (llmSidecar.schema !== SIDECAR_SCHEMA || llmSidecar.graphBytes !== llmGraph?.bytes) {
+        throw new Error('The LLM encoder sidecar schema or graph size does not match the downloaded graph; no bundle was activated.');
+      }
+    }
     const encoder = createE2ETargetEncoder(await document(E2E_CTC_TARGETS_PATH));
     // Unvalidated sidecar JSON: a missing or malformed field fails the assertion, reported below.
     const head = sidecar as unknown as E2ECtcHeadVocabulary;
