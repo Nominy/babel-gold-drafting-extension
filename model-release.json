@@ -1,5 +1,5 @@
 {
-  "id": "local-lfm3-ed-c-2026-11-08-r2",
+  "id": "local-lfm3-ed-c-2026-11-08-r3",
   "remoteReleaseId": "c-denoise-v3-2026-10-03-r2",
   "protocolVersion": 4,
   "bundleSchema": "babel-e2e-tag-bundle-v2",
@@ -14,7 +14,7 @@
     "sidecarSha256": "8e607e2a9d5acd1b556a71e99234b6ea73e49e9b9273e7dddfe176fd58c5eb74",
     "frontendSha256": "30abb46cc9a2dacab455a940b0258eaf8e88e83536dce841aaa9f93df3216867",
     "segmentationSha256": "aa77f330549dcb5aa80c3433b50a8e0bdc895e512d97f4e8800375ed6be9b0eb",
-    "textDecoderSha256": "31bd0b71668214d67b87c2aca12fd700d97012a0c834ee2d4455c370e5239ced"
+    "textDecoderSha256": "1eeee9fd94e8c151f84709a94c5ee1769437d10f32627b94c7249789dc9e424e"
   },
   "resources": {
     "e2e/asr-frontend.json": "30abb46cc9a2dacab455a940b0258eaf8e88e83536dce841aaa9f93df3216867",
@@ -25,10 +25,11 @@
     "e2e/llm-encoder.patch.bin": "954929c52361932ae803ad9fda0152a38aa73d91fad1f834ea505e8a4152d12b",
     "e2e/llm-encoder.patch.json": "3739bf20b43b51bffbd216951ec6fcfa72639154721c3083e4984319cfe3c912",
     "e2e/segmentation.json": "aa77f330549dcb5aa80c3433b50a8e0bdc895e512d97f4e8800375ed6be9b0eb",
-    "e2e/text-decoder.json": "31bd0b71668214d67b87c2aca12fd700d97012a0c834ee2d4455c370e5239ced",
+    "e2e/text-decoder.json": "1eeee9fd94e8c151f84709a94c5ee1769437d10f32627b94c7249789dc9e424e",
     "e2e/text-resources.json": "44be5d6ce6f408cdfc81909e19a75bba48718f108e8c2c88e3cb953f9055027e",
     "lfm3/decoder_q8f16.onnx": "70cbab4e25d12ca0f1b40af278bb25e7b470441ea3162a5fcbbaa05e76691ceb",
     "lfm3/decoder_q8f16.onnx_data": "a96080eb7a672fbb24ce13f1d59511bcfe70711d547d625f7d9d9c644ddde37b",
+    "lfm3/lfm3-merges.bin": "d8c420e01e3c6eb5baa586fd1b5daad29c6bb88c1422212e3fb40d532e5cac43",
     "lfm3/lfm3-text.json": "841fa60183cfdec1231359af2dced644c3f6f79e4d2a88accc60d5be28fee5fd",
     "lfm3/lfm3-vocab.bin": "14e20f4c81f38da0a947759702551b97e7424e33eb90ad7c7e78460acc72f2fb",
     "licenses/GigaAM-LICENSE.txt": "7d96ce0fed1a606c9160ffb29430192ea785f922e2e65a5e8ef63f339854f53d",
