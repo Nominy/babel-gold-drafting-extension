@@ -2,7 +2,7 @@ import { INFERENCE_RELEASE } from './inference-release';
 import { parseAsrFrontend } from '@nominy/babel-inference-core/asr-frontend';
 import { parseSegmentationModel } from '@nominy/babel-inference-core/e2e-shared';
 import { E2E_CTC_TARGETS_PATH, assertE2ETargetEncoderMatches, createE2ETargetEncoder, type E2ECtcHeadVocabulary } from '@nominy/babel-inference-core/e2e-encode';
-import { LFM3_TEXT_DECODER_PATH, parseLfm3TextDecoderDeclaration } from '@nominy/babel-lfm3/helpers';
+import { LFM3_TEXT_DECODER_PATH, parseLfm3GraphPatchIndex, parseLfm3TextDecoderDeclaration } from '@nominy/babel-lfm3/helpers';
 import type { LocalModelVerification } from '@nominy/babel-inference-core/contracts';
 import {
   MODEL_CACHE_CHUNK_BYTES, copyModelResponseChunks, isCachedModelFileComplete,
@@ -215,10 +215,14 @@ async function validateBundleShapes(cache: Cache, baseUrl: string, files: readon
   if (paths.has(LFM3_TEXT_DECODER_PATH)) {
     const declaration = parseLfm3TextDecoderDeclaration(await document(LFM3_TEXT_DECODER_PATH), paths);
     if (declaration.encoder) {
-      const llmGraph = files.find(file => file.path === declaration.encoder!.graph);
+      // The LLM encoder is the shared graph plus a byte patch: the patch must start from exactly this bundle's shared
+      // graph and end at the LLM encoder sidecar's graph identity.
+      const index = parseLfm3GraphPatchIndex(await document(declaration.encoder.patchIndex));
       const llmSidecar = await document(declaration.encoder.sidecar);
-      if (llmSidecar.schema !== SIDECAR_SCHEMA || llmSidecar.graphBytes !== llmGraph?.bytes) {
-        throw new Error('The LLM encoder sidecar schema or graph size does not match the downloaded graph; no bundle was activated.');
+      const patch = files.find(file => file.path === declaration.encoder!.patch);
+      if (llmSidecar.schema !== SIDECAR_SCHEMA || llmSidecar.graphBytes !== index.resultBytes || llmSidecar.graphSha256 !== index.resultSha256 ||
+          index.baseBytes !== graph.bytes || index.baseSha256 !== graph.sha256 || patch?.bytes !== index.patchBytes) {
+        throw new Error('The LLM encoder patch does not connect the shared graph to the LLM encoder sidecar; no bundle was activated.');
       }
     }
     const encoder = createE2ETargetEncoder(await document(E2E_CTC_TARGETS_PATH));
