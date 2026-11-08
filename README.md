@@ -40,6 +40,28 @@ Load `babel-gold-drafting-extension/` unpacked in `chrome://extensions`. Run `np
 
 `build` preserves the version. Use `npm run version:patch` explicitly when preparing a new release. The manifest includes the official public identity key so the unpacked extension keeps its normal broker identity.
 
+### 0.4.7
+
+Local model `local-lfm3-ed-c-2026-11-08-r5` (1.72 GB) replaces `local-lfm3-llm-text-2026-10-31-r1` (2.56 GB).
+Timing (shared encoder, segmentation, edges, CTC head) is unchanged; SHA-matching cached files are reused.
+
+- LLM-only distilled encoder (`llm.encoder`, a byte patch of the shared graph). Rows up to 150 s are decoded
+  whole (`llm.wholeRowMaxSeconds`).
+- Decoder projections are 4-bit; the `lm_head` stays Q8.
+- Lossless speculative decoding (`llm.speculative`): each run verifies at most 2 tokens drafted from the CTC text
+  (`maxRunTokens` 3), and only the tokens greedy decoding would select are kept.
+- Static KV decoder graph (`llm.staticKv`, required): global layers use a 4096-position cache and sliding-window
+  layers a 256-slot ring. Decoder runs of 1–3 tokens replay ORT WebGPU captured graphs; prefill runs uncaptured in
+  512-token chunks. If capture fails at session creation, the same graph runs uncaptured. The runtime no longer
+  loads the r1–r4 decoders.
+- The build patches ORT Web so that captured runs rebind their inputs and preallocated outputs
+  (`@nominy/babel-lfm3/build`, upstream microsoft/onnxruntime#33985).
+- Validation rows (90): 375 word errors with speculation, 376 greedy (4-bit uncaptured decoder: 375 / 376).
+  Decode speed: desktop RTX on Windows (D3D12) 138 tok/s, up from 42 uncaptured greedy; RTX 3060 on Linux (Vulkan)
+  101 tok/s, up from 57. On the 3060, speculation gives no further gain.
+- Remote GPU and volunteering move to r5 with the coordinator. Until they update, 0.4.6 clients get
+  update-required for remote e2e timing and drafting, and their volunteer registrations are refused.
+
 ### 0.4.6
 
 - Gold's GPU compute now comes from five packages in `shared/babel-inference`:

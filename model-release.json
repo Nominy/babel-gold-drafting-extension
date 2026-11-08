@@ -3,10 +3,10 @@
   "remoteReleaseId": "c-denoise-v3-2026-10-03-r2",
   "protocolVersion": 4,
   "bundleSchema": "babel-e2e-tag-bundle-v2",
-  "minimumExtensionVersion": "0.4.0",
+  "minimumExtensionVersion": "0.4.7",
   "distribution": "http-download",
   "bundleTargetBytes": 2500000000,
-  "modelBaseUrl": "http://127.0.0.1:8798/local-model",
+  "modelBaseUrl": "https://reviewgen.ovh/browser-model/local-lfm3-ed-c-2026-11-08-r5",
   "e2e": {
     "checkpointSha256": "e61f719d804c6d2b7e9618d146c3bfdefba61026a6a668aeeb7de5aa85990181",
     "checkpointConfigSha256": "05fd17655b93e1d949f699f67ba16617b49aafc2840de9b5ee32333713948db6",
