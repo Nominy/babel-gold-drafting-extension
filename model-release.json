@@ -1,5 +1,5 @@
 {
-  "id": "local-lfm3-ed-b-2026-11-08-r1",
+  "id": "local-lfm3-ed-c-2026-11-08-r1",
   "remoteReleaseId": "c-denoise-v3-2026-10-03-r2",
   "protocolVersion": 4,
   "bundleSchema": "babel-e2e-tag-bundle-v2",
@@ -20,8 +20,8 @@
     "e2e/asr-frontend.json": "30abb46cc9a2dacab455a940b0258eaf8e88e83536dce841aaa9f93df3216867",
     "e2e/ctc-targets.json": "5cf12e583cca20c77581c6d595ae3ef8db9b82bd2bba5d5e8837ac384dabbbe9",
     "e2e/e2e-tag.json": "8e607e2a9d5acd1b556a71e99234b6ea73e49e9b9273e7dddfe176fd58c5eb74",
-    "e2e/gpu-placement.json": "370b302c05b6b123a3bb48770c33f58cbee9b6d43483c1e2df7e3c4c1302d6dd",
-    "e2e/llm-encoder.json": "fbcc41939bbe45b2db5e4347350db648249dced8b696ce1a8481dabfe6e939b5",
+    "e2e/gpu-placement.json": "f393c780a88ce8723d75fef26bdcc31544ecb22a431b5f46eedd4483b4cacb71",
+    "e2e/llm-encoder.json": "2d4d92fff09db0fd6fc8ba9feb1f9178b83ebaaa0cf52dc8a531674f74ffbaf3",
     "e2e/segmentation.json": "aa77f330549dcb5aa80c3433b50a8e0bdc895e512d97f4e8800375ed6be9b0eb",
     "e2e/text-decoder.json": "02ac3f06ad638078797038f34492ebfe396009a88f5248e494e0b65638efd2af",
     "e2e/text-resources.json": "44be5d6ce6f408cdfc81909e19a75bba48718f108e8c2c88e3cb953f9055027e",
@@ -46,6 +46,6 @@
     "e2e/e2e-tag.fp16.onnx": "33bb7ac75f00164ff1286e9f1af58f883b892cb8cefced3f9c85d331946dd39a",
     "e2e/segmentation.onnx": "64a975fa0b42d118ff22299f4ca0f4f10002a617b6e15658c8073d89acdcf75c",
     "e2e/edges.onnx": "83a96ce136a63645ef1b50a2864d8463d9869f9e017cb3dfa63a64c4edb39606",
-    "e2e/llm-encoder.fp16.onnx": "90485aa1e9501d3819cc30d7c220c5c625a5d3e6752266a62fda779a52003da5"
+    "e2e/llm-encoder.fp16.onnx": "8e687146e9fff2f6e1053bab1c9f20074e734e3b327fbf53278eb2fbe47e9e82"
   }
 }
