@@ -39,7 +39,8 @@ export function createSyntheticPrivateBundle(label: string, options: {
     contents['e2e/ctc-targets.json'] = bytes(JSON.stringify(targets));
     contents['e2e/text-decoder.json'] = bytes(JSON.stringify({ schema: 'babel-lfm3-text-decoder-v1', default: 'llm',
       llm: { precision: 'q8f16', requiredBufferBytes: 1, textAssets: 'lfm3/lfm3-text.json', vocab: 'lfm3/lfm3-vocab.bin',
-        graph: 'lfm3/decoder_q8f16.onnx', externalData: [{ path: 'decoder_q8f16.onnx_data', file: 'lfm3/decoder_q8f16.onnx_data' }] } }));
+        graph: 'lfm3/decoder_q8f16.onnx', externalData: [{ path: 'decoder_q8f16.onnx_data', file: 'lfm3/decoder_q8f16.onnx_data' }],
+        staticKv: { maxPositions: 4096, localWindow: 256 } } }));
   }
   // Real frozen GigaAM coefficients, labelled with the pinned release checkpoint (frontend bytes bind it).
   const frontend = JSON.parse(readFileSync(new URL(import.meta.resolve('@nominy/babel-inference-core/test-fixtures/e2e/asr-frontend.json')), 'utf8'));

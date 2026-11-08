@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { createOrtJsepBuildOptions } from '@nominy/babel-ort-webgpu/build';
 import { readOrtRuntimeSnapshot } from '@nominy/babel-ort-webgpu/identity';
 import { readOrtLfm3RuntimeSnapshot } from '@nominy/babel-lfm3/identity';
+import { ortLfm3BuildPlugin } from '@nominy/babel-lfm3/build';
 
 // Compose independently owned 1.29 JSEP and 1.30 native-WebGPU inventories.
 // The composition adapter itself is guarded too, so watch builds never claim stale build logic.
@@ -37,7 +38,7 @@ export function createInferenceRuntimeBuildOptions({ baseline = false, profile =
   return { ...jsep,
     // The package guards its exact 1.29 inventory at every build start. This
     // application plugin independently guards 1.30 and the composition adapter.
-    plugins: [...jsep.plugins, { name: 'babel-inference-runtime-composition', setup(build) {
+    plugins: [...jsep.plugins, ortLfm3BuildPlugin(), { name: 'babel-inference-runtime-composition', setup(build) {
       build.onStart(async () => {
         if (activeBuilds++ === 0) wave = readLfmRuntimeSnapshot();
         if ((await wave).sha256 !== initialLfm.sha256) {
