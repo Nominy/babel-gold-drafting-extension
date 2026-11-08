@@ -30,6 +30,10 @@ const REQUIRED_PATHS = Object.keys(RELEASE_FILES);
 
 const SOURCE = { e2e: { ...INFERENCE_RELEASE.e2e } };
 const GRAPH_PATHS = Object.keys(INFERENCE_RELEASE.graphs);
+// A release shipping the LLM encoder patch also audits the in-memory LLM encoder graph.
+const LLM_ENCODER_PATCH = 'e2e/llm-encoder.patch.bin';
+const AUDITED_GRAPHS: Record<string, string> = LLM_ENCODER_PATCH in INFERENCE_RELEASE.resources
+  ? { ...INFERENCE_RELEASE.graphs, 'e2e/llm-encoder.fp16.onnx': '6'.repeat(64) } : INFERENCE_RELEASE.graphs;
 type ReadyPointerFixture = {
   releaseId: string;
   version: number;
@@ -47,7 +51,7 @@ function readyPointer(cacheName: string, tested = false): ReadyPointerFixture {
 }
 type ExecutionDiagnostic = NonNullable<LocalModelSampleTestResult['execution']>;
 // Synthetic placement receipts exercise admission, not model/GPU inference.
-function e2eExecution(bundleIdentity: string, graphs: Record<string, string> = INFERENCE_RELEASE.graphs, verifiedRuns = 1): ExecutionDiagnostic {
+function e2eExecution(bundleIdentity: string, graphs: Record<string, string> = AUDITED_GRAPHS, verifiedRuns = 1): ExecutionDiagnostic {
   return {
     provider: 'webgpu', shaderF16: true, observedNeuralCpuFallback: false,
     verification: null,
@@ -333,7 +337,7 @@ test('supplied public-domain sample marks readiness only after complete current-
       if (!inferenceSucceeds) {
         throw new Error('inference rejected the sample');
       }
-      const execution = e2eExecution((await getCachedBundleDescriptor(FIXED_BASE_URL))!.identity, INFERENCE_RELEASE.graphs, profileRuns);
+      const execution = e2eExecution((await getCachedBundleDescriptor(FIXED_BASE_URL))!.identity, AUDITED_GRAPHS, profileRuns);
       return { text: 'тест прошёл', durationSeconds: 15, tokens: [],
         execution: bundleMatches ? execution : { ...execution, bundleIdentity: 'stale-installation' } };
     },
@@ -626,7 +630,7 @@ test('sample proof requires current-installation ownership and complete hardware
   assert.equal(GRAPH_PATHS.length, 3);
   assert.doesNotThrow(() => assertLocalModelTestEvidence(proof, descriptor()));
   const differentHashes: ExecutionDiagnostic = {
-    ...e2eExecution('fixture-identity', Object.fromEntries(GRAPH_PATHS.map(path => [path, '8'.repeat(64)]))),
+    ...e2eExecution('fixture-identity', Object.fromEntries(Object.keys(AUDITED_GRAPHS).map(path => [path, '8'.repeat(64)]))),
     applicationSourceSha256: '0'.repeat(64),
     runtimeBuildSha256: '0'.repeat(64),
     model: { ...proof.model, checkpointSha256: '0'.repeat(64),
@@ -649,12 +653,17 @@ test('sample proof requires current-installation ownership and complete hardware
       graphs: [...proof.placementAudit.graphs, { ...proof.placementAudit.graphs[0], path: 'e2e/extra.onnx' }] } }],
     ['unverified GPU nodes', { ...proof, placementAudit: { ...proof.placementAudit,
       graphs: proof.placementAudit.graphs.map(graph => ({ ...graph, verifiedGpuNodes: graph.requiredGpuNodes - 1 })) } }],
-    ['unprofiled graph', e2eExecution('fixture-identity', INFERENCE_RELEASE.graphs, 0)],
+    ['unprofiled graph', e2eExecution('fixture-identity', AUDITED_GRAPHS, 0)],
     ['missing graph path', e2eExecution('fixture-identity', { [GRAPH_PATHS[0]]: RELEASE_FILES[GRAPH_PATHS[0]] })],
     ['missing descriptor graph', proof, descriptor(Object.fromEntries(Object.entries(RELEASE_FILES).filter(([path]) => path !== GRAPH_PATHS[0])))],
     ['missing audio provenance', { ...proof, audioInputs: [] }],
     ['invalid audio sample rate', { ...proof, audioInputs: [{ ...proof.audioInputs[0], decodedSampleRate: 0 }] }],
-    ['no shader-f16', { ...proof, shaderF16: false } as unknown as ExecutionDiagnostic]
+    ['no shader-f16', { ...proof, shaderF16: false } as unknown as ExecutionDiagnostic],
+    ...LLM_ENCODER_PATCH in INFERENCE_RELEASE.resources ? [
+      ['missing LLM encoder audit', e2eExecution('fixture-identity', INFERENCE_RELEASE.graphs)],
+      ['LLM encoder audit without its patch', proof,
+        descriptor(Object.fromEntries(Object.entries(RELEASE_FILES).filter(([path]) => path !== LLM_ENCODER_PATCH)))]
+    ] as Array<[string, ExecutionDiagnostic, CachedBundleDescriptor?]> : [],
   ];
   for (const [name, execution, bundle] of faults) {
     assert.throws(() => assertLocalModelTestEvidence(execution, bundle ?? descriptor()), /didn’t fully run on your GPU/, name);

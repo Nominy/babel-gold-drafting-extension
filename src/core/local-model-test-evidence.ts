@@ -1,14 +1,18 @@
 import { INFERENCE_RELEASE } from './inference-release';
-import { LFM3_TEXT_DECODER_PATH } from '@nominy/babel-lfm3/helpers';
+import { LFM3_LLM_ENCODER_GRAPH_PATH, LFM3_LLM_ENCODER_PATCH_PATH, LFM3_TEXT_DECODER_PATH } from '@nominy/babel-lfm3/helpers';
 import type { CachedBundleDescriptor } from './local-model-bundle';
 import type { LocalTranscriptResult } from '@nominy/babel-inference-runtime/types';
 
-/** A model test passes only when every released graph (and an LLM bundle's text decoder) provably ran on the hardware GPU. */
+/** A model test passes only when every released graph (and an LLM bundle's text decoder) provably ran on the hardware GPU.
+ * A bundle shipping the LLM encoder patch also runs that encoder (rebuilt in memory from the shared graph and the patch,
+ * identity checked by the runtime), so its placement audit (graph label e2e/llm-encoder.fp16.onnx, backed by the patch
+ * file) is required too. */
 export function assertLocalModelTestEvidence(
   execution: LocalTranscriptResult['execution'],
   descriptor: CachedBundleDescriptor
 ): void {
-  const releasedPaths = Object.keys(INFERENCE_RELEASE.graphs);
+  const audited: [graph: string, file: string][] = Object.keys(INFERENCE_RELEASE.graphs).map(path => [path, path]);
+  if (descriptor.files.some(file => file.path === LFM3_LLM_ENCODER_PATCH_PATH)) audited.push([LFM3_LLM_ENCODER_GRAPH_PATH, LFM3_LLM_ENCODER_PATCH_PATH]);
   if (!execution || execution.provider !== 'webgpu' || execution.shaderF16 !== true ||
       execution.observedNeuralCpuFallback !== false ||
       !Array.isArray(execution.audioInputs) || execution.audioInputs.length === 0 ||
@@ -25,10 +29,10 @@ export function assertLocalModelTestEvidence(
       execution.placementAudit.graphOptimizations !== 'disabled' ||
       execution.placementAudit.hostMetadataAllowed !== true ||
       execution.placementAudit.cpuAttemptsPrevented !== false ||
-      execution.placementAudit.graphs.length !== releasedPaths.length ||
-      releasedPaths.some((path) => {
+      execution.placementAudit.graphs.length !== audited.length ||
+      audited.some(([path, filePath]) => {
         const graph = execution.placementAudit.graphs.find((candidate) => candidate.path === path);
-        const file = descriptor.files.find((candidate) => candidate.path === path);
+        const file = descriptor.files.find((candidate) => candidate.path === filePath);
         return !graph || !file ||
           !Number.isSafeInteger(graph.requiredGpuNodes) || graph.requiredGpuNodes <= 0 ||
           graph.verifiedGpuNodes !== graph.requiredGpuNodes ||
