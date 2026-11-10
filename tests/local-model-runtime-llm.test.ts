@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { localInference } from '../src/core/inference-host';
 import { INFERENCE_RELEASE } from '../src/core/inference-release';
-import { assembleLane, createE2EModel, hydrateE2ETiming, renderTimingRows } from '@nominy/babel-inference-core/e2e-record';
+import { assembleLane, createE2EModel, hydrateE2ETiming, llmRowChunk, llmRowText, renderTimingRows,
+  type LaneScores } from '@nominy/babel-inference-core/e2e-record';
 import { LocalTimingUnavailableError } from '@nominy/babel-inference-core/errors';
+import { float32ToFloat16 } from '@nominy/babel-inference-core/audio-dsp';
 import { createE2ETargetEncoder } from '@nominy/babel-inference-core/e2e-encode';
+import { rowDecodeWindow, rowFrameSpan } from '@nominy/babel-inference-core/e2e-shared';
 import { alignE2ELiteral, e2eLiteralRow, e2eLiteralUnitTargets } from '@nominy/babel-inference-core/e2e-literal';
 import type { E2ETextResources } from '@nominy/babel-inference-core/e2e-numerals';
 import type { L0LlmChunk, L0TimingResponse } from '@nominy/babel-inference-core/contracts';
@@ -82,4 +85,30 @@ test('contract C-LEASE-1: a render-only lease replaces a different cached draft 
   // Without a supplied record, a missing or older-bundle entry still fails.
   await assert.rejects(runtime.resolveCachedTask(cache, 'task', 'third-bundle', undefined, hydrate), LocalTimingUnavailableError);
   await assert.rejects(runtime.resolveCachedTask(new Map(), 'task', BUNDLE, undefined, hydrate), LocalTimingUnavailableError);
+});
+
+test('contract C-TEXT-2: a runaway LLM row is drafted from its CTC text and counted; other rows keep the decoder text under the ё rule', async () => {
+  // One learned row where the CTC head hears nine words.
+  const heard = 'и там не- неохота искать в пдфе [смешок] 3 {СКАЗ: три} раза.';
+  const frames = 400, row = { startSample: 0, endSample: frames * STRIDE }, window = rowDecodeWindow(row, frames)!;
+  const ids = e2eLiteralUnitTargets(targets, e2eLiteralRow(heard, document), resources).ids.flat();
+  const own: LaneScores = { frames, logProbs: Uint16Array.from(scoresFor(ids, 4, frames), float32ToFloat16), angleLogits: null };
+  const diagnostic = { ctcFallbackRows: 0 };
+  /** The draft row the user gets for the decoder's `decoded` text: stored text -> LLM record -> rendered row. */
+  const draftRow = async (decoded: string) => {
+    const text = llmRowText(decoded, own, row, 0, window, model, resources, diagnostic);
+    const chunk = llmRowChunk(0, window, rowFrameSpan(row, frames), own.logProbs, text,
+      [{ ...row, generatedTokens: 240, stoppedBy: 'length' }], model, resources);
+    const lane = await assembleLane('task', 'A', 'a'.repeat(64), [row], [chunk], model, runtime.recordProvenance(BUNDLE, '5'.repeat(64)),
+      INPUT_AUDIO, { decodeConfigSha256: DECLARATION_SHA256 });
+    const timing: L0TimingResponse = { taskId: 'task', tracks: [lane.track], summary: {}, models: { release: INFERENCE_RELEASE.id } };
+    return runtime.renderTimingRows(timing, new Map([['A', lane.cached]]), model).rows[0]!.text;
+  };
+  // 16 words against 9 CTC words (the limit is 1.2 x 9 + 4 = 14.8): a loop. The row shows the CTC text and is counted.
+  assert.equal(await draftRow(`и там не- ${'неохота '.repeat(12)}раза.`), heard);
+  assert.equal(diagnostic.ctcFallbackRows, 1);
+  // 14 words stay the decoder's text: no CTC polish (the repeated word and `--` are kept), only unnecessary ё becomes е.
+  assert.equal(await draftRow('Ещё раз, и там всё-таки не-- неохота её её искать в пдфе [смешок] три раза,ёлки.'),
+    'Ещё раз, и там всё-таки не-- неохота ее ее искать в пдфе [смешок] три раза,елки.');
+  assert.equal(diagnostic.ctcFallbackRows, 1);
 });

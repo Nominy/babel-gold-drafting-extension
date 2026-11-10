@@ -30,6 +30,12 @@ Guarded by:
 - `tests/transcript-dom.test.ts` — `contract C-TEXT-1: digit-only text delivered as a JSON number captures as its text and the draft applies`
 - `tests/transcript-dom.test.ts` — `contract C-TEXT-1: segment text Babel leaves missing or null captures as empty text and the draft applies`
 
+## C-TEXT-2 — A runaway LLM draft row is replaced by its CTC text, and counted
+When the LLM text of a row has more words than 1.2× the row's CTC text plus 4 (a repetition loop), the draft row holds the row's CTC text instead, and every such row is counted in the draft's execution diagnostic (`textDecoder.ctcFallbackRows`). Every other LLM row keeps the decoder's text; only Helper's "Unnecessary ё" rule is applied to it. This holds for drafts this version makes on This PC and as a Remote GPU volunteer. A row whose LLM run fails still stops the draft, and C-REMOTE-2 is unchanged.
+Why: 0.4.8 — looping LLM rows put hundreds of repeated words in a draft row (8 of 5,849 reviewed rows; approved 2026-11-10).
+Guarded by:
+- `tests/local-model-runtime-llm.test.ts` — `contract C-TEXT-2: a runaway LLM row is drafted from its CTC text and counted; other rows keep the decoder text under the ё rule`
+
 ## C-LEASE-1 — A render-only lease works whatever the volunteer already cached
 A volunteer worker that already cached a different timing or draft text of a task (e.g. from another worker's lease) replaces it with the render-only lease's record instead of failing.
 Why: 0.4.4 — render-only `e2e-draft` leases failed with "Full-lane e2e timing … is unavailable" when two workers' caches differed.

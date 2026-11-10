@@ -40,6 +40,22 @@ Load `babel-gold-drafting-extension/` unpacked in `chrome://extensions`. Run `np
 
 `build` preserves the version. Use `npm run version:patch` explicitly when preparing a new release. The manifest includes the official public identity key so the unpacked extension keeps its normal broker identity.
 
+### 0.4.8
+
+Extension only: the local model stays `local-lfm3-ed-c-2026-11-08-r5`, nothing is downloaded again, and the
+coordinator release is unchanged.
+
+- Runaway LLM rows (contract C-TEXT-2). A row whose LLM text has more words than 1.2× the row's greedy CTC text plus 4
+  (a repetition loop) is stored as the row's CTC text (its timing words under the CTC row polish) and counted in the
+  draft's execution diagnostic (`textDecoder.ctcFallbackRows`).
+- ё in LLM rows follows Helper's "Unnecessary ё" linter, the rule CTC rows already use. Nothing else of the LLM text
+  changes.
+- Measured offline on the reviewed refresh tasks against L2 (Babel WER of the r5 text on reviewed rows, the greedy CTC
+  text as the replacement): dev 7.45% → 6.86% (3,042 rows); holdout, scored once with the frozen rules,
+  9.18% → 7.56% (2,807 rows). The loop rule fired on 8 of the 5,849 rows, every one a loop; the ё rule changed 102.
+- Remote GPU drafts get both rules when the volunteer that drafts them runs 0.4.8. 0.4.7 and 0.4.8 clients and
+  volunteers work with each other.
+
 ### 0.4.7
 
 Local model `local-lfm3-ed-c-2026-11-08-r5` (1.72 GB) replaces `local-lfm3-llm-text-2026-10-31-r1` (2.56 GB).
@@ -607,8 +623,12 @@ patch of it (`babel-graph-byte-patch-v1`: ascending `[offset, length]` ranges fi
 runtime rebuilds it in memory from the cached shared graph, requires the patch base to be the release's e2e graph pin
 and the result's SHA-256 to equal the LLM encoder sidecar's `graphSha256` (bundle activation checks the same chain by
 size and manifest hashes), and runs it with its own GPU placement policy `llmEncoder` (graph label
-`e2e/llm-encoder.fp16.onnx`); segmentation, edges and CTC timing keep the shared graph. A row whose LLM text fails stops the task with an error naming the row; there is no CTC fallback. The text
-is kept and shown verbatim (no row polish: the A/B that chose the LLM judged its raw output). For timing, the literal
+`e2e/llm-encoder.fp16.onnx`); segmentation, edges and CTC timing keep the shared graph. A row whose LLM text fails stops the task with an error naming the row; there is no CTC fallback for failures. The stored
+row text (`llmRowText`, `@nominy/babel-inference-core/e2e-record`) is the decoder's text under Helper's "Unnecessary ё"
+rule and no other row polish (the A/B that chose the LLM judged its raw output), except a runaway row: when the text
+has more words (as Babel's diff counts them) than 1.2× the greedy CTC text of the row's own frames plus 4, the row
+stores its CTC text instead (the row's timing words under the CTC row polish) and the draft's execution diagnostic
+counts it in `textDecoder.ctcFallbackRows` (contract C-TEXT-2). The stored text is shown verbatim. For timing, the literal
 text is parsed exactly like `e2e_tag_text.parse_surface` (`@nominy/babel-inference-core/e2e-literal`), turned into the CTC
 head's training targets (`strip_iskazh`, `to_target` right to left, `glue_lone_quotes`, `strip_quotes`,
 `E2ETokenizer.checked_encode`; `@nominy/babel-inference-core/e2e-encode`, golden parity with Python on all corpus-v3

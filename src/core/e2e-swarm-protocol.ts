@@ -7,7 +7,8 @@ import type { TranscriptJob } from './types';
 /**
  * Swarm model protocol v2. A volunteer of this release advertises timing (`e2e-transcribe`: CTC timing words from
  * the shared encoder) and, only when its LLM text decoder is installed and WebGPU-tested, LLM drafting
- * (`e2e-draft`, `llm` set). CTC text is never a drafting result.
+ * (`e2e-draft`, `llm` set). A draft is never CTC text as a whole; inside an LLM draft only a runaway row holds its CTC
+ * text (CONTRACTS.md C-TEXT-2).
  */
 export const E2E_SWARM_MODEL_PROTOCOL = 'babel-e2e-swarm-model-v2';
 export const E2E_LEASE_BYTES = 16 * 1024 * 1024;
