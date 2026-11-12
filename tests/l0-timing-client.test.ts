@@ -78,6 +78,60 @@ test('both execution locations may explicitly admit a full lane with a missing p
   assert.throws(() => prepareL0TimingTracks(job, [], { allowMissingPeer: true }), /found 0/);
 });
 
+function speakerTracks(count: number): CapturedAudioTrack[] {
+  return Array.from({ length: count }, (_, index) => ({ trackId: `recording-${index + 1}`, speakerKey: `recording-${index + 1}`,
+    trackLabel: `Speaker ${index + 1}`, source: `${index + 1}.wav`, blob: wavBlob(), mimeType: 'audio/wav' }));
+}
+
+test('with "3+ speaker drafts" off, three or more speakers fail with the timestamp model limit before any audio is sent', async (t) => {
+  assert.throws(() => prepareL0TimingTracks(job, [...audioTracks, ...speakerTracks(3).slice(2)], { allowMissingPeer: true }),
+    (error: Error) => error.name === 'LearnedSegmentationLaneLimitError' &&
+      /^This task has 3 speakers\. .*at most 2 speakers per task while “3\+ speaker drafts” is off in Gold settings\.$/.test(error.message));
+  // A third native transcript lane whose audio is not captured yet still counts as a speaker of the task.
+  const threeSpeakerJob: TranscriptJob = { ...job, rows: [...job.rows,
+    { rowId: 'row-3', speakerKey: 'speaker-3', processedRecordingId: 'speaker-3', startSeconds: 2, endSeconds: 3, text: 'three', index: 2 }] };
+  assert.throws(() => prepareL0TimingTracks(threeSpeakerJob, audioTracks, { allowMissingPeer: true }),
+    { name: 'LearnedSegmentationLaneLimitError' });
+  assert.throws(() => prepareL0TimingTracks({ ...job, rows: [] }, speakerTracks(9), { allowMissingPeer: true }),
+    (error: Error) => error.name === 'SpeakerLaneLimitError' && /9 speaker lanes; Gold handles at most 8/.test(error.message));
+  const fetches: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    fetches.push(String(input));
+    return capabilityResponse();
+  });
+  await assert.rejects(generateL0Timing({ ...remoteSettings, multiSpeakerDrafts: 'off' }, job, speakerTracks(3)),
+    { name: 'LearnedSegmentationLaneLimitError' });
+  assert.ok(fetches.every(url => !url.endsWith('/v1/e2e/transcribe')));
+});
+
+test('3+ speaker timing uploads audio:1 … audio:N with the chosen multiPeer rule; one or two lanes never carry it', async (t) => {
+  const payloads: unknown[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).endsWith('/capabilities')) return capabilityResponse();
+    const form = init?.body as FormData;
+    payloads.push({ fields: Array.from(form.keys()).filter(key => key !== 'payload'), payload: JSON.parse(String(form.get('payload'))) });
+    return new Response(JSON.stringify({ ...timingResponse, accessToken: new Headers(init?.headers).get('Authorization')?.slice(7) }));
+  });
+  const emptyJob = { ...job, rows: [] };
+  for (const multiSpeakerDrafts of ['silent', 'loudest'] as const) {
+    await generateL0Timing({ ...remoteSettings, multiSpeakerDrafts }, emptyJob, speakerTracks(3)).catch(() => undefined);
+  }
+  await generateL0Timing({ ...remoteSettings, multiSpeakerDrafts: 'loudest' }, emptyJob, speakerTracks(2)).catch(() => undefined);
+  const lanes = (count: number) => Array.from({ length: count }, (_, index) => ({ lane: `recording-${index + 1}`, fieldName: `audio:${index + 1}` }));
+  assert.deepEqual(payloads.map(entry => (entry as { payload: { taskId: unknown } }).payload).map(({ taskId: _, ...rest }) => rest), [
+    { tracks: lanes(3), multiPeer: 'silent' }, { tracks: lanes(3), multiPeer: 'loudest' }, { tracks: lanes(2) }]);
+  assert.deepEqual(payloads.map(entry => (entry as { fields: string[] }).fields),
+    [['audio:1', 'audio:2', 'audio:3'], ['audio:1', 'audio:2', 'audio:3'], ['audio:1', 'audio:2']]);
+});
+
+test('timing responses accept up to eight speaker lanes', () => {
+  const lanes = (count: number) => ({ ...timingResponse, tracks: Array.from({ length: count }, (_, index) =>
+    ({ lane: `recording-${index + 1}`, tokens: [], segments: [], pcmSha256: 'a'.repeat(64), sampleRate: 16000 })) });
+  assert.equal(parseL0TimingResponse(lanes(8), canonicalTaskId).tracks.length, 8);
+  assert.throws(() => parseL0TimingResponse(lanes(9), canonicalTaskId), /invalid timing response/);
+  assert.throws(() => parseL0TimingResponse(lanes(0), canonicalTaskId), /invalid timing response/);
+});
+
 test('generateL0Timing derives exactly two WAV lanes when the transcript currently contains only one lane', async () => {
   let requestUrl = '';
   let requestInit: RequestInit | undefined;

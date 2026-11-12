@@ -1,7 +1,8 @@
 import { INFERENCE_RELEASE } from './inference-release';
 import type { CachedBundleDescriptor } from './local-model-bundle';
 import { LFM3_TEXT_DECODER_PATH } from '@nominy/babel-lfm3/helpers';
-import type { L0TimingResponse } from '@nominy/babel-inference-core/contracts';
+import { isMultiPeerMode, isSpeakerLaneFieldName, MAX_SPEAKER_LANES, type L0TimingResponse, type MultiPeerMode } from '@nominy/babel-inference-core/contracts';
+import { LEARNED_SEGMENTATION_MAX_LANES } from '@nominy/babel-inference-core/lane-errors';
 import type { TranscriptJob } from './types';
 
 /**
@@ -98,6 +99,8 @@ export interface E2ESwarmLease {
     /** A draft lease without Original audio renders this earlier LLM row text of the task. */
     draftText?: L0TimingResponse;
     options?: { preserveRows?: TranscriptJob['rows'] };
+    /** The owner's mode for three or more lanes; absent for one or two. */
+    multiPeer?: MultiPeerMode;
   };
   audio: Array<{ fieldName: string; url: string }>;
 }
@@ -116,12 +119,13 @@ export function parseE2ESwarmLease(value: unknown): E2ESwarmLease {
   if (!lease || !['e2e-transcribe', 'e2e-draft'].includes(lease.operation) ||
       typeof lease.jobId !== 'string' || !lease.jobId || typeof lease.leaseToken !== 'string' || !lease.leaseToken ||
       !payload || typeof payload.taskId !== 'string' || !payload.taskId.trim() || payload.taskId.length > 256 ||
-      !isE2ESwarmModel(payload.e2eModel) || !Array.isArray(payload.tracks) || payload.tracks.length < 1 || payload.tracks.length > 2 ||
+      !isE2ESwarmModel(payload.e2eModel) || !Array.isArray(payload.tracks) || payload.tracks.length < 1 || payload.tracks.length > MAX_SPEAKER_LANES ||
       payload.tracks.some(track => !track || typeof track.lane !== 'string' || !track.lane.trim() || track.lane.length > 128 ||
-        typeof track.fieldName !== 'string' || !/^audio:[12]$/.test(track.fieldName) ||
+        !isSpeakerLaneFieldName(track.fieldName) ||
         !/^[a-f0-9]{64}$/.test(track.sourceSha256) || !Number.isSafeInteger(track.bytes) || track.bytes < 44 || track.bytes > 240 * 1024 * 1024) ||
       new Set(payload.tracks.map(track => track.lane)).size !== payload.tracks.length ||
-      new Set(payload.tracks.map(track => track.fieldName)).size !== payload.tracks.length || !Array.isArray(lease.audio)) {
+      new Set(payload.tracks.map(track => track.fieldName)).size !== payload.tracks.length || !Array.isArray(lease.audio) ||
+      (payload.tracks.length > LEARNED_SEGMENTATION_MAX_LANES ? !isMultiPeerMode(payload.multiPeer) : payload.multiPeer !== undefined)) {
     throw new Error('Invalid or incompatible shared E2E lease.');
   }
   if (lease.operation === 'e2e-transcribe') {

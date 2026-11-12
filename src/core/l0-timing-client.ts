@@ -1,5 +1,6 @@
 import { assertRemoteInferenceCompatible, assertRemoteModelResult, getRemoteInferenceBaseUrl, remoteInferenceHeaders, type RemoteInferenceCapability } from './inference-release';
 import { assertL0WavAudio, type PreparedL0Track } from './l0-client';
+import { multiPeerMode } from './settings';
 import { buildCanonicalTaskIdentity } from './transcript';
 import {
   L0_TIMING_TOKEN_MESSAGE_TYPE,
@@ -8,7 +9,8 @@ import {
   type L0TimingTokenRequest
 } from './l0-timing-token-protocol';
 import type { CapturedAudioTrack, ExtensionSettings, TranscriptJob } from './types';
-import type { L0TimingResponse, L0TimingToken, LocalInferenceProgress } from '@nominy/babel-inference-core/contracts';
+import { MAX_SPEAKER_LANES, type L0TimingResponse, type L0TimingToken, type LocalInferenceProgress, type MultiPeerMode } from '@nominy/babel-inference-core/contracts';
+import { LEARNED_SEGMENTATION_MAX_LANES, LearnedSegmentationLaneLimitError, SpeakerLaneLimitError } from '@nominy/babel-inference-core/lane-errors';
 
 const L0_TIMING_PATH = '/v1/e2e/transcribe';
 const L0_TIMING_LOOKUP_PATH = '/v1/e2e/timing/lookup';
@@ -75,7 +77,8 @@ function normalizedLane(value: string | undefined): string {
 export function prepareL0TimingTracks(
   job: TranscriptJob,
   audioTracks: CapturedAudioTrack[],
-  options: { allowMissingPeer?: boolean } = {}
+  /** `multiPeer`: the mode 3+ speaker tasks time with (settings multiPeerMode); without it they are refused. */
+  options: { allowMissingPeer?: boolean; multiPeer?: MultiPeerMode } = {}
 ): PreparedL0Track[] {
   const transcriptLaneByKey = new Map<string, string>();
   for (const row of job.rows) {
@@ -111,17 +114,24 @@ export function prepareL0TimingTracks(
     selectedLanes.add(normalizedLane(lane));
     selected.push({
       lane,
-      fieldName: selected.length === 0 ? 'audio:1' : 'audio:2',
+      fieldName: `audio:${selected.length + 1}`,
       audio: candidate.audio
     });
-    if (selected.length === 2) {
-      return selected;
-    }
   }
-  if (options.allowMissingPeer && selected.length === 1) return selected;
+  // The task's speakers: captured lanes plus native transcript lanes (recording ids) whose audio is still missing.
+  const laneCount = new Set([...transcriptLaneByKey.keys(), ...selectedLanes]).size;
+  if (laneCount > MAX_SPEAKER_LANES) throw new SpeakerLaneLimitError(laneCount);
+  // Timing (local or Remote GPU) is the learned segmentation model, which reads one peer lane: more speakers need a mode.
+  if (laneCount > LEARNED_SEGMENTATION_MAX_LANES && !options.multiPeer) throw new LearnedSegmentationLaneLimitError(laneCount);
+  if (selected.length >= 2 || (options.allowMissingPeer && selected.length === 1)) return selected;
   throw new Error(`Drafting needs audio for both speakers; found ${selected.length}. Play the task audio and try again.`);
 }
 
+
+/** The upload's `multiPeer` field: sent only for three or more lanes, so one- and two-lane requests are unchanged. */
+export function multiPeerField(laneCount: number, multiPeer: MultiPeerMode | undefined): { multiPeer?: MultiPeerMode } {
+  return laneCount > LEARNED_SEGMENTATION_MAX_LANES && multiPeer ? { multiPeer } : {};
+}
 
 function isTimingToken(value: unknown): value is L0TimingToken {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -157,7 +167,7 @@ export function parseL0TimingResponse(payload: unknown, expectedTaskId?: string)
     !payload.taskId ||
     (expectedTaskId !== undefined && payload.taskId !== expectedTaskId) ||
     !Array.isArray(payload.tracks) ||
-    (payload.tracks.length < 1 || payload.tracks.length > 2) ||
+    (payload.tracks.length < 1 || payload.tracks.length > MAX_SPEAKER_LANES) ||
     !payload.tracks.every(
       (track) =>
         track !== null &&
@@ -355,7 +365,8 @@ export async function generateL0Timing(
   callbacks: L0TimingRequestCallbacks = {}
 ): Promise<L0TimingResponse> {
   const capability = await assertRemoteInferenceCompatible(settings);
-  const tracks = prepareL0TimingTracks(job, audioTracks, { allowMissingPeer: true })
+  const multiPeer = multiPeerMode(settings);
+  const tracks = prepareL0TimingTracks(job, audioTracks, { allowMissingPeer: true, multiPeer })
     .map(track => ({ ...track, audio: { ...track.audio, blob: track.audio.originalBlob ?? track.audio.blob } }));
   await Promise.all(tracks.map(assertL0WavAudio));
   const taskId = buildCanonicalTaskIdentity(job);
@@ -365,7 +376,8 @@ export async function generateL0Timing(
   const body = new FormData();
   body.set('payload', JSON.stringify({
     taskId,
-    tracks: tracks.map(({ lane, fieldName }) => ({ lane, fieldName }))
+    tracks: tracks.map(({ lane, fieldName }) => ({ lane, fieldName })),
+    ...multiPeerField(tracks.length, multiPeer)
   }));
   for (const track of tracks) {
     body.append(track.fieldName, track.audio.blob, `${track.fieldName.replace(':', '-')}.wav`);

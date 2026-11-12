@@ -8,11 +8,12 @@ import { AUDIO_ENABLE_CAPTURE_MESSAGE_TYPE } from '../core/audio-intercept-proto
 import { generateL0Timing, lookupL0Timing, prepareL0TimingTracks, type L0TimingQueueStatus, type L0TimingRequestCallbacks } from '../core/l0-timing-client';
 import { generateLocalL0Draft, generateLocalL0Timing, lookupLocalL0Timing, LocalModelBridgeError, requestLocalDraftText } from '../core/local-model-client';
 import type { L0TimingReceipt } from '../core/local-model-offscreen-protocol';
-import { isBrowserLocalMode, loadSettings, normalizeSettings, SETTINGS_STORAGE_KEY } from '../core/settings';
+import { isBrowserLocalMode, loadSettings, multiPeerMode, normalizeSettings, SETTINGS_STORAGE_KEY } from '../core/settings';
 import { buildCanonicalTaskIdentity, captureTranscriptJob, readTranscriptTaskIdentity } from '../core/transcript';
 import { advanceL0TimingOverall, overallPercent, type L0TimingOverall } from '../core/overall-progress';
 import type { CapturedAudioTrack, ExtensionSettings, TranscriptJob } from '../core/types';
-import type { LocalInferenceProgress } from '@nominy/babel-inference-core/contracts';
+import { lanePeerRule, timingPeerRule, type L0TimingResponse, type LocalInferenceProgress, type MultiPeerMode } from '@nominy/babel-inference-core/contracts';
+import { LEARNED_SEGMENTATION_MAX_LANES, LearnedSegmentationLaneLimitError, SpeakerLaneLimitError } from '@nominy/babel-inference-core/lane-errors';
 import {
   getL0TimingAvailability,
   publishL0TimingAvailability,
@@ -34,6 +35,15 @@ function unavailableReason(error: unknown, fallback: string): string {
   const message = error instanceof Error ? error.message.trim() : typeof error === 'string' ? error.trim() : '';
   const reason = message || fallback;
   return reason.length > MAX_STATUS_ERROR_LENGTH ? `${reason.slice(0, MAX_STATUS_ERROR_LENGTH - 1)}…` : reason;
+}
+
+/** The peer rule a cached timing was made with: Local receipts carry it, Remote responses record it in `models`. */
+function cachedPeerRule(timing: L0TimingReceipt | L0TimingResponse): MultiPeerMode | undefined {
+  return 'models' in timing ? timingPeerRule(timing) : timing.multiPeer;
+}
+
+function isLaneLimitError(error: unknown): boolean {
+  return error instanceof LearnedSegmentationLaneLimitError || error instanceof SpeakerLaneLimitError;
 }
 
 function exhaustedRetriesReason(error: Error | null): string {
@@ -307,7 +317,13 @@ export class L0TimingService {
       // Local's lives in the extension worker and survives content reloads.
       const cached = await this.dependencies.lookupTiming(settings, taskId);
       if (!(await this.verifyOwner(taskId, state))) return;
-      if (cached?.taskId === taskId) {
+      const multiPeer = multiPeerMode(settings);
+      // A 3+ speaker timing cached before "3+ speaker drafts" was turned off is not shown.
+      if (cached?.taskId === taskId && cached.tracks.length > LEARNED_SEGMENTATION_MAX_LANES && !multiPeer) {
+        throw new LearnedSegmentationLaneLimitError(cached.tracks.length);
+      }
+      // A 3+ speaker timing made under the other peer rule is not this setting's timing: time the task again.
+      if (cached?.taskId === taskId && cachedPeerRule(cached) === lanePeerRule(cached.tracks.length, multiPeer)) {
         this.publishTiming(taskId, cached, state);
         this.prepareDraftTextInBackground(job, taskId, settings);
         return;
@@ -318,9 +334,9 @@ export class L0TimingService {
       if (!(await this.verifyOwner(taskId, state))) return;
       let laneCount: number;
       try {
-        laneCount = prepareL0TimingTracks(job, audioTracks, { allowMissingPeer: true }).length;
+        laneCount = prepareL0TimingTracks(job, audioTracks, { allowMissingPeer: true, multiPeer }).length;
       } catch (error) {
-        if (job.audioVariantKey) throw error;
+        if (job.audioVariantKey || isLaneLimitError(error)) throw error;
         state.audioWaitCount += 1;
         publishL0TimingAvailability({ taskId, status: 'preparing' });
         this.scheduleAudioWait(taskId, state);
@@ -369,7 +385,8 @@ export class L0TimingService {
         return;
       }
       state.error = error instanceof Error ? error : new Error(String(error));
-      if (isBrowserLocalMode(settings) || job.audioVariantKey) {
+      // A task with more speakers than timing handles fails the same way on every attempt: never retried.
+      if (isBrowserLocalMode(settings) || job.audioVariantKey || isLaneLimitError(error)) {
         state.failureCount = MAX_AUTOMATIC_RETRIES + 1;
         publishL0TimingAvailability({ taskId, status: 'unavailable', error: unavailableReason(state.error, 'Couldn’t create timestamps.') });
       } else {

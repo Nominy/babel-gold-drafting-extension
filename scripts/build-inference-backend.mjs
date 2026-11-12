@@ -54,5 +54,7 @@ for (const { name, sourcePath } of ortLfm3RuntimeAssets) {
 }
 await copyFile(path.join(root, 'model-release.json'), path.join(root, '.artifacts/inference-backend/model-release.json'));
 await copyFile(path.join(root, 'scripts/inference-backend-worker.mjs'), path.join(root, '.artifacts/inference-backend/worker.mjs'));
-await copyFile(path.join(root, 'scripts/inference-backend-server.mjs'), path.join(root, '.artifacts/inference-backend/server.mjs'));
+// The server imports the shared lane limits/errors from @nominy/babel-inference-core; bundle them into server.mjs.
+await build({ entryPoints: [path.join(root, 'scripts/inference-backend-server.mjs')], outfile: path.join(root, '.artifacts/inference-backend/server.mjs'),
+  bundle: true, platform: 'node', format: 'esm', target: 'node20' });
 console.log(`Trusted backend runtime: ${destination}`);

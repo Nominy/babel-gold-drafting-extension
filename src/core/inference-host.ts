@@ -6,6 +6,7 @@ import { createPackagedAsrFrontendWorker } from './packaged-workers';
 import { prepareL0TimingTracks, type L0TimingRequestCallbacks } from './l0-timing-client';
 import { buildCanonicalTaskIdentity } from './transcript';
 import type { CapturedAudioTrack, ExtensionSettings, TranscriptJob } from './types';
+import type { MultiPeerMode } from '@nominy/babel-inference-core/contracts';
 
 function runtimeAssetPath(decoder: 'ort' | 'ort-lfm3'): string {
   const runtime = (globalThis as typeof globalThis & { chrome?: { runtime?: { getURL?: (path: string) => string } } }).chrome?.runtime;
@@ -34,16 +35,17 @@ const engine = createInferenceRuntime({
 
 export const localInference = {
   transcribe: engine.transcribe,
+  /** `multiPeer`: the requester's mode for 3+ speaker tasks (its settings, or the leased/served request); none refuses them. */
   generateTiming(job: TranscriptJob, audioTracks: CapturedAudioTrack[], callbacks?: L0TimingRequestCallbacks,
-    taskIdOverride?: string, signal?: AbortSignal) {
+    taskIdOverride?: string, signal?: AbortSignal, multiPeer?: MultiPeerMode) {
     return engine.generateTiming(taskIdOverride ?? buildCanonicalTaskIdentity(job),
-      () => prepareL0TimingTracks(job, audioTracks, { allowMissingPeer: true }), callbacks, signal);
+      () => prepareL0TimingTracks(job, audioTracks, { allowMissingPeer: true, multiPeer }), callbacks, signal, { multiPeer });
   },
   generateDraftText(settings: ExtensionSettings, job: TranscriptJob, audioTracks: CapturedAudioTrack[] | null,
-    callbacks?: L0TimingRequestCallbacks, taskIdOverride?: string, signal?: AbortSignal) {
+    callbacks?: L0TimingRequestCallbacks, taskIdOverride?: string, signal?: AbortSignal, multiPeer?: MultiPeerMode) {
     return engine.generateDraftText(taskIdOverride ?? buildCanonicalTaskIdentity(job),
-      audioTracks?.length ? () => prepareL0TimingTracks(job, audioTracks, { allowMissingPeer: true }) : null,
-      settings.localTextDecoder ?? 'bundle', callbacks, signal);
+      audioTracks?.length ? () => prepareL0TimingTracks(job, audioTracks, { allowMissingPeer: true, multiPeer }) : null,
+      settings.localTextDecoder ?? 'bundle', callbacks, signal, { multiPeer });
   },
   resolveDraftTextMode: (settings: ExtensionSettings) => engine.resolveDraftTextMode(settings.localTextDecoder ?? 'bundle'),
   isTimingCurrent: engine.isTimingCurrent,

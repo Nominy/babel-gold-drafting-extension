@@ -61,9 +61,10 @@ try {
         active = { id: command.id, outputs: new Map() };
         const audio = {};
         try {
-          if (command.payload.tracks.length !== 2) throw new Error('Backend enhancement requires a pair.');
-          for (const track of command.payload.tracks) {
-            if (!['audio:1', 'audio:2'].includes(track.fieldName) || active.outputs.has(track.fieldName) ||
+          const tracks = command.payload.tracks;
+          if (!Array.isArray(tracks) || tracks.length < 1 || tracks.length > 8) throw new Error('Backend enhancement requires 1 to 8 lanes.');
+          for (const [index, track] of tracks.entries()) {
+            if (track.fieldName !== `audio:${index + 1}` || active.outputs.has(track.fieldName) ||
                 !Number.isSafeInteger(track.frameCount) || track.frameCount <= 0) throw new Error('Invalid backend track.');
             const destination = command.outputs[track.fieldName];
             const file = await open(destination, 'wx');

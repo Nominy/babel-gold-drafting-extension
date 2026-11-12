@@ -1,6 +1,6 @@
 import { enhanceAudioTracks, type AudioEnhancementRunOptions } from '../core/audio-enhancement-runtime';
 import type { L0TimingRequestCallbacks } from '../core/l0-timing-client';
-import { IS_DEV_LOCAL_MODEL } from '../core/settings';
+import { IS_DEV_LOCAL_MODEL, multiPeerMode } from '../core/settings';
 import { buildCanonicalTaskIdentity } from '../core/transcript';
 import { localInference } from '../core/inference-host';
 import { LocalDraftTextUnavailableError, LocalTimingUnavailableError } from '@nominy/babel-inference-core/errors';
@@ -37,15 +37,19 @@ import {
   type WireCapturedAudioTrack
 } from '../core/local-model-offscreen-protocol';
 import type { CapturedAudioTrack, ExtensionSettings } from '../core/types';
-import type {
-  L0TimingResponse,
-  LocalInferenceProgress,
-  LocalModelVerification
+import {
+  lanePeerRule,
+  timingPeerRule,
+  type L0TimingResponse,
+  type LocalInferenceProgress,
+  type LocalModelVerification
 } from '@nominy/babel-inference-core/contracts';
 
 function publicTimingReceipt(timing: L0TimingResponse): L0TimingReceipt {
   const verification = (timing.models.execution as { verification?: LocalModelVerification } | undefined)?.verification;
+  const multiPeer = timingPeerRule(timing);
   return { taskId: timing.taskId, tracks: timing.tracks.map(({ lane, tokens }) => ({ lane, tokens })),
+    ...(multiPeer ? { multiPeer } : {}),
     ...(verification ? { validation: { validationOnly: verification.validationOnly,
       strictNumericPass: verification.strictNumericPass, productionApproved: verification.productionApproved } } : {}) };
 }
@@ -313,6 +317,10 @@ export function createLocalModelHost(
   }
 
   /** The task's retained LLM draft text when it still matches the installed models and its timing. */
+  function matchesPeerRule(timing: L0TimingResponse, settings: ExtensionSettings): boolean {
+    return timingPeerRule(timing) === lanePeerRule(timing.tracks.length, multiPeerMode(settings));
+  }
+
   async function currentDraftText(runtime: LocalModelRuntime, taskId: string): Promise<L0TimingResponse | null> {
     const draftText = draftTexts.get(taskId);
     if (!draftText) return null;
@@ -335,14 +343,15 @@ export function createLocalModelHost(
       signal.throwIfAborted();
       const runtime = await loadRuntime();
       const mode = await runtime.resolveDraftTextMode(request.settings);
-      if (mode === 'llm' && !(await currentDraftText(runtime, request.taskId))) {
+      const prepared = mode === 'llm' ? await currentDraftText(runtime, request.taskId) : null;
+      if (mode === 'llm' && !(prepared && matchesPeerRule(prepared, request.settings))) {
         const tracks = request.audioTracks.length ? resolveCapturedAudioTracks(request.audioTracks) : null;
         const draftText = await runtime.generateDraftText(request.settings, request.job, tracks,
           forwardInferenceProgress(progress => ({
             type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
             target: 'background', event: 'draft-text-progress', operation: 'draftText',
             requestId: request.requestId, taskId: request.taskId, progress
-          })), request.taskId, signal);
+          })), request.taskId, signal, multiPeerMode(request.settings));
         rememberResult(draftTexts, request.taskId, draftText);
       }
       const response: LocalModelDraftTextSuccessResponse = {
@@ -428,6 +437,8 @@ export function createLocalModelHost(
       if (request.operation === 'draftText') return await executeDraftText(request, signal ?? new AbortController().signal);
       if (request.operation === 'timing') {
         let result = timings.get(buildCanonicalTaskIdentity(request.job));
+        // A 3+ lane timing made under another peer rule is not this request's timing.
+        if (result && !matchesPeerRule(result, request.settings)) result = undefined;
         if (result && !(await (await loadRuntime()).isTimingCurrent(result))) {
           timings.delete(result.taskId);
           result = undefined;
@@ -439,7 +450,7 @@ export function createLocalModelHost(
             type: LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE, version: LOCAL_MODEL_OFFSCREEN_VERSION,
             target: 'background', event: 'timing-progress', operation: 'timing',
             requestId: request.requestId, taskId: request.job.jobId, progress
-          })));
+          })), undefined, undefined, multiPeerMode(request.settings));
           // New learned rows: draft text of the previous timing no longer belongs to this task.
           draftTexts.delete(result.taskId);
           rememberResult(timings, result.taskId, result);

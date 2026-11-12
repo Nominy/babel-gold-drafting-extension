@@ -51,6 +51,15 @@
 <p class="bui-hint">Only if your server needs one.</p>
 <p class="bui-hint">Task audio is uploaded to this server.</p>
 </section>
+<div class="bui-card">
+<label for="multiSpeakerDrafts" class="bui-label">3+ speaker drafts</label>
+<select id="multiSpeakerDrafts" name="multiSpeakerDrafts" class="bui-select" aria-describedby="multi-speaker-drafts-description">
+  <option value="silent">Treat other speakers as silent</option>
+  <option value="loudest">Loudest other speaker per moment (experimental)</option>
+  <option value="off">Off</option>
+</select>
+<p id="multi-speaker-drafts-description" class="bui-hint">The timestamp model listens to a speaker and one other. With three or more speakers, each speaker is timed alone, or against whoever else is loudest at each moment. Off: no timestamps or Draft for these tasks.</p>
+</div>
 <label class="checkbox-row bui-label bui-card bui-setting-toggle" for="llmRefinementEnabled">
 <input id="llmRefinementEnabled" name="llmRefinementEnabled" type="checkbox" class="bui-checkbox">
 <span>Polish drafts with AI</span>

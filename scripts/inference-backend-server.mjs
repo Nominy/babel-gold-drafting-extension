@@ -7,6 +7,9 @@ import { appendFile, mkdir, readFile, writeFile, rename, mkdtemp, rm, stat } fro
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+// Bundled into the artifact's server.mjs by scripts/build-inference-backend.mjs.
+import { isMultiPeerMode, isSpeakerLaneFieldName, MAX_SPEAKER_LANES } from '@nominy/babel-inference-core/contracts';
+import { LEARNED_SEGMENTATION_MAX_LANES, LearnedSegmentationLaneLimitError, SpeakerLaneLimitError } from '@nominy/babel-inference-core/lane-errors';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const run = path.resolve(process.env.BABEL_E2E_RUN_DIR || path.join(root, 'run'));
@@ -172,9 +175,16 @@ const service = createServer(async (request, response) => {
       let payload;
       try { payload = JSON.parse(payloads[0]); } catch { fail(422, 'Invalid audio payload.'); }
       const id = taskId(payload.taskId), tracks = payload.tracks;
-      if (!Array.isArray(tracks) || tracks.length < 1 || tracks.length > 2 || new Set(tracks.map(track => track.lane)).size !== tracks.length ||
+      if (Array.isArray(tracks) && tracks.length > MAX_SPEAKER_LANES) fail(422, new SpeakerLaneLimitError(tracks.length).message);
+      if (!Array.isArray(tracks) || tracks.length < 1 || new Set(tracks.map(track => track.lane)).size !== tracks.length ||
           new Set(tracks.map(track => track.fieldName)).size !== tracks.length || tracks.some(track => typeof track.lane !== 'string' || !track.lane.trim() || track.lane.length > 128 ||
-          !['audio:1', 'audio:2'].includes(track.fieldName)) || [...form.keys()].length !== tracks.length + 1) fail(422, 'Expected one or two distinct Original lanes.');
+          !isSpeakerLaneFieldName(track.fieldName)) || [...form.keys()].length !== tracks.length + 1) fail(422, `Expected 1–${MAX_SPEAKER_LANES} distinct Original lanes.`);
+      // The runtime's learned segmentation reads one peer lane: 3+ lanes need the client's explicit multiPeer mode,
+      // else refuse before queueing GPU work, with its own message. One or two lanes never carry a mode.
+      const multiPeer = tracks.length > LEARNED_SEGMENTATION_MAX_LANES ? payload.multiPeer : undefined;
+      if (tracks.length > LEARNED_SEGMENTATION_MAX_LANES && !isMultiPeerMode(multiPeer)) {
+        fail(422, new LearnedSegmentationLaneLimitError(tracks.length).message);
+      }
       const temporary = await mkdtemp(path.join(tmpdir(), 'babel-e2e-'));
       try {
         const paths = {}, digests = [];
@@ -186,10 +196,10 @@ const service = createServer(async (request, response) => {
           paths[track.fieldName] = path.join(temporary, `${track.fieldName.replace(':', '-')}.wav`);
           await writeFile(paths[track.fieldName], audio, { mode: 0o600 }); digests.push({ lane: track.lane, sha256: hash(audio) });
         }
-        const input = hash(canonical(digests)), cached = await load(id, token);
+        const input = hash(canonical(multiPeer ? { digests, multiPeer } : digests)), cached = await load(id, token);
         if (cached?.input === input) { reply(response, 200, { ...cached.timing, accessToken: token }); return; }
         const record = await enqueue(requestId, token, 'transcribe', async onProgress => {
-          const timing = requireResult(await rpc('transcribe', { payload: { taskId: id, tracks }, paths }, onProgress));
+          const timing = requireResult(await rpc('transcribe', { payload: { taskId: id, tracks, ...(multiPeer ? { multiPeer } : {}) }, paths }, onProgress));
           if (timing.taskId !== id || canonical(timing.tracks.map(track => track.lane)) !== canonical(tracks.map(track => track.lane))) throw new Error('GPU result lost lane ownership.');
           const result = { identity: hash(canonical(capability)), taskId: id, owner: hash(token), input, timing };
           await atomic(receiptFile(id, token), result);

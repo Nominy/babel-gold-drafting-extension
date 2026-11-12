@@ -24,6 +24,9 @@ export interface ExtensionSettings {
   /** Local, LLM text model: prepare Draft text in the background once timestamps are published. Off by default: the
    * pass keeps the GPU busy while the user works; Draft prepares the text on demand. For L1 drafting only. */
   backgroundDraftText: boolean;
+  /** Tasks with three or more speakers (the timing model reads one peer lane): 'silent' times each speaker with no peer,
+   * 'loudest' (experimental) with the per-moment loudest other speaker, 'off' refuses them. Local and Remote GPU. */
+  multiSpeakerDrafts: 'silent' | 'loudest' | 'off';
 }
 
 export interface CapturedAudioTrack {

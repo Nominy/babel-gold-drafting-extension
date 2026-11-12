@@ -12,6 +12,8 @@ import {
   type AudioSourceMessage,
   type AudioResponseMessage
 } from './audio-intercept-protocol';
+import { MAX_SPEAKER_LANES } from '@nominy/babel-inference-core/contracts';
+import { SpeakerLaneLimitError } from '@nominy/babel-inference-core/lane-errors';
 import { isBlobUrl } from './audio-url';
 import { buildCanonicalTaskIdentity, readTranscriptTaskIdentity } from './transcript';
 import type { TranscriptTaskIdentity } from './transcript-protocol';
@@ -499,8 +501,12 @@ function captureHelperSelectedAudio(root: ParentNode, selection: 'active' | 'ori
       finish(current.status === 'error' ? new Error(message) : new HelperAudioNotReadyError(message));
       return;
     }
-    if (!Array.isArray(data.tracks) || data.tracks.length !== 2) {
-      finish(new Error('Selected audio must contain both native recording lanes.'));
+    if (!Array.isArray(data.tracks) || data.tracks.length < 1) {
+      finish(new Error('Selected audio must contain every native recording lane.'));
+      return;
+    }
+    if (data.tracks.length > MAX_SPEAKER_LANES) {
+      finish(new SpeakerLaneLimitError(data.tracks.length));
       return;
     }
     const ids = new Set<string>();

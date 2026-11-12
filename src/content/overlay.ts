@@ -6,7 +6,7 @@ import { keepUntimedLaneRows, replaceTranscriptWithL0Rows, requireL0ReplacementC
 import { joinL0CreatedRows } from '../core/l0-created-row-matcher';
 import { assessAudioCaptureForDrafting, type AudioCaptureIssue } from '../core/audio-capture-guard';
 import { captureAudioTracksForDrafting, isAudioSelectionReady, waitForAudioSelection } from '../core/audio-cues';
-import { isBrowserLocalMode, loadSettings, PRIVATE_LOCAL_VALIDATION_NOTICE } from '../core/settings';
+import { isBrowserLocalMode, loadSettings, multiPeerMode, PRIVATE_LOCAL_VALIDATION_NOTICE } from '../core/settings';
 import {
   advanceDraftTextOverall, DRAFT_STAGE_WEIGHTS, DRAFT_STAGE_WEIGHTS_WITH_TEXT, draftOverallFraction, formatOverallLabel,
   holdOverall, overallPercent, type DraftStage, type DraftStageWeights, type DraftTextOverall
@@ -34,7 +34,8 @@ import type {
   GenerateDraftResponse,
   TranscriptJob
 } from '../core/types';
-import type { LocalModelVerification } from '@nominy/babel-inference-core/contracts';
+import { MAX_SPEAKER_LANES, type LocalModelVerification } from '@nominy/babel-inference-core/contracts';
+import { LEARNED_SEGMENTATION_MAX_LANES } from '@nominy/babel-inference-core/lane-errors';
 
 const STYLE_ID = 'babel-gold-drafting-style';
 const BUTTON_ID = 'babel-gold-drafting-magic-button';
@@ -958,6 +959,7 @@ export class DraftingOverlayController {
       saved.l0CustomBaseUrl !== settings.l0CustomBaseUrl ||
       (!isBrowserLocalMode(settings) && saved.remoteInferenceApiKey !== settings.remoteInferenceApiKey) ||
       saved.llmRefinementEnabled !== settings.llmRefinementEnabled ||
+      saved.multiSpeakerDrafts !== settings.multiSpeakerDrafts ||
       (timingGeneration !== undefined && getCurrentL0TimingGeneration() !== timingGeneration)) {
       throw new Error('Settings changed. Generate again.');
     }
@@ -990,7 +992,7 @@ export class DraftingOverlayController {
     await this.requireCurrentDraft(capturedJob, settings, timingGeneration);
     this.advanceDraft('drafting', 0, 'Drafting');
     // A Local LLM Draft first waits for (or runs) the draft-text pass; its rows drive the drafting share of the bar.
-    const laneCount = Math.min(2, Math.max(1,
+    const laneCount = Math.min(MAX_SPEAKER_LANES, Math.max(1,
       new Set(capturedJob.rows.map(row => row.speakerKey.trim().toLocaleLowerCase()).filter(Boolean)).size));
     let draftText: DraftTextOverall | undefined;
     const generated = await generateConfiguredL0Draft(settings, capturedJob, undefined, {
@@ -1009,8 +1011,8 @@ export class DraftingOverlayController {
     const drafted = llmText ? generated.rows
       : generated.rows.map((row) => ({ ...row, text: removeWordFinalEllipsis(row.text) }));
     // Only lanes whose Original audio was captured are timed and drafted (timing admits a missing peer).
-    const timedLanes = prepareL0TimingTracks(capturedJob, await captureCurrentOriginalAudio(), { allowMissingPeer: true })
-      .map((track) => track.lane);
+    const timedLanes = prepareL0TimingTracks(capturedJob, await captureCurrentOriginalAudio(),
+      { allowMissingPeer: true, multiPeer: multiPeerMode(settings) }).map((track) => track.lane);
     const response = { ...generated, rows: keepUntimedLaneRows(drafted, capturedJob, timedLanes) };
     await this.requireCurrentDraft(capturedJob, settings, timingGeneration);
 
@@ -1054,7 +1056,10 @@ export class DraftingOverlayController {
         generatedAt: new Date().toISOString()
       }
     };
-    this.setStatus((validationLabel ? `${validationLabel} ` : '') +
+    const multiSpeakerNote = timedLanes.length <= LEARNED_SEGMENTATION_MAX_LANES ? ''
+      : settings.multiSpeakerDrafts === 'loudest' ? 'Experimental: 3+ speakers, timestamps may be less accurate.'
+        : '3+ speakers: each speaker is timed on their own.';
+    this.setStatus((validationLabel ? `${validationLabel} ` : '') + (multiSpeakerNote ? `${multiSpeakerNote} ` : '') +
       `Draft ready: ${created.length} segments.` +
       (settings.llmRefinementEnabled ? ' Refining next.' : ''));
     this.render();

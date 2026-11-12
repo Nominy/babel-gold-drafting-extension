@@ -87,6 +87,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
   const volunteerInferenceEnabledInput = requireElement<HTMLInputElement>('#volunteerInferenceEnabled');
   const localTextDecoderSelect = requireElement<HTMLSelectElement>('#localTextDecoder');
   const backgroundDraftTextInput = requireElement<HTMLInputElement>('#backgroundDraftText');
+  const multiSpeakerDraftsSelect = requireElement<HTMLSelectElement>('#multiSpeakerDrafts');
   const volunteerLabel = document.querySelector<HTMLElement>('[data-role="volunteer-label"]');
   const volunteerDescription = document.querySelector<HTMLElement>('[data-role="volunteer-description"]');
   if (volunteerLabel) volunteerLabel.textContent = "Lend my GPU to other users";
@@ -198,6 +199,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     volunteerInferenceEnabledInput.checked = settings.volunteerInferenceEnabled;
     localTextDecoderSelect.value = settings.localTextDecoder;
     backgroundDraftTextInput.checked = settings.backgroundDraftText;
+    multiSpeakerDraftsSelect.value = settings.multiSpeakerDrafts;
   };
   let persistedSettings = await loadSettings();
   const refreshVolunteerStatus = async (): Promise<void> => {
@@ -470,7 +472,8 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
         ? persistedSettings.volunteerInferenceEnabled
         : volunteerInferenceEnabledInput.checked,
       localTextDecoder: localTextDecoderSelect.value,
-      backgroundDraftText: backgroundDraftTextInput.checked
+      backgroundDraftText: backgroundDraftTextInput.checked,
+      multiSpeakerDrafts: multiSpeakerDraftsSelect.value
     };
     const requestRemoteAccess = async (): Promise<void> => {
       if (settingsToSave.executionLocation === 'remote') {

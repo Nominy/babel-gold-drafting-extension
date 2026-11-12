@@ -6,7 +6,10 @@ import type { CapturedAudioTrack } from './types';
 
 export const AUDIO_ENHANCEMENT_CACHE_DATABASE = 'babel-gold-drafting-audio-enhancement';
 export const AUDIO_ENHANCEMENT_CACHE_STORE = 'current';
+/** IndexedDB row key of the only retained entry; kept from the two-lane release so its entries still hit. */
 export const AUDIO_ENHANCEMENT_CACHE_KEY = 'pair';
+/** Speaker lanes per enhancement request and cache entry: 1 through this many distinct native tracks. */
+export const ENHANCEMENT_MAX_TRACKS = 8;
 const SHA256 = /^[a-f0-9]{64}$/;
 
 export interface EnhancementCacheLane {
@@ -18,7 +21,8 @@ export interface EnhancementCacheLane {
 export interface EnhancementCacheIdentity {
   key: string;
   modelSha256: string;
-  lanes: [EnhancementCacheLane, EnhancementCacheLane];
+  /** Sorted by track id; one entry per distinct lane. */
+  lanes: EnhancementCacheLane[];
 }
 export interface EnhancementCacheLease { key: string; modelSha256: string; nonce: string }
 export interface CachedEnhancementLane extends EnhancementCacheLane {
@@ -34,7 +38,7 @@ interface PendingPair {
 }
 export interface ReadyEnhancementPair extends Omit<PendingPair, 'state'> {
   state: 'ready';
-  lanes: [CachedEnhancementLane, CachedEnhancementLane];
+  lanes: CachedEnhancementLane[];
 }
 export interface EnhancementCacheSelection {
   lease: EnhancementCacheLease;
@@ -54,6 +58,9 @@ export interface EnhancementPairCacheOptions {
 function positiveInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
+function distinctLanes(lanes: { trackId: string }[]): boolean {
+  return lanes.length >= 1 && lanes.length <= ENHANCEMENT_MAX_TRACKS && new Set(lanes.map((lane) => lane.trackId)).size === lanes.length;
+}
 function isCachedLane(value: unknown): value is CachedEnhancementLane {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const lane = value as Partial<CachedEnhancementLane>;
@@ -71,7 +78,7 @@ function isReadyPair(value: unknown): value is ReadyEnhancementPair {
     pair.schemaVersion === 1 && pair.state === 'ready' && typeof pair.key === 'string' && SHA256.test(pair.key) &&
     typeof pair.modelSha256 === 'string' &&
     typeof pair.nonce === 'string' && pair.nonce.length > 0 && Array.isArray(pair.lanes) &&
-    pair.lanes.length === 2 && pair.lanes.every(isCachedLane) && pair.lanes[0].trackId !== pair.lanes[1].trackId;
+    pair.lanes.every(isCachedLane) && distinctLanes(pair.lanes);
 }
 function matchesLease(value: unknown, lease: EnhancementCacheLease): value is PendingPair | ReadyEnhancementPair {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -83,7 +90,7 @@ function pending(lease: EnhancementCacheLease): PendingPair {
   return { schemaVersion: 1, state: 'pending', key: lease.key, modelSha256: lease.modelSha256, nonce: lease.nonce };
 }
 function matchesIdentity(lanes: CachedEnhancementLane[], identity: EnhancementCacheIdentity): boolean {
-  return lanes.length === 2 && new Set(lanes.map((lane) => lane.trackId)).size === 2 && identity.lanes.every((source) => {
+  return lanes.length === identity.lanes.length && distinctLanes(lanes) && identity.lanes.every((source) => {
     const lane = lanes.find((candidate) => candidate.trackId === source.trackId);
     return lane?.sourceSha256 === source.sourceSha256 && lane.sampleRate === source.sampleRate && lane.frameCount === source.frameCount;
   });
@@ -205,12 +212,12 @@ export function createAudioEnhancementPairCache(options: EnhancementPairCacheOpt
     async commit(lease, identity, lanes, signal) {
       signal?.throwIfAborted();
       if (lease.key !== identity.key || !await validLaneBytes(lanes, identity)) {
-        throw new Error('Local enhanced-audio cache requires both complete, verified recording lanes.');
+        throw new Error('Local enhanced-audio cache requires every complete, verified recording lane.');
       }
       signal?.throwIfAborted();
       return mutate<boolean>((store, result, fail) => readCurrent(store, (current) => {
         if (!matchesLease(current, lease) || current.state !== 'pending') return false;
-        const ready: ReadyEnhancementPair = { ...pending(lease), state: 'ready', lanes: [lanes[0], lanes[1]] };
+        const ready: ReadyEnhancementPair = { ...pending(lease), state: 'ready', lanes: [...lanes] };
         store.put(ready, AUDIO_ENHANCEMENT_CACHE_KEY);
         return true;
       }, result, fail), signal);
@@ -254,12 +261,12 @@ export async function runWithAudioEnhancementPairCache(
   let lease: EnhancementCacheLease | undefined;
   let hit: EnhancedAudioTrack[] | undefined;
   let cacheMessage: string | undefined;
-  if (cache && sources.length === 2 && sources[0].trackId !== sources[1].trackId) {
+  if (cache && distinctLanes(sources)) {
     const sorted = sources.map(({ trackId, sourceSha256, sampleRate, frameCount }) => ({ trackId, sourceSha256, sampleRate, frameCount }))
       .sort((left, right) => left.trackId < right.trackId ? -1 : left.trackId > right.trackId ? 1 : 0);
     // Model id scopes compatible outputs; hash metadata never gates recording reuse.
     const key = await enhancementSha256(new TextEncoder().encode(JSON.stringify([model.id, sorted.map(({ trackId, sourceSha256 }) => [trackId, sourceSha256])])).buffer);
-    identity = { key, modelSha256: model.sha256, lanes: [sorted[0], sorted[1]] };
+    identity = { key, modelSha256: model.sha256, lanes: sorted };
     try {
       const selected = await cache.select(identity);
       signal?.throwIfAborted();
@@ -286,7 +293,7 @@ export async function runWithAudioEnhancementPairCache(
       cacheMessage = cacheFailureMessage(error);
     }
   } else if (cache) {
-    cacheMessage = 'Local enhanced-audio reuse requires both distinct Original recording lanes.';
+    cacheMessage = `Local enhanced-audio reuse requires 1 to ${ENHANCEMENT_MAX_TRACKS} distinct Original recording lanes.`;
     try { await cache.clear(); } catch (error) { cacheMessage = cacheFailureMessage(error); }
   }
   if (hit) {

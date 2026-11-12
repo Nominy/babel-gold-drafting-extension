@@ -2,7 +2,7 @@ import { setupLocalModels, getCachedBundleDescriptor, getLocalModelStatus, markL
 import { INFERENCE_RELEASE, SHARED_E2E_PROTOCOL } from '../core/inference-release';
 import { IS_PRIVATE_VALIDATION_BUILD, LOCAL_MODEL_BASE_URL, LOCAL_MODEL_SAMPLE_URL, DEFAULT_SETTINGS } from '../core/settings';
 import { localInference } from '../core/inference-host';
-import type { L0TimingResponse, LocalInferenceProgress } from '@nominy/babel-inference-core/contracts';
+import type { L0TimingResponse, LocalInferenceProgress, MultiPeerMode } from '@nominy/babel-inference-core/contracts';
 import type { TranscriptJob, TranscriptRow } from '../core/types';
 import { enhanceAudioTracks, getAudioEnhancementModel } from '../core/audio-enhancement-runtime';
 import { parseEnhancementPayload, parseEnhancementTrackMetadata, parseEnhancementWorkerProgress, sameEnhancementModel, verifyEnhancementWav } from '../core/audio-enhancement-swarm-protocol';
@@ -65,7 +65,7 @@ async function prepareE2E(allowPrivateValidation = false, emit?: BackendEmit) {
     e2e: INFERENCE_RELEASE.e2e, graphs: INFERENCE_RELEASE.graphs, resources: INFERENCE_RELEASE.resources };
 }
 
-async function transcribe(payload: { taskId: string; tracks: Array<{ lane: string; fieldName: string }> }, audio: Record<string, string>, emit?: BackendEmit): Promise<L0TimingResponse> {
+async function transcribe(payload: { taskId: string; tracks: Array<{ lane: string; fieldName: string }>; multiPeer?: MultiPeerMode }, audio: Record<string, string>, emit?: BackendEmit): Promise<L0TimingResponse> {
   const job: TranscriptJob = {
     jobId: payload.taskId,
     rows: payload.tracks.map((track, index) => ({ rowId: `backend:${index}`, speakerKey: track.lane, index, text: '', startSeconds: null, endSeconds: null }))
@@ -82,11 +82,11 @@ async function transcribe(payload: { taskId: string; tracks: Array<{ lane: strin
   const events: Promise<void>[] = [];
   try {
     return await localInference.generateTiming(job, tracks,
-      emit ? { onInferenceProgress: progress => { events.push(emit({ progress })); } } : undefined, payload.taskId);
+      emit ? { onInferenceProgress: progress => { events.push(emit({ progress })); } } : undefined, payload.taskId, undefined, payload.multiPeer);
   } finally { await Promise.all(events); }
 }
 
-/** Gold's GPU backend worker: one swarm enhancement pair (base64 in, base64 chunks out). */
+/** Gold's GPU backend worker: one swarm enhancement request of 1..8 lanes (base64 in, base64 chunks out). */
 async function enhancePair(value: unknown, audio: Record<string, string>, emit: BackendEmit) {
   const payload = parseEnhancementPayload(value);
   if (!sameEnhancementModel(payload.model, getAudioEnhancementModel())) throw new Error('Backend enhancement model identity mismatch.');
@@ -104,7 +104,7 @@ async function enhancePair(value: unknown, audio: Record<string, string>, emit: 
     await emit({ progress: previous });
   }, { allowRemote: false, cache: false, taskId: payload.taskId });
   if (batch.provider !== 'browser-local' || batch.model !== payload.model.id ||
-      batch.tracks.length !== 2) throw new Error('Invalid backend enhancement result.');
+      batch.tracks.length !== payload.tracks.length) throw new Error('Invalid backend enhancement result.');
   for (let index = 0; index < batch.tracks.length; index++) {
     const track = batch.tracks[index], source = payload.tracks[index];
     parseEnhancementTrackMetadata(track.metadata, source);

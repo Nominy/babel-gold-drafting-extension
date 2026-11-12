@@ -13,10 +13,10 @@ import {
 const model = { id: ENHANCEMENT_MODEL_ID, sha256: 'a'.repeat(64), sourceGraphSha256: ENHANCEMENT_SOURCE_GRAPH_SHA256 };
 const baseUrl = 'http://127.0.0.1:8976/private';
 
-async function fixture() {
+async function fixture(lanes = ['lane A', 'lane B']) {
   const bytes = encodeEnhancementWav(new Float32Array([0, 0.1, -0.2, 0.1]), 16000, 4).buffer;
   const sha256 = await enhancementSha256(bytes);
-  const sources: PreparedEnhancementSource[] = ['lane A', 'lane B'].map(trackId => ({
+  const sources: PreparedEnhancementSource[] = lanes.map(trackId => ({
     trackId, bytes, sourceSha256: sha256, sampleRate: 16000, frameCount: 4,
     track: { trackId, speakerKey: trackId, trackLabel: trackId, source: 'original', mimeType: 'audio/wav', blob: new Blob([bytes]) }
   }));
@@ -29,8 +29,7 @@ async function fixture() {
   const response = (changed: unknown = result, output = bytes) => {
     const form = new FormData();
     form.append('result', JSON.stringify(changed));
-    form.append('audio:1', new Blob([output], { type: 'audio/wav' }), 'a.wav');
-    form.append('audio:2', new Blob([bytes], { type: 'audio/wav' }), 'b.wav');
+    sources.forEach((_, index) => form.append(`audio:${index + 1}`, new Blob([index ? bytes : output], { type: 'audio/wav' }), `${index + 1}.wav`));
     return new Response(form);
   };
   return { bytes, sha256, sources, payload, result, response };
@@ -60,6 +59,30 @@ test('swarm client sends exact Original WAVs with owner capability and validates
   assert.equal(requests, 1);
   assert.deepEqual(result.map(track => track.metadata), data.result.tracks);
   assert.deepEqual(result[0].bytes.buffer, data.bytes);
+});
+
+test('swarm client uploads and verifies every speaker lane as audio:1 … audio:N in lane order', async t => {
+  const data = await fixture(['Speaker 1', 'Speaker 2', 'Speaker 3']);
+  const progress: { trackCount: number; trackIndex: number }[] = [];
+  const mock = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, `${baseUrl}/v1/enhance`);
+    const form = init.body as FormData;
+    assert.deepEqual(Array.from(form.keys()), ['payload', 'audio:1', 'audio:2', 'audio:3']);
+    assert.deepEqual(JSON.parse(String(form.get('payload'))).tracks.map((track: { trackId: string; fieldName: string }) =>
+      [track.trackId, track.fieldName]), [['Speaker 1', 'audio:1'], ['Speaker 2', 'audio:2'], ['Speaker 3', 'audio:3']]);
+    return data.response();
+  });
+  const result = await enhanceAudioThroughSwarm(data.sources, model, { taskId: data.payload.taskId, baseUrl,
+    onProgress: value => { progress.push({ trackCount: value.trackCount, trackIndex: value.trackIndex }); } });
+  assert.deepEqual(result.map(track => track.metadata), data.result.tracks);
+  assert.ok(progress.length && progress.every(value => value.trackCount === 3));
+  const missing = new FormData();
+  missing.append('result', JSON.stringify(data.result));
+  missing.append('audio:1', new Blob([data.bytes]));
+  missing.append('audio:2', new Blob([data.bytes]));
+  mock.mock.restore();
+  t.mock.method(globalThis, 'fetch', async () => new Response(missing));
+  await assert.rejects(enhanceAudioThroughSwarm(data.sources, model, { taskId: data.payload.taskId, baseUrl }), /missing, duplicate/);
 });
 
 test('default swarm coordinator is loaded from saved background settings, not public or page operation data', async t => {
@@ -229,6 +252,21 @@ test('progress and payload validators reject regression, field reuse, transcript
   assert.throws(() => parseEnhancementPayload({ ...payload, tracks: [{ ...payload.tracks[0], frameCount: -1 }, payload.tracks[1]] }), /clocks/);
   const badModel: EnhancementSwarmPayload = { ...payload, model: { ...model, id: 'another-model' } };
   assert.throws(() => parseEnhancementPayload(badModel), /model descriptor/);
+});
+
+test('payloads carry 1 to 8 distinct lanes; progress counts exactly the requested lanes', async () => {
+  for (const count of [1, 3, 8]) {
+    const { payload } = await fixture(Array.from({ length: count }, (_, index) => `Speaker ${index + 1}`));
+    assert.equal(payload.tracks.length, count);
+    const last = { phase: 'encoding' as const, trackId: `Speaker ${count}`, trackIndex: count - 1, trackCount: count, completedChunks: 1, totalChunks: 1 };
+    assert.deepEqual(parseEnhancementWorkerProgress(last, payload), last);
+    assert.throws(() => parseEnhancementWorkerProgress({ ...last, trackCount: count + 1 }, payload), /Invalid/);
+    assert.throws(() => parseEnhancementWorkerProgress({ ...last, trackIndex: count, trackCount: count + 1 }, payload), /Invalid/);
+  }
+  await assert.rejects(fixture(Array.from({ length: 9 }, (_, index) => `Speaker ${index + 1}`)), /Invalid swarm enhancement payload/);
+  const { payload: three } = await fixture(['Speaker 1', 'Speaker 2', 'Speaker 3']);
+  assert.throws(() => parseEnhancementPayload({ ...three, tracks: [] }), /payload/);
+  assert.throws(() => parseEnhancementPayload({ ...three, tracks: [three.tracks[0], three.tracks[2], three.tracks[1]] }), /identities/);
 });
 
 test('enhancement client identity is a stable instance UUID and optional only for older clients', async () => {

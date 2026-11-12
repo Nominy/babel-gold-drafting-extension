@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_SETTINGS, isBrowserLocalMode, IS_PRIVATE_VALIDATION_BUILD,
   permitsPrivateLocalValidation, normalizeL0CustomBaseUrl, normalizeSettings,
-  loadSettings, saveSettings, SETTINGS_STORAGE_KEY, PUBLIC_L0_BASE_URL
+  loadSettings, saveSettings, SETTINGS_STORAGE_KEY, PUBLIC_L0_BASE_URL, multiPeerMode
 } from '../src/core/settings';
 
 test('contract C-OPT-1: new and legacy profiles default to this PC with no LLM opt-in', () => {
@@ -51,7 +51,7 @@ test('migration retains secrets and preferences but drops legacy controls and mo
     l0CustomBaseUrl: 'https://old-ensemble.example/base',
     audioEnhancementBaseUrl: 'https://old-ensemble.example/base',
     audioInputEnabled: false, audioEnhancementBackend: 'swarm', volunteerInferenceEnabled: true, localTextDecoder: 'llm',
-    backgroundDraftText: false
+    backgroundDraftText: false, multiSpeakerDrafts: 'silent'
   });
 });
 
@@ -157,4 +157,13 @@ test('normal unbuilt settings deny private validation even for loopback supplier
   assert.equal(IS_PRIVATE_VALIDATION_BUILD, false);
   assert.equal(permitsPrivateLocalValidation('http://127.0.0.1:8798/local-model'), false);
   assert.equal(permitsPrivateLocalValidation('https://localhost/local-model'), false);
+});
+
+test('3+ speaker drafts: silent by default, loudest or off only when chosen; off sends no multi-peer mode', () => {
+  assert.equal(DEFAULT_SETTINGS.multiSpeakerDrafts, 'silent');
+  assert.equal(normalizeSettings({}).multiSpeakerDrafts, 'silent');
+  for (const value of ['loudest', 'off'] as const) assert.equal(normalizeSettings({ multiSpeakerDrafts: value }).multiSpeakerDrafts, value);
+  for (const value of [undefined, null, '', 'Loudest', true, 1]) assert.equal(normalizeSettings({ multiSpeakerDrafts: value }).multiSpeakerDrafts, 'silent');
+  assert.deepEqual((['silent', 'loudest', 'off'] as const).map(multiSpeakerDrafts => multiPeerMode({ multiSpeakerDrafts })),
+    ['silent', 'loudest', undefined]);
 });

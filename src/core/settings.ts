@@ -1,5 +1,6 @@
 import { createSettingsStore } from '@nominy/babel-extension-frontend';
 import { INFERENCE_RELEASE } from './inference-release';
+import type { MultiPeerMode } from '@nominy/babel-inference-core/contracts';
 import type { ExtensionSettings } from './types';
 
 export const SETTINGS_STORAGE_KEY = 'babel_gold_drafting_settings';
@@ -47,8 +48,14 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   audioEnhancementBaseUrl: PUBLIC_L0_BASE_URL,
   volunteerInferenceEnabled: false,
   localTextDecoder: 'bundle',
-  backgroundDraftText: false
+  backgroundDraftText: false,
+  multiSpeakerDrafts: 'silent'
 };
+
+/** The multi-peer mode 3+ speaker tasks run with, or undefined when "3+ speaker drafts" is off. */
+export function multiPeerMode(settings: Pick<ExtensionSettings, 'multiSpeakerDrafts'>): MultiPeerMode | undefined {
+  return settings.multiSpeakerDrafts === 'off' ? undefined : settings.multiSpeakerDrafts;
+}
 
 export function isBrowserLocalMode(settings: ExtensionSettings): boolean {
   return settings.executionLocation === 'local';
@@ -130,6 +137,8 @@ export function normalizeSettings(input: unknown): ExtensionSettings {
       : DEFAULT_SETTINGS.volunteerInferenceEnabled;
   const localTextDecoder = raw.localTextDecoder === 'ctc' || raw.localTextDecoder === 'llm' ? raw.localTextDecoder : 'bundle';
   const backgroundDraftText = raw.backgroundDraftText === true;
+  const multiSpeakerDrafts = raw.multiSpeakerDrafts === 'loudest' || raw.multiSpeakerDrafts === 'off'
+    ? raw.multiSpeakerDrafts : DEFAULT_SETTINGS.multiSpeakerDrafts;
 
   return {
     executionLocation,
@@ -148,7 +157,8 @@ export function normalizeSettings(input: unknown): ExtensionSettings {
     audioEnhancementBaseUrl,
     volunteerInferenceEnabled,
     localTextDecoder,
-    backgroundDraftText
+    backgroundDraftText,
+    multiSpeakerDrafts
   };
 }
 

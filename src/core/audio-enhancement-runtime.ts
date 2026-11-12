@@ -14,7 +14,7 @@ import { enhanceZipSamplesInWorker } from '@nominy/babel-zipenhancer/pipeline';
 import { createPackagedZipDspWorker } from './packaged-workers';
 import { throwIfZipCancelled, ZipDspWorkerClient } from '@nominy/babel-inference-core/enhancement-worker-client';
 import { runExclusiveGpuInference } from '@nominy/babel-ort-webgpu/queue';
-import { createAudioEnhancementPairCache, enhancementSha256, runWithAudioEnhancementPairCache } from './audio-enhancement-cache';
+import { createAudioEnhancementPairCache, enhancementSha256, ENHANCEMENT_MAX_TRACKS, runWithAudioEnhancementPairCache } from './audio-enhancement-cache';
 import type { CapturedAudioTrack, ExtensionSettings } from './types';
 import type { AudioEnhancementPairCache, PreparedEnhancementSource } from './audio-enhancement-cache';
 
@@ -238,8 +238,11 @@ export async function enhanceAudioTracks(
 ): Promise<EnhancedAudioBatch> {
   throwIfZipCancelled(options.signal);
   if (!tracks.length || tracks.some((track) => !track.trackId) || new Set(tracks.map((track) => track.trackId)).size !== tracks.length) return Promise.reject(new Error('ZipEnhancer requires distinct original source tracks.'));
+  if (tracks.length > ENHANCEMENT_MAX_TRACKS) {
+    return Promise.reject(new Error(`Denoising supports up to ${ENHANCEMENT_MAX_TRACKS} speakers; this task has ${tracks.length}.`));
+  }
   const run = () => enhanceAudioTracksSelected(tracks, onProgress, options);
-  // Serialize the owner's pair-cache selection/commit, not remote waits with GPU work.
+  // Serialize the owner's lane-cache selection/commit, not remote waits with GPU work.
   // Volunteer leases neither touch this cache nor wait on an owner's off-device request.
   if (options.cache === false) return run();
   const result = ownedRequestTail.then(run);

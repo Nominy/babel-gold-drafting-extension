@@ -1,5 +1,5 @@
 import type { AudioEnhancementProgress, AudioEnhancementTrackMetadata } from '@nominy/babel-babel-runtime';
-import { enhancementSha256 } from './audio-enhancement-cache';
+import { enhancementSha256, ENHANCEMENT_MAX_TRACKS } from './audio-enhancement-cache';
 import { readEnhancementWavHeader } from '@nominy/babel-inference-core/enhancement-dsp';
 import { LOCAL_MODEL_AUDIO_CHUNK_BYTES } from './local-model-offscreen-protocol';
 import modelArtifact from '@nominy/babel-zipenhancer/descriptor';
@@ -25,7 +25,8 @@ export interface EnhancementSwarmTrack {
   trackId: string;
   speakerKey: string;
   trackLabel: string;
-  fieldName: 'audio:1' | 'audio:2';
+  /** `audio:1` … `audio:N`, 1-based in request lane order. */
+  fieldName: `audio:${number}`;
   sourceSha256: string;
   sampleRate: number;
   frameCount: number;
@@ -54,7 +55,8 @@ export function sameEnhancementModel(left: EnhancementModelDescriptor, right: En
 export function parseEnhancementPayload(value: unknown): EnhancementSwarmPayload {
   if (!swarmRecord(value) || Object.keys(value).some(key => !['taskId', 'clientId', 'model', 'tracks'].includes(key)) ||
       (value.clientId !== undefined && (typeof value.clientId !== 'string' || value.clientId.length !== 36 || !CLIENT_ID.test(value.clientId))) ||
-      !text(value.taskId) || !Array.isArray(value.tracks) || value.tracks.length !== 2) throw new Error('Invalid swarm enhancement payload.');
+      !text(value.taskId) || !Array.isArray(value.tracks) || value.tracks.length < 1 ||
+      value.tracks.length > ENHANCEMENT_MAX_TRACKS) throw new Error('Invalid swarm enhancement payload.');
   parseEnhancementModel(value.model);
   if (!value.tracks.every((track, index) => swarmRecord(track) &&
       Object.keys(track).every(key => ['trackId', 'speakerKey', 'trackLabel', 'fieldName', 'sourceSha256', 'sampleRate', 'frameCount'].includes(key)) &&
@@ -63,7 +65,7 @@ export function parseEnhancementPayload(value: unknown): EnhancementSwarmPayload
       positive(track.sampleRate) && track.sampleRate <= 0xffffffff && positive(track.frameCount) && track.frameCount <= 0x7fffffff &&
       track.frameCount / track.sampleRate <= ENHANCEMENT_MAX_SECONDS &&
       44 + track.frameCount * 2 <= ENHANCEMENT_MAX_TRACK_BYTES) ||
-      new Set(value.tracks.map(track => track.trackId)).size !== 2) throw new Error('Invalid swarm enhancement track identities or clocks.');
+      new Set(value.tracks.map(track => track.trackId)).size !== value.tracks.length) throw new Error('Invalid swarm enhancement track identities or clocks.');
   return value as unknown as EnhancementSwarmPayload;
 }
 /** Validates the complete RIFF, not just the first twelve bytes. Originals stay byte-identical. */
@@ -110,8 +112,8 @@ export function parseEnhancementTrackMetadata(value: unknown, source: Enhancemen
 
 export function parseEnhancementWorkerProgress(value: unknown, payload: EnhancementSwarmPayload, previous?: EnhancementWorkerProgress): EnhancementWorkerProgress {
   if (!swarmRecord(value) || Object.keys(value).some(key => !['phase', 'trackId', 'trackIndex', 'trackCount', 'completedChunks', 'totalChunks'].includes(key)) ||
-      !['loading-model', 'enhancing', 'encoding'].includes(value.phase as string) || value.trackCount !== 2 ||
-      !Number.isSafeInteger(value.trackIndex) || (value.trackIndex !== 0 && value.trackIndex !== 1) ||
+      !['loading-model', 'enhancing', 'encoding'].includes(value.phase as string) || value.trackCount !== payload.tracks.length ||
+      !Number.isSafeInteger(value.trackIndex) || (value.trackIndex as number) < 0 || (value.trackIndex as number) >= payload.tracks.length ||
       value.trackId !== payload.tracks[value.trackIndex as number].trackId ||
       !Number.isSafeInteger(value.completedChunks) || !Number.isSafeInteger(value.totalChunks) ||
       (value.completedChunks as number) < 0 || (value.totalChunks as number) < (value.completedChunks as number) ||

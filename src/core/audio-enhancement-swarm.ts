@@ -49,14 +49,15 @@ async function receiveTracks(response: Response, payload: EnhancementSwarmPayloa
   const form = await new Response(blob, { headers: { 'Content-Type': response.headers.get('Content-Type')! } }).formData();
   signal.throwIfAborted();
   const fields = Array.from(form.keys());
-  if (fields.length !== 3 || new Set(fields).size !== 3 || !fields.every(field => ['result', 'audio:1', 'audio:2'].includes(field))) {
+  const expected = ['result', ...payload.tracks.map(track => track.fieldName)];
+  if (fields.length !== expected.length || new Set(fields).size !== expected.length || !fields.every(field => expected.includes(field))) {
     throw new Error('Swarm enhancement returned missing, duplicate, or unexpected audio fields.');
   }
   const resultText = form.get('result');
   if (typeof resultText !== 'string' || resultText.length > ENHANCEMENT_CONTROL_BYTES) throw new Error('Invalid swarm enhancement result metadata.');
   const result: unknown = JSON.parse(resultText);
   if (!swarmRecord(result) || result.ok !== true || result.provider !== 'swarm' || result.taskId !== payload.taskId ||
-      result.model !== payload.model.id || !Array.isArray(result.tracks) || result.tracks.length !== 2) {
+      result.model !== payload.model.id || !Array.isArray(result.tracks) || result.tracks.length !== payload.tracks.length) {
     throw new Error('Swarm enhancement returned a different task or model.');
   }
   const tracks: EnhancedAudioTrack[] = [];
@@ -105,8 +106,8 @@ export async function enhanceAudioThroughSwarm(
     const requestId = crypto.randomUUID();
     const ownerToken = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     const headers = { ...INFERENCE_HEADERS, Authorization: `Bearer ${ownerToken}` };
-    await options.onProgress?.({ phase: 'uploading', backend: 'swarm', backendReason: 'Sending both Original recordings off-device to the configured coordinator: official GPU inference first, then the GPU swarm.',
-      trackId: payload.tracks[0].trackId, trackIndex: 0, trackCount: 2, completedChunks: 0, totalChunks: 0 });
+    await options.onProgress?.({ phase: 'uploading', backend: 'swarm', backendReason: 'Sending the Original recordings off-device to the configured coordinator: official GPU inference first, then the GPU swarm.',
+      trackId: payload.tracks[0].trackId, trackIndex: 0, trackCount: payload.tracks.length, completedChunks: 0, totalChunks: 0 });
     signal.throwIfAborted();
     const pending = fetch(`${baseUrl}/v1/enhance`, { method: 'POST', headers: { ...headers, 'X-Babel-Local-Engine': '1', 'X-Babel-Request-Id': requestId }, body: form, redirect: 'error', signal });
     polling = (async () => {
@@ -114,7 +115,7 @@ export async function enhanceAudioThroughSwarm(
       while (!pollSignal.aborted) {
         await waitForPoll(pollSignal);
         if (receiving) await options.onProgress?.({ phase: 'transferring', backend: 'swarm',
-          trackId: payload.tracks[0].trackId, trackIndex: 0, trackCount: 2, completedChunks: 0, totalChunks: 0 });
+          trackId: payload.tracks[0].trackId, trackIndex: 0, trackCount: payload.tracks.length, completedChunks: 0, totalChunks: 0 });
         const response = await fetch(`${baseUrl}/v1/queue/${encodeURIComponent(requestId)}`, {
           // Revalidate ownership during downloads too; navigation must cancel a stalled transfer.
           headers, redirect: 'error', signal: AbortSignal.any([pollSignal, AbortSignal.timeout(STATUS_TIMEOUT_MS)])
@@ -130,7 +131,7 @@ export async function enhanceAudioThroughSwarm(
           previous = progress;
         } else if (!previous) {
           await options.onProgress?.({ phase: 'queued', backend: 'swarm', backendReason: 'Waiting for remote GPU inference; Original audio has been sent off-device to the coordinator.',
-            trackId: payload.tracks[0].trackId, trackIndex: 0, trackCount: 2, completedChunks: 0, totalChunks: 0 });
+            trackId: payload.tracks[0].trackId, trackIndex: 0, trackCount: payload.tracks.length, completedChunks: 0, totalChunks: 0 });
         }
       }
     })().catch(error => {
@@ -146,7 +147,7 @@ export async function enhanceAudioThroughSwarm(
     }
     receiving = true;
     await options.onProgress?.({ phase: 'transferring', backend: 'swarm',
-      trackId: payload.tracks[0].trackId, trackIndex: 0, trackCount: 2, completedChunks: 0, totalChunks: 0 });
+      trackId: payload.tracks[0].trackId, trackIndex: 0, trackCount: payload.tracks.length, completedChunks: 0, totalChunks: 0 });
     return await receiveTracks(response, payload, signal);
   } catch (error) {
     controller.abort(error);

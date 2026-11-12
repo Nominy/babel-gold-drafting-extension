@@ -16,8 +16,8 @@ import { createLocalModelHost } from '../src/offscreen/local-model-host';
 import { DEFAULT_SETTINGS } from '../src/core/settings';
 
 const model = { id: 'verified-test-model', sha256: 'a'.repeat(64) };
-function originals(seed = 1): CapturedAudioTrack[] {
-  return ['lane-left', 'lane-right'].map((trackId, index) => {
+function originals(seed = 1, trackIds = ['lane-left', 'lane-right']): CapturedAudioTrack[] {
+  return trackIds.map((trackId, index) => {
     const samples = Float32Array.from({ length: 83 + index * 7 }, (_, frame) => Math.sin((frame + seed) / (9 + index)) * 0.25);
     return { trackId, speakerKey: `Speaker ${index + 1}`, trackLabel: `Microphone ${index + 1}`, source: `original-${index}.wav`,
       blob: new Blob([encodeEnhancementWav(samples, 16000 + index * 6000, samples.length)]), mimeType: 'audio/wav' };
@@ -322,14 +322,52 @@ test('storage failures cannot turn a real model failure into an audio success', 
   cache.close();
 });
 
-test('one-lane callers remain usable but cannot retain an old pair or a partial ready entry', async () => {
+test('one, three and eight speaker lanes are retained and reused like the pair; more than eight never are', async () => {
   const indexedDB = new IDBFactory(), cache = createAudioEnhancementPairCache({ indexedDB });
   await runWithAudioEnhancementPairCache(originals(), model, cache, generateFixtureEnhancement);
-  const result = await runWithAudioEnhancementPairCache([originals()[0]], model, cache, generateFixtureEnhancement);
-  assert.equal(result.tracks.length, 1);
-  assert.equal(result.cacheStatus, 'unavailable');
-  assert.match(result.cacheMessage!, /both distinct Original recording lanes/i);
+  for (const count of [1, 3, 8]) {
+    const tracks = originals(1, Array.from({ length: count }, (_, index) => `speaker-${index + 1}`));
+    const stored = await runWithAudioEnhancementPairCache(tracks, model, cache, generateFixtureEnhancement);
+    assert.equal(stored.cacheStatus, 'stored');
+    const retained = await rows(indexedDB);
+    assert.equal(retained.length, 1, 'the new lane list replaces the only retained entry');
+    assert.deepEqual((retained[0] as ReadyEnhancementPair).lanes.map((lane) => lane.trackId).sort(), tracks.map((track) => track.trackId).sort());
+    const reordered = [...tracks].reverse();
+    const hit = await runWithAudioEnhancementPairCache(reordered, model, cache, async () => assert.fail('Every retained lane must be reused'));
+    assert.equal(hit.cacheStatus, 'hit');
+    assert.deepEqual(hit.tracks.map((track) => track.metadata.trackId), reordered.map((track) => track.trackId));
+  }
+  const nine = await runWithAudioEnhancementPairCache(originals(1, Array.from({ length: 9 }, (_, index) => `speaker-${index + 1}`)),
+    model, cache, generateFixtureEnhancement);
+  assert.equal(nine.tracks.length, 9);
+  assert.equal(nine.cacheStatus, 'unavailable');
+  assert.match(nine.cacheMessage!, /1 to 8 distinct Original recording lanes/);
   assert.deepEqual(await rows(indexedDB), []);
+  cache.close();
+});
+
+// Key of originals() under `model`, as written by the two-lane release: SHA-256 of [model id, sorted [trackId, sourceSha256]].
+const RELEASED_PAIR_KEY = '6a57cde8e3922ba986e89d23e8c8bcdafadf5886c93d22e3c18be83e04b18e87';
+
+test('a two-lane entry written by the released pair cache keeps its key and is reused without generation', async () => {
+  const indexedDB = new IDBFactory();
+  const sources: PreparedEnhancementSource[] = await Promise.all(originals().map(async (track) => {
+    const bytes = await track.blob.arrayBuffer(), { samples, sampleRate } = decodeEnhancementWav(bytes);
+    return { track, bytes, trackId: track.trackId, sourceSha256: await enhancementSha256(bytes), sampleRate, frameCount: samples.length };
+  }));
+  const enhanced = await generateFixtureEnhancement(sources);
+  const released = { schemaVersion: 1, state: 'ready', key: RELEASED_PAIR_KEY, modelSha256: model.sha256, nonce: 'released-nonce',
+    lanes: enhanced.map(({ bytes, metadata }) => ({ trackId: metadata.trackId, sourceSha256: metadata.sourceSha256,
+      sampleRate: metadata.sampleRate, frameCount: metadata.frameCount, wavSha256: metadata.wavSha256, wav: bytes.buffer })) };
+  const setup = createAudioEnhancementPairCache({ indexedDB });
+  await setup.clear();
+  setup.close();
+  await replaceRaw(indexedDB, released);
+  const cache = createAudioEnhancementPairCache({ indexedDB });
+  const hit = await runWithAudioEnhancementPairCache(originals(), model, cache, async () => assert.fail('The released pair must remain a hit'));
+  assert.equal(hit.cacheStatus, 'hit');
+  assert.deepEqual(hit.tracks.map((track) => track.bytes), enhanced.map((track) => track.bytes));
+  assert.deepEqual(await rows(indexedDB), [released], 'a hit leaves the released entry untouched');
   cache.close();
 });
 

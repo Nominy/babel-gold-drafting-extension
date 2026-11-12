@@ -154,7 +154,8 @@ function defaultSettings(): Record<string, unknown> {
     audioEnhancementBaseUrl: PUBLIC_L0_BASE_URL,
     volunteerInferenceEnabled: false,
     localTextDecoder: 'bundle',
-    backgroundDraftText: false
+    backgroundDraftText: false,
+    multiSpeakerDrafts: 'silent'
   };
 }
 

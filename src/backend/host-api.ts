@@ -14,12 +14,12 @@ import type { LocalTranscriptResult } from '@nominy/babel-inference-runtime/type
 import { assertLocalModelTestEvidence } from '../core/local-model-test-evidence';
 import { MaiError } from '../core/mai-protocol';
 import type { CapturedAudioTrack, TranscriptJob } from '../core/types';
+import { MAX_SPEAKER_LANES } from '@nominy/babel-inference-core/contracts';
 
 export const HOST_API_VERSION = 1;
 const AUDIO_CHUNK_BYTES = 512 * 1024;
 const MAX_SAMPLE_SECONDS = 15;
 const MAX_ALIGN_SECONDS = 10;
-const MAX_LANES = 2;
 const MAX_PRESERVED_ROWS = 10_000;
 
 export type HostErrorCode = 'invalid-request' | 'cancelled' | 'no-webgpu' | 'needs-models' | 'needs-test' | 'audio-unavailable' |
@@ -166,7 +166,7 @@ function createSink(emit: HostEmit | undefined): Sink {
 
 interface Lane { lane: string; fieldName: string }
 function parseLanes(value: unknown, audio: unknown): { lanes: Lane[]; audio: Record<string, unknown> } {
-  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_LANES) throw invalid(`lanes must list 1 to ${MAX_LANES} lanes.`);
+  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_SPEAKER_LANES) throw invalid(`lanes must list 1 to ${MAX_SPEAKER_LANES} lanes.`);
   const lanes = value.map((item, index) => {
     const record = requireRecord(item, `lanes[${index}]`);
     requireKeys(record, ['lane', 'fieldName'], `lanes[${index}]`);
@@ -436,8 +436,8 @@ export function createHostApi(deps: HostDependencies) {
     enhance: (params: unknown, audio: unknown, emit?: HostEmit) => request(params, emit, async (record, signal, sink): Promise<HostEnhanceResult> => {
       requireKeys(record, ['requestId', 'taskId', 'lanes'], 'params');
       const taskId = requireText(record.taskId, 'taskId');
-      if (!Array.isArray(record.lanes) || record.lanes.length < 1 || record.lanes.length > MAX_LANES) {
-        throw invalid(`lanes must list 1 to ${MAX_LANES} lanes.`);
+      if (!Array.isArray(record.lanes) || record.lanes.length < 1 || record.lanes.length > MAX_SPEAKER_LANES) {
+        throw invalid(`lanes must list 1 to ${MAX_SPEAKER_LANES} lanes.`);
       }
       const lanes = record.lanes.map((item, index) => {
         const lane = requireRecord(item, `lanes[${index}]`);

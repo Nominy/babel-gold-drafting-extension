@@ -38,8 +38,8 @@ function invalid(magnitude: Float32Array, phase: Float32Array): Output {
   output.phase[0] = Number.NaN;
   return output;
 }
-function tracks(prefix: string) {
-  return [400, 537].map((frames, index) => {
+function tracks(prefix: string, lanes = [400, 537]) {
+  return lanes.map((frames, index) => {
     const pcm = Float32Array.from({ length: frames }, (_, sample) => 0.2 * Math.sin(sample / 13 + index));
     return { trackId: `${prefix}:${index}`, speakerKey: `speaker:${index}`, source: 'native', mimeType: 'audio/wav',
       blob: new Blob([encodeEnhancementWav(pcm, 16_000, frames)], { type: 'audio/wav' }) };
@@ -352,3 +352,19 @@ for (const [name, options] of [
     assert.equal(fixture.fetches.length, name === 'mixed artifact' ? 0 : 2);
   });
 }
+
+test('every speaker lane is enhanced in lane order and the whole lane list is cached; more than eight lanes are refused', async t => {
+  const fixture = await runtimeFixture(t), lanes = [400, 537, 300], originals = tracks('three-speakers', lanes);
+  const batch = await fixture.runtime.enhanceAudioTracks(originals);
+  assert.equal(batch.cacheStatus, 'stored');
+  assert.deepEqual(batch.tracks.map(track => [track.metadata.trackId, track.metadata.frameCount]),
+    originals.map((track, index) => [track.trackId, lanes[index]]));
+  const inferences = fixture.events.filter(event => event.startsWith('infer:')).length;
+  const hit = await fixture.runtime.enhanceAudioTracks(originals);
+  assert.equal(hit.cacheStatus, 'hit');
+  assert.deepEqual(hit.tracks.map(track => track.bytes), batch.tracks.map(track => track.bytes));
+  assert.equal(fixture.events.filter(event => event.startsWith('infer:')).length, inferences, 'a validated hit runs no inference');
+  await assert.rejects(fixture.runtime.enhanceAudioTracks(tracks('nine-speakers', Array(9).fill(400)), undefined, { cache: false }),
+    /Denoising supports up to 8 speakers; this task has 9\./);
+  assert.equal(fixture.events.filter(event => event.startsWith('infer:')).length, inferences);
+});

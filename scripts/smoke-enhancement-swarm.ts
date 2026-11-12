@@ -1,7 +1,7 @@
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { enhanceAudioThroughSwarm } from '../src/core/audio-enhancement-swarm';
-import { enhancementSha256 } from '../src/core/audio-enhancement-cache';
+import { enhancementSha256, ENHANCEMENT_MAX_TRACKS } from '../src/core/audio-enhancement-cache';
 import type { PreparedEnhancementSource } from '../src/core/audio-enhancement-cache';
 import { readEnhancementWavHeader } from '@nominy/babel-inference-core/enhancement-dsp';
 import { parseEnhancementModel } from '../src/core/audio-enhancement-swarm-protocol';
@@ -16,7 +16,9 @@ for (let index = 2; index < process.argv.length; index += 2) {
   else if (key === '--out') out = value;
   else throw new Error(`Unknown argument ${key}`);
 }
-if (!coordinator || !out || audio.length !== 2) throw new Error('Supply --coordinator URL --audio WAV --audio WAV --out NEW_PRIVATE_DIRECTORY');
+if (!coordinator || !out || audio.length < 1 || audio.length > ENHANCEMENT_MAX_TRACKS) {
+  throw new Error(`Supply --coordinator URL, one --audio WAV per speaker (1 to ${ENHANCEMENT_MAX_TRACKS}) and --out NEW_PRIVATE_DIRECTORY`);
+}
 const artifact = JSON.parse(await readFile(new URL(import.meta.resolve('@nominy/babel-zipenhancer/descriptor')), 'utf8'));
 const model = parseEnhancementModel({ id: artifact.id, sha256: artifact.sha256, sourceGraphSha256: artifact.sourceGraphSha256 });
 const sources: PreparedEnhancementSource[] = await Promise.all(audio.map(async (file, index) => {

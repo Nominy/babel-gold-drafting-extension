@@ -1,5 +1,6 @@
 import { RemoteInferenceError, assertRemoteInferenceCompatible, assertRemoteModelResult, getRemoteInferenceBaseUrl, remoteInferenceHeaders } from './inference-release';
-import { prepareL0TimingTracks, timingAuthorization } from './l0-timing-client';
+import { multiPeerField, prepareL0TimingTracks, timingAuthorization } from './l0-timing-client';
+import { multiPeerMode } from './settings';
 import { buildCanonicalTaskIdentity } from './transcript';
 import type { CapturedAudioTrack, ExtensionSettings, TranscriptJob } from './types';
 import type { L0DraftResponse, L0DraftRow } from '@nominy/babel-inference-core/contracts';
@@ -14,7 +15,8 @@ export type OriginalAudioSource = () => Promise<CapturedAudioTrack[]>;
 
 export type PreparedL0Track = {
   lane: string;
-  fieldName: 'audio:1' | 'audio:2';
+  /** `audio:1` … `audio:N`, numbered in lane order. */
+  fieldName: `audio:${number}`;
   audio: CapturedAudioTrack;
 };
 
@@ -127,11 +129,13 @@ async function requestRemoteDraft(settings: ExtensionSettings, job: TranscriptJo
   };
   let { response, payload } = await post({ headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   if (response.status === 428 && (payload as { code?: unknown } | null)?.code === 'original-audio-required') {
-    const tracks = prepareL0TimingTracks(job, await originalAudio(), { allowMissingPeer: true })
+    const multiPeer = multiPeerMode(settings);
+    const tracks = prepareL0TimingTracks(job, await originalAudio(), { allowMissingPeer: true, multiPeer })
       .map(track => ({ ...track, audio: { ...track.audio, blob: track.audio.originalBlob ?? track.audio.blob } }));
     await Promise.all(tracks.map(assertL0WavAudio));
     const form = new FormData();
-    form.set('payload', JSON.stringify({ ...body, tracks: tracks.map(({ lane, fieldName }) => ({ lane, fieldName })) }));
+    form.set('payload', JSON.stringify({ ...body, tracks: tracks.map(({ lane, fieldName }) => ({ lane, fieldName })),
+      ...multiPeerField(tracks.length, multiPeer) }));
     for (const track of tracks) form.append(track.fieldName, track.audio.blob, `${track.fieldName.replace(':', '-')}.wav`);
     ({ response, payload } = await post({ headers, body: form }));
   }

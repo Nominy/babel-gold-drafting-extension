@@ -411,6 +411,91 @@ test('shared timing reports the server cause after retries rather than a generic
   await wait;
 });
 
+for (const executionLocation of ['remote', 'local'] as const) {
+  test(`with "3+ speaker drafts" off, a three-speaker task shows the limit at once on ${executionLocation}, never retried or uploaded`, async () => {
+    const threeSpeakerJob: TranscriptJob = { ...job, rows: [...job.rows,
+      { rowId: 'row-3', speakerKey: 'Speaker 3', processedRecordingId: 'lane-3', startSeconds: 2, endSeconds: 3, text: 'three', index: 2 }] };
+    const threeTaskId = buildCanonicalTaskIdentity(threeSpeakerJob);
+    const scheduled: Array<() => void> = [];
+    let requests = 0;
+    const service = new L0TimingService(dependencies({
+      captureTranscript: () => threeSpeakerJob,
+      currentTaskId: () => threeTaskId,
+      captureAudio: async () => [...tracks,
+        { trackId: 'three', speakerKey: 'Speaker 3', source: 'three.wav', blob: new Blob(['three']), mimeType: 'audio/wav' }],
+      getSettings: async () => ({ ...DEFAULT_SETTINGS, executionLocation, l0CustomBaseUrl: 'https://gpu.example', multiSpeakerDrafts: 'off' }),
+      requestTiming: async () => { requests += 1; return response; },
+      schedule: callback => scheduled.push(callback)
+    }));
+    service.onLifecycleOpportunity();
+    await flushAsyncWork();
+    await flushAsyncWork();
+    const availability = getL0TimingAvailability();
+    assert.equal(availability?.status, 'unavailable');
+    assert.match(availability?.status === 'unavailable' ? availability.error ?? '' : '', /^This task has 3 speakers\. Gold’s timestamp model works with at most 2 speakers per task while “3\+ speaker drafts” is off in Gold settings\.$/);
+    assert.equal(requests, 0);
+    assert.equal(scheduled.length, 0);
+  });
+}
+
+test('3+ speaker tasks time under the default silent rule, and a cached 3-lane timing is withheld once the setting is off', async () => {
+  const threeSpeakerJob: TranscriptJob = { ...job, rows: [...job.rows,
+    { rowId: 'row-3', speakerKey: 'Speaker 3', processedRecordingId: 'lane-3', startSeconds: 2, endSeconds: 3, text: 'three', index: 2 }] };
+  const threeTaskId = buildCanonicalTaskIdentity(threeSpeakerJob);
+  const threeTracks = [...tracks, { trackId: 'three', speakerKey: 'Speaker 3', source: 'three.wav', blob: new Blob(['three']), mimeType: 'audio/wav' }];
+  const threeResponse = { ...response, taskId: threeTaskId, tracks: [...response.tracks, { ...response.tracks[1], lane: 'Speaker 3' }] };
+  let requests = 0, cached: L0TimingResponse | null = null, settings: ExtensionSettings = { ...DEFAULT_SETTINGS, executionLocation: 'remote', l0CustomBaseUrl: 'https://gpu.example' };
+  const service = new L0TimingService(dependencies({
+    captureTranscript: () => threeSpeakerJob, currentTaskId: () => threeTaskId, captureAudio: async () => threeTracks,
+    getSettings: async () => settings, lookupTiming: async () => cached,
+    requestTiming: async () => { requests += 1; return threeResponse; }
+  }));
+  service.onLifecycleOpportunity();
+  await flushAsyncWork();
+  await flushAsyncWork();
+  assert.equal(requests, 1);
+  assert.equal(getL0TimingAvailability()?.status, 'available');
+  cached = threeResponse;
+  settings = { ...settings, multiSpeakerDrafts: 'off' };
+  const offService = new L0TimingService(dependencies({
+    captureTranscript: () => threeSpeakerJob, currentTaskId: () => threeTaskId, captureAudio: async () => threeTracks,
+    getSettings: async () => settings, lookupTiming: async () => cached,
+    requestTiming: async () => { requests += 1; return threeResponse; }
+  }));
+  offService.onLifecycleOpportunity();
+  await flushAsyncWork();
+  await flushAsyncWork();
+  assert.equal(requests, 1);
+  const availability = getL0TimingAvailability();
+  assert.equal(availability?.status, 'unavailable');
+  assert.match(availability?.status === 'unavailable' ? availability.error ?? '' : '', /“3\+ speaker drafts” is off/);
+});
+
+test('a cached 3+ speaker timing is keyed on its peer rule: silent→silent publishes it, silent→loudest times again', async () => {
+  const threeSpeakerJob: TranscriptJob = { ...job, rows: [...job.rows,
+    { rowId: 'row-3', speakerKey: 'Speaker 3', processedRecordingId: 'lane-3', startSeconds: 2, endSeconds: 3, text: 'three', index: 2 }] };
+  const threeTaskId = buildCanonicalTaskIdentity(threeSpeakerJob);
+  const threeTracks = [...tracks, { trackId: 'three', speakerKey: 'Speaker 3', source: 'three.wav', blob: new Blob(['three']), mimeType: 'audio/wav' }];
+  const silentTiming: L0TimingResponse = { ...response, taskId: threeTaskId, models: { multiPeer: 'silent' },
+    tracks: [...response.tracks, { ...response.tracks[1], lane: 'Speaker 3' }] };
+  const run = async (multiSpeakerDrafts: 'silent' | 'loudest') => {
+    let requests = 0;
+    const service = new L0TimingService(dependencies({
+      captureTranscript: () => threeSpeakerJob, currentTaskId: () => threeTaskId, captureAudio: async () => threeTracks,
+      getSettings: async () => ({ ...DEFAULT_SETTINGS, executionLocation: 'remote', l0CustomBaseUrl: 'https://gpu.example', multiSpeakerDrafts }),
+      lookupTiming: async () => silentTiming,
+      requestTiming: async () => { requests += 1; return { ...silentTiming, models: { multiPeer: multiSpeakerDrafts } }; }
+    }));
+    service.onLifecycleOpportunity();
+    await flushAsyncWork();
+    await flushAsyncWork();
+    return requests;
+  };
+  assert.equal(await run('silent'), 0, 'the same rule publishes the cached timing');
+  assert.equal(await run('loudest'), 1, 'another rule never serves the cached timing');
+  assert.equal(getL0TimingAvailability()?.status, 'available');
+});
+
 test('cached remote timing publishes tokens without capturing any audio', async () => {
   const published: unknown[] = [];
   const service = new L0TimingService(dependencies({

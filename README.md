@@ -442,7 +442,7 @@ chrome.runtime.sendMessage(goldId, { type: 'babel-gold-drafting:ai-broker', vers
 
 With matching Babel Helper installed, default-enabled **ZipEnhancer audio** enhances both speaker lanes. Review Grader is not required. Its processing choice is independent of where transcription runs: **Automatic** uses the on-device GPU; **Remote** explicitly permits sending the Original audio to a trusted enhancement coordinator. Unsupported local hardware does not silently authorize upload. Save settings and reload the task after changing the choice. Volunteering is separate. The package contains one optimized FP32 plan and 8.39 MB of weights; enhancement does not need the downloaded transcription model.
 
-Gold verifies packaged assets and actual neural GPU dispatches without changing ASR's ORT environment. Local ZipEnhancer requires a hardware adapter, timestamp support and sufficient kernel limits, but not `shader-f16`; transcription has separate requirements. Explicit Remote enhancement bypasses local probing and uploads both Originals only on a cache miss. Permission refusal and runtime failures remain visible, never silently changing the selected processing location. Both routes retain model identity, full-context windows, source clocks, overlap and per-lane RMS restoration.
+Gold verifies packaged assets and actual neural GPU dispatches without changing ASR's ORT environment. Local ZipEnhancer requires a hardware adapter, timestamp support and sufficient kernel limits, but not `shader-f16`; transcription has separate requirements. Explicit Remote enhancement bypasses local probing and uploads the Originals (`audio:1` … `audio:N`, one per speaker lane) only on a cache miss. Permission refusal and runtime failures remain visible, never silently changing the selected processing location. Both routes retain model identity, full-context windows, source clocks, overlap and per-lane RMS restoration.
 
 Gold 0.2.48 and Helper 1.0.283 remove the Grader access protocol. New recording pairs default to **90% Enhanced / 10% Original**, installed as real mixed audio in native playback, waveforms and L0 capture. Selecting 100% Enhanced requires a warning and explicit confirmation because full enhancement can suppress speech; cancel keeps the existing source. Helper 1.0.285 remembers confirmed approval per task in the current tab, including reloads, rather than warning on every transition. Cancellation and stale dialogs never grant approval. No extra extension-management permission or Grader update is needed.
 
@@ -452,7 +452,7 @@ Audio DSP runs in `dist/workers/audio-enhancement.js`, reusing overlapping STFT 
 
 Helper owns the native strength slider and Original/Enhanced mixing. Drafting, segment transcription, and L0 capture consume its committed WAVs, including intermediate blends; enhancement inference always receives retained Originals. Every nonzero strength has a stable model/source/mix identity, while strength0 preserves the Original canonical identity. L0 waits for desired strength to commit and refuses unavailable or changed native buffers rather than substituting network Originals. Slider movement while held changes neither capture identity nor inference.
 
-`audio-enhancement-cache.ts` retains one enhanced pair in extension-origin IndexedDB (`babel-gold-drafting-audio-enhancement`, store `current`, key `pair`). Identity binds the plan, weights, runtime/kernel/DSP implementation and sorted recording-ID/source-SHA pairs, independent of review action or transcript edits. Selection atomically replaces an old pair with a byte-free reservation; both verified WAVs commit only while its nonce remains current. Late results cannot repopulate an evicted pair. Hits verify clocks/digests, restore current request order/labels, and skip decoded-PCM allocation, GPU setup, and inference. Browser eviction is a cache miss; database/quota errors do not turn valid enhancement into failure, and model errors are never replaced by cache success.
+`audio-enhancement-cache.ts` retains one enhanced lane set (1 to 8 recording lanes) in extension-origin IndexedDB (`babel-gold-drafting-audio-enhancement`, store `current`, key `pair`, kept so two-lane entries from earlier releases still hit). Identity binds the plan, weights, runtime/kernel/DSP implementation and sorted recording-ID/source-SHA pairs, independent of review action or transcript edits. Selection atomically replaces an old entry with a byte-free reservation; every lane's verified WAV commits only while its nonce remains current. Late results cannot repopulate an evicted entry. Hits verify clocks/digests, restore current request order/labels, and skip decoded-PCM allocation, GPU setup, and inference. Browser eviction is a cache miss; database/quota errors do not turn valid enhancement into failure, and model errors are never replaced by cache success.
 
 `@nominy/babel-zipenhancer` owns the static engine, injected DSP pipeline, FP32 guards, model descriptors, plan/weights, original exporter ONNX, and `models/zipenhancer.NOTICE`/`.LICENSE`. Its `tools/export-zipenhancer-webgpu.py` exports the primary FP32 plan; `build/zip-webgpu-artifact.mjs` authenticates checkpoint, graph, ABI and weights and fingerprints package implementation plus consumed core/ORT sources, never Gold UI/product files or the generated descriptor itself. Gold copies package-owned assets and imports `/descriptor`; Chrome worker URLs, one-pair IndexedDB cache, settings, remote routing and volunteer glue remain here. A changed artifact invalidates the one-pair cache and changes advertised swarm capability.
 
@@ -800,6 +800,24 @@ After the one-time download and successful current-bundle test, subsequent Local
 This PC transcription does not upload task audio. Remote transcription explicitly uploads Original audio to the configured compatible server; enabling LLM refinement sends draft content to the configured text provider. Remote ZipEnhancer is a separate explicit choice. Unsupported local hardware remains an error, not permission to switch providers. Enhancement strength, source mixing and segmentation hotkeys are unchanged.
 
 Runtime and model identities are pinned together in `model-release.json`, which `make_e2e_tag_release.py` generates from the sealed export; never hand-edit it. The matching static model server is required for installation, not subsequent Local inference. The [coordinated remote-release guide](deploy/inference-release/README.md) and `prepare:inference-release` concern static hosting and backend/coordinator deployment evidence. An extension build alone neither publishes a model server nor proves model quality.
+
+### Three or more speakers
+
+The learned row head (`SegmentationHead v1`) reads a lane and **one** peer lane: `other_features` plus the
+`other_*` energy channels, and the edge head's peer dB column. Tasks with 3 to 8 speakers are timed only under the
+explicit **3+ speaker drafts** setting, on this PC and on Remote GPU alike (more than 8 lanes always fail):
+
+- **Treat other speakers as silent** (default): each lane is timed with no peer, exactly as a lane timed alone
+  (zero `other_features`, digital-silence `other_*` energy and edge peer dB).
+- **Loudest other speaker per moment (experimental)**: per 40 ms head frame, the peer is the other lane with the
+  highest `other_max` energy (max of its four 10 ms dBFS frames; ties keep the earlier lane); its encoder features
+  and energy feed the head. The edge peer dB is the max over the other lanes per 10 ms frame. No extra encoder pass.
+- **Off**: such tasks show “This task has N speakers … while “3+ speaker drafts” is off in Gold settings.”
+
+Remote uploads with 3+ lanes carry `multiPeer: "silent" | "loudest"`; servers refuse 3+ lanes without it (422), and
+the coordinator's timing cache key includes it (one- and two-lane requests never carry it, so their keys are
+unchanged). The Draft status notes the mode: “3+ speakers: each speaker is timed on their own.” or “Experimental:
+3+ speakers, timestamps may be less accurate.” One- and two-lane tasks run the unchanged pair path.
 
 ## Remote GPU and optional LLM
 

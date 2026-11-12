@@ -1162,3 +1162,21 @@ for (const initialState of ['missing', 'previous-task'] as const) {
     assert.deepEqual(fixture.fetches, []);
   });
 }
+
+test('Helper-selected audio carries every native lane up to eight and refuses more explicitly', async (t) => {
+  const lane = (index: number) => ({ trackId: `lane-${index}`, speakerKey: `speaker-${index}`, trackLabel: `Speaker ${index}`,
+    mimeType: 'audio/wav' as const, bytes: new Uint8Array([index]).buffer });
+  for (const [count, expected] of [[3, null], [8, null], [9, 'SpeakerLaneLimitError'], [0, 'Error']] as const) {
+    const fixture = installSelectedAudioFixture(35);
+    t.after(() => fixture.dom.window.close());
+    const capture = captureAudioTracksForDrafting();
+    const request = await fixture.request;
+    fixture.respond(request.requestId, { tracks: Array.from({ length: count }, (_, index) => lane(index + 1)) });
+    if (expected) {
+      await assert.rejects(capture, (error: Error) => error.name === expected &&
+        (count ? /9 speaker lanes; Gold handles at most 8/ : /every native recording lane/).test(error.message));
+    } else {
+      assert.deepEqual((await capture).map((track) => track.trackId), Array.from({ length: count }, (_, index) => `lane-${index + 1}`));
+    }
+  }
+});

@@ -126,10 +126,10 @@ export function parseLease(value: unknown): Lease {
       !record(value.payload) || typeof value.payload.taskId !== 'string' || !value.payload.taskId ||
       !Array.isArray(value.audio)) throw new Error('Invalid volunteer lease.');
   const payload = parseEnhancementPayload(value.payload);
-  if (value.audio.length !== 2 || !value.audio.every(entry => record(entry) &&
+  if (value.audio.length !== payload.tracks.length || !value.audio.every(entry => record(entry) &&
       typeof entry.fieldName === 'string' && payload.tracks.some(track => track.fieldName === entry.fieldName) &&
       entry.url === `/v1/jobs/${encodeURIComponent(value.jobId as string)}/audio/${encodeURIComponent(entry.fieldName)}`) ||
-      new Set(value.audio.map(entry => entry.fieldName)).size !== 2) throw new Error('Invalid enhancement lease audio URLs.');
+      new Set(value.audio.map(entry => entry.fieldName)).size !== payload.tracks.length) throw new Error('Invalid enhancement lease audio URLs.');
   return value as EnhanceLease;
 }
 
@@ -257,7 +257,7 @@ async function executeE2ELease(lease: E2ESwarmLease, readiness: VolunteerReadine
       if (!draftText) {
         const tracks = await downloadOriginals();
         draftText = await dependencies.runExclusive(() => dependencies.draftText({ ...settings, localTextDecoder: 'llm' },
-          job, tracks, { onInferenceProgress: publish }, taskId, signal));
+          job, tracks, { onInferenceProgress: publish }, taskId, signal, lease.payload.multiPeer));
         await progressTail;
         if (draftText.taskId !== taskId || draftText.models.release !== release) {
           throw new Error('LLM row text belongs to a different task or model.');
@@ -272,7 +272,7 @@ async function executeE2ELease(lease: E2ESwarmLease, readiness: VolunteerReadine
     }
     const tracks = await downloadOriginals();
     const result = await dependencies.runExclusive(() => dependencies.transcribe(job, tracks,
-      { onInferenceProgress: publish }, taskId, signal));
+      { onInferenceProgress: publish }, taskId, signal, lease.payload.multiPeer));
     await progressTail;
     signal.throwIfAborted();
     if (result.taskId !== taskId || result.models.release !== release) {
@@ -368,7 +368,7 @@ export function createVolunteer(dependencies: VolunteerDependencies = defaultVol
             next => { status = next; });
           leaseSignal.throwIfAborted();
           if (batch.provider !== 'browser-local' || batch.model !== lease.payload.model.id ||
-              batch.tracks.length !== 2) throw new Error('The GPU worker returned a different enhancement model or incomplete pair.');
+              batch.tracks.length !== lease.payload.tracks.length) throw new Error('The GPU worker returned a different enhancement model or incomplete lanes.');
           const form = new FormData();
           for (let index = 0; index < batch.tracks.length; index++) {
             const track = batch.tracks[index], source = lease.payload.tracks[index];

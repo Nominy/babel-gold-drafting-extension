@@ -1,7 +1,7 @@
 import { isAudioEnhancementProgress, type AudioEnhancementChunk, type AudioEnhancementProgress, type AudioEnhancementResult, type AudioEnhancementTrackMetadata } from '@nominy/babel-babel-runtime';
 import type { LocalTranscriptResult } from '@nominy/babel-inference-runtime/types';
 import type { ExtensionSettings, TranscriptJob, TranscriptRow } from './types';
-import type { L0DraftResponse, L0TimingTrack, LocalInferenceProgress } from '@nominy/babel-inference-core/contracts';
+import { isMultiPeerMode, isSpeakerLaneFieldName, MAX_SPEAKER_LANES, type MultiPeerMode, type L0DraftResponse, type L0TimingTrack, type LocalInferenceProgress } from '@nominy/babel-inference-core/contracts';
 
 export const LOCAL_MODEL_OFFSCREEN_MESSAGE_TYPE = 'babel-gold-drafting:local-model-offscreen';
 export const LOCAL_MODEL_OFFSCREEN_VERSION = 7 as const;
@@ -21,6 +21,8 @@ export interface L0TimingReceipt {
   taskId: string;
   tracks: Array<Pick<L0TimingTrack, 'lane' | 'tokens'>>;
   validation?: { validationOnly: boolean; strictNumericPass: boolean; productionApproved: boolean };
+  /** The peer rule of a 3+ lane timing (timingPeerRule); absent for one or two lanes. */
+  multiPeer?: MultiPeerMode;
 }
 
 /**
@@ -47,7 +49,7 @@ export interface WireCapturedAudioTrack {
 
 export interface WirePreparedL0Track {
   lane: string;
-  fieldName: 'audio:1' | 'audio:2';
+  fieldName: `audio:${number}`;
   audio: WireCapturedAudioTrack;
 }
 
@@ -401,7 +403,7 @@ function isWirePreparedTrack(value: unknown): value is WirePreparedL0Track {
   return (
     isRecord(value) &&
     typeof value.lane === 'string' &&
-    (value.fieldName === 'audio:1' || value.fieldName === 'audio:2') &&
+    isSpeakerLaneFieldName(value.fieldName) &&
     isWireCapturedAudioTrack(value.audio)
   );
 }
@@ -471,7 +473,7 @@ export function isLocalModelOffscreenRequest(
   if (value.operation === 'download') return typeof value.transferId === 'string' && value.transferId.length > 0 &&
     Number.isSafeInteger(value.chunkIndex) && (value.chunkIndex as number) >= 0;
   if (value.operation === 'enhanceAudio') return typeof value.taskId === 'string' && value.taskId.length > 0 &&
-    Array.isArray(value.audioTracks) && value.audioTracks.length > 0 && value.audioTracks.length <= 2 &&
+    Array.isArray(value.audioTracks) && value.audioTracks.length > 0 && value.audioTracks.length <= MAX_SPEAKER_LANES &&
     value.audioTracks.every(isWireCapturedAudioTrack) &&
     new Set(value.audioTracks.map((track) => track.trackId)).size === value.audioTracks.length;
   if (value.operation === 'lookup') return typeof value.taskId === 'string' && value.taskId.length > 0;
@@ -494,7 +496,7 @@ export function isLocalModelOffscreenRequest(
   }
   if (value.operation === 'draftText') {
     return typeof value.taskId === 'string' && value.taskId.length > 0 && typeof value.background === 'boolean' &&
-      isTranscriptJob(value.job) && Array.isArray(value.audioTracks) && value.audioTracks.length <= 2 &&
+      isTranscriptJob(value.job) && Array.isArray(value.audioTracks) && value.audioTracks.length <= MAX_SPEAKER_LANES &&
       value.audioTracks.every(isWireCapturedAudioTrack);
   }
   return (
@@ -569,7 +571,8 @@ export function isLocalModelEnhancementProgress(
 function isTimingReceipt(value: unknown): value is L0TimingReceipt {
   return (
     isRecord(value) &&
-    Object.keys(value).every((key) => key === 'taskId' || key === 'tracks' || key === 'validation') &&
+    Object.keys(value).every((key) => key === 'taskId' || key === 'tracks' || key === 'validation' || key === 'multiPeer') &&
+    (value.multiPeer === undefined || isMultiPeerMode(value.multiPeer) && Array.isArray(value.tracks) && value.tracks.length > 2) &&
     (value.validation === undefined || isRecord(value.validation) &&
       Object.keys(value.validation).every(key => ['validationOnly', 'strictNumericPass', 'productionApproved'].includes(key)) &&
       typeof value.validation.validationOnly === 'boolean' && typeof value.validation.strictNumericPass === 'boolean' &&
