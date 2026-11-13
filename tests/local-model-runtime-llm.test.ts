@@ -87,7 +87,7 @@ test('contract C-LEASE-1: a render-only lease replaces a different cached draft 
   await assert.rejects(runtime.resolveCachedTask(new Map(), 'task', BUNDLE, undefined, hydrate), LocalTimingUnavailableError);
 });
 
-test('contract C-TEXT-2: a runaway LLM row is drafted from its CTC text and counted; other rows keep the decoder text under the ё rule', async () => {
+test('contract C-TEXT-2: a runaway LLM row is drafted from its CTC text and counted; other rows keep the decoder text under the ё rule and numeral consistency', async () => {
   // One learned row where the CTC head hears nine words.
   const heard = 'и там не- неохота искать в пдфе [смешок] 3 {СКАЗ: три} раза.';
   const frames = 400, row = { startSample: 0, endSample: frames * STRIDE }, window = rowDecodeWindow(row, frames)!;
@@ -110,5 +110,12 @@ test('contract C-TEXT-2: a runaway LLM row is drafted from its CTC text and coun
   // 14 words stay the decoder's text: no CTC polish (the repeated word and `--` are kept), only unnecessary ё becomes е.
   assert.equal(await draftRow('Ещё раз, и там всё-таки не-- неохота её её искать в пдфе [смешок] три раза,ёлки.'),
     'Ещё раз, и там всё-таки не-- неохота ее ее искать в пдфе [смешок] три раза,елки.');
+  assert.equal(diagnostic.ctcFallbackRows, 1);
+  // Numeral consistency: the digits beside a СКАЗ tag are what its words say; untagged numerals and tags stay as decoded.
+  const lemmas: Record<string, string> = { девятого: 'девятый', первая: 'первый', три: 'три' };
+  const numerals: E2ETextResources = { casefold: {}, morphology: { lookup: word => ({ lemma: lemmas[word] ?? '', yoForms: [], dateWord: false }) },
+    numeralValues: { девятый: { value: 9, kind: 'ordinal' }, первый: { value: 1, kind: 'ordinal' }, три: { value: 3, kind: 'unit' } } };
+  assert.equal(llmRowText('Часов в 1:30 {СКАЗ: полдевятого} и 1 {СКАЗ: первая} смена, три раза, 3 {СКАЗ: три} дня, 7:00 утра.', own, row, 0, window, model, numerals, diagnostic),
+    'Часов в 8:30 {СКАЗ: полдевятого} и 1-я {СКАЗ: первая} смена, три раза, 3 {СКАЗ: три} дня, 7:00 утра.');
   assert.equal(diagnostic.ctcFallbackRows, 1);
 });

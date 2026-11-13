@@ -37,7 +37,7 @@ runs:
         # babel-inference's own .gitattributes pins LF for every text file (identical source identity bytes everywhere).
         export GIT_SSH_COMMAND="ssh -i $key_dir/inference -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
         git clone --filter=blob:none --no-checkout git@github.com:Nominy/babel-inference.git ../../shared/babel-inference
-        git -C ../../shared/babel-inference checkout --detach 776dc920ee20bfdbd80eb523d1ab5a2fad52fca4
+        git -C ../../shared/babel-inference checkout --detach 734c58ddeb9d1de880683f6560155204490b2184
         export GIT_SSH_COMMAND="ssh -i $key_dir/helper -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
         git clone --filter=blob:none git@github.com:Nominy/babel-helper-extension.git ../../babel-helper-extension-repo
         git -C ../../babel-helper-extension-repo checkout --detach 05df4685316fe6df1e566e20784d6e3ee561f2e7

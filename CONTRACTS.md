@@ -31,10 +31,10 @@ Guarded by:
 - `tests/transcript-dom.test.ts` — `contract C-TEXT-1: segment text Babel leaves missing or null captures as empty text and the draft applies`
 
 ## C-TEXT-2 — A runaway LLM draft row is replaced by its CTC text, and counted
-When the LLM text of a row has more words than 1.2× the row's CTC text plus 4 (a repetition loop), the draft row holds the row's CTC text instead, and every such row is counted in the draft's execution diagnostic (`textDecoder.ctcFallbackRows`). Every other LLM row keeps the decoder's text; only Helper's "Unnecessary ё" rule is applied to it. This holds for drafts this version makes on This PC and as a Remote GPU volunteer. A row whose LLM run fails still stops the draft, and C-REMOTE-2 is unchanged.
-Why: 0.4.8 — looping LLM rows put hundreds of repeated words in a draft row (8 of 5,849 reviewed rows; approved 2026-11-10).
+When the LLM text of a row has more words than 1.2× the row's CTC text plus 4 (a repetition loop), the draft row holds the row's CTC text instead, and every such row is counted in the draft's execution diagnostic (`textDecoder.ctcFallbackRows`). Every other LLM row keeps the decoder's text under two rules only: Helper's "Unnecessary ё" rule, and numeral consistency — in `digits {СКАЗ: words}` the digits are what the words say (`1:30 {СКАЗ: полдевятого}` → `8:30`, `1 {СКАЗ: первая}` → `1-я`), by the numeral rules of the CTC text plus "пол…" clock times; no tag is added or removed, and digits the rules cannot derive stay as decoded. This holds for drafts this version makes on This PC and as a Remote GPU volunteer. A row whose LLM run fails still stops the draft, and C-REMOTE-2 is unchanged.
+Why: 0.4.8 — looping LLM rows put hundreds of repeated words in a draft row (8 of 5,849 reviewed rows; approved 2026-11-10). Numeral consistency: the CTC-text decoder wrote the spoken words right and the digits wrong (owner's 12 tasks of 2026-11-12; approved 2026-11-13).
 Guarded by:
-- `tests/local-model-runtime-llm.test.ts` — `contract C-TEXT-2: a runaway LLM row is drafted from its CTC text and counted; other rows keep the decoder text under the ё rule`
+- `tests/local-model-runtime-llm.test.ts` — `contract C-TEXT-2: a runaway LLM row is drafted from its CTC text and counted; other rows keep the decoder text under the ё rule and numeral consistency`
 
 ## C-LEASE-1 — A render-only lease works whatever the volunteer already cached
 A volunteer worker that already cached a different timing or draft text of a task (e.g. from another worker's lease) replaces it with the render-only lease's record instead of failing.

@@ -40,6 +40,27 @@ Load `babel-gold-drafting-extension/` unpacked in `chrome://extensions`. Run `np
 
 `build` preserves the version. Use `npm run version:patch` explicitly when preparing a new release. The manifest includes the official public identity key so the unpacked extension keeps its normal broker identity.
 
+### 0.4.11
+
+Local model `local-lfm3-ctc-hint-2026-11-13-r1` (1.73 GB) replaces `local-lfm3-ed-c-2026-11-08-r5`. Timing (shared
+encoder, segmentation, edges, CTC head) and the LLM-only encoder are unchanged; SHA-matching cached files are reused
+(about 1.14 GB is downloaded: the decoder weights and the full tokenizer merge table).
+
+- The LLM decoder reads the row's CTC text (`llm.ctcHint`): the prompt carries `Черновик: ` + the piece's greedy CTC
+  text after the audio, and the decoder was trained with it (one pass over 9,829 whole rows). The static cache holds
+  6,144 positions (`llm.staticKv`); a piece whose CTC text would not fit decodes from audio only. The draft's execution
+  diagnostic counts the runs that carried the text (`textDecoder.ctcHintRuns`).
+- Numeral consistency in LLM rows (contract C-TEXT-2): in `digits {СКАЗ: words}` the digits are what the words say
+  (`1:30 {СКАЗ: полдевятого}` → `8:30`, `1 {СКАЗ: первая}` → `1-я`), by the numeral rules of the CTC text plus "пол…"
+  clock times. No tag is added or removed.
+- Measured offline on the reviewed refresh tasks against L2 (q4 decoder, Babel WER per speaker lane): dev tasks drafted
+  by the LFM3 model 5.88% → 4.95%; holdout, scored once with everything frozen, 7.56% → 6.18% (2,807 rows, 95% interval
+  of the difference −1.71 … −1.06). With capitals, punctuation and tags counted, holdout 17.43% → 15.60%.
+- Known: clock times said as a bare hour are often written `7 {СКАЗ: семь}` rather than `7:00`; `[неразборчиво]` is
+  written more often than reviewers keep it.
+- Remote GPU: the coordinator serves only this release. 0.4.10 and older volunteers are refused until they update;
+  drafts on This PC keep working on an old version until Chrome updates it.
+
 ### 0.4.10
 
 Extension only: no model or coordinator change.
@@ -638,7 +659,13 @@ patch of it (`babel-graph-byte-patch-v1`: ascending `[offset, length]` ranges fi
 runtime rebuilds it in memory from the cached shared graph, requires the patch base to be the release's e2e graph pin
 and the result's SHA-256 to equal the LLM encoder sidecar's `graphSha256` (bundle activation checks the same chain by
 size and manifest hashes), and runs it with its own GPU placement policy `llmEncoder` (graph label
-`e2e/llm-encoder.fp16.onnx`); segmentation, edges and CTC timing keep the shared graph. A row whose LLM text fails stops the task with an error naming the row; there is no CTC fallback for failures. The stored
+`e2e/llm-encoder.fp16.onnx`); segmentation, edges and CTC timing keep the shared graph. An optional `llm.ctcHint`
+(`{ label }`, only together with `llm.speculative`) is for a decoder trained to read the CTC text: the prompt then
+carries `label` + the piece's greedy CTC text (NFKC, single spaces), tokenized with the declared merge table, as a
+text item after the audio (`lfm3PromptIds`, `lfm3CtcHintText`); the merge table of such a bundle holds every
+tokenizer merge so that Latin words are tokenized as in training. A piece without CTC text, or whose hint would not
+fit the static cache together with its token limit, decodes from audio only; the execution diagnostic counts the
+runs that carried the text (`textDecoder.ctcHintRuns`). A row whose LLM text fails stops the task with an error naming the row; there is no CTC fallback for failures. The stored
 row text (`llmRowText`, `@nominy/babel-inference-core/e2e-record`) is the decoder's text under Helper's "Unnecessary ё"
 rule and no other row polish (the A/B that chose the LLM judged its raw output), except a runaway row: when the text
 has more words (as Babel's diff counts them) than 1.2× the greedy CTC text of the row's own frames plus 4, the row
