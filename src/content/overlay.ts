@@ -4,7 +4,8 @@ import { generateL0Draft } from '../core/l0-client';
 import { prepareL0TimingTracks } from '../core/l0-timing-client';
 import { keepUntimedLaneRows, replaceTranscriptWithL0Rows, requireL0ReplacementConsumer } from '../core/l0-replacement-bridge';
 import { joinL0CreatedRows } from '../core/l0-created-row-matcher';
-import { assessAudioCaptureForDrafting, type AudioCaptureIssue } from '../core/audio-capture-guard';
+import { assessAudioCaptureForDrafting, untimedSpeakerLanes, type AudioCaptureIssue } from '../core/audio-capture-guard';
+import { PAGE_RECORDING_LANES_ATTRIBUTE } from '../core/audio-intercept-protocol';
 import { captureAudioTracksForDrafting, isAudioSelectionReady, waitForAudioSelection } from '../core/audio-cues';
 import { isBrowserLocalMode, loadSettings, multiPeerMode, PRIVATE_LOCAL_VALIDATION_NOTICE } from '../core/settings';
 import {
@@ -1059,8 +1060,9 @@ export class DraftingOverlayController {
     const multiSpeakerNote = timedLanes.length <= LEARNED_SEGMENTATION_MAX_LANES ? ''
       : settings.multiSpeakerDrafts === 'loudest' ? 'Experimental: 3+ speakers, timestamps may be less accurate.'
         : '3+ speakers: each speaker is timed on their own.';
+    const untimedNote = untimedSpeakersNote(capturedJob, timedLanes);
     this.setStatus((validationLabel ? `${validationLabel} ` : '') + (multiSpeakerNote ? `${multiSpeakerNote} ` : '') +
-      `Draft ready: ${created.length} segments.` +
+      `Draft ready: ${created.length} segments.` + (untimedNote ? ` ${untimedNote}` : '') +
       (settings.llmRefinementEnabled ? ' Refining next.' : ''));
     this.render();
     return populatedJob;
@@ -1291,4 +1293,27 @@ export class DraftingOverlayController {
       this.render();
     }
   }
+}
+
+/** Native lane labels published by the page bridge for this task (`Speaker 3`), keyed by recording id. */
+function publishedLaneLabels(taskId: string): Map<string, string> {
+  try {
+    const value = JSON.parse(document.documentElement.getAttribute(PAGE_RECORDING_LANES_ATTRIBUTE) ?? 'null') as
+      { reviewActionId?: unknown; tracks?: unknown } | null;
+    if (value?.reviewActionId !== taskId || !Array.isArray(value.tracks)) return new Map();
+    return new Map(value.tracks.flatMap((track: { id?: unknown; label?: unknown }) =>
+      typeof track?.id === 'string' && typeof track.label === 'string' ? [[track.id, track.label] as const] : []));
+  } catch {
+    // An unreadable label attribute only loses the speaker names; the lane ids still name them.
+    return new Map();
+  }
+}
+
+/** Says which speakers a Draft left untouched because their Original audio was not captured. */
+function untimedSpeakersNote(job: TranscriptJob, timedLanes: readonly string[]): string {
+  const untimed = untimedSpeakerLanes(job, timedLanes);
+  if (!untimed.length) return '';
+  const labels = publishedLaneLabels(job.jobId);
+  const names = untimed.map((lane) => labels.get(lane) ?? lane).join(', ');
+  return `Not drafted (no audio captured): ${names}. Play the task audio, then run Draft again.`;
 }

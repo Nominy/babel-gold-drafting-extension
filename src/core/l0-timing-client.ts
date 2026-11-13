@@ -81,10 +81,11 @@ export function prepareL0TimingTracks(
   options: { allowMissingPeer?: boolean; multiPeer?: MultiPeerMode } = {}
 ): PreparedL0Track[] {
   const transcriptLaneByKey = new Map<string, string>();
-  for (const row of job.rows) {
-    const key = normalizedLane(row.speakerKey);
+  // Every native recording lane is a speaker, including one with no rows yet; then the speakers of the rows.
+  for (const lane of [...(job.speakerLanes ?? []), ...job.rows.map((row) => row.speakerKey)]) {
+    const key = normalizedLane(lane);
     if (key && !transcriptLaneByKey.has(key)) {
-      transcriptLaneByKey.set(key, row.speakerKey.trim());
+      transcriptLaneByKey.set(key, lane.trim());
     }
   }
 
@@ -118,13 +119,14 @@ export function prepareL0TimingTracks(
       audio: candidate.audio
     });
   }
-  // The task's speakers: captured lanes plus native transcript lanes (recording ids) whose audio is still missing.
+  // The task's speakers: captured lanes plus native lanes (recording ids) whose audio is still missing.
   const laneCount = new Set([...transcriptLaneByKey.keys(), ...selectedLanes]).size;
   if (laneCount > MAX_SPEAKER_LANES) throw new SpeakerLaneLimitError(laneCount);
   // Timing (local or Remote GPU) is the learned segmentation model, which reads one peer lane: more speakers need a mode.
   if (laneCount > LEARNED_SEGMENTATION_MAX_LANES && !options.multiPeer) throw new LearnedSegmentationLaneLimitError(laneCount);
-  if (selected.length >= 2 || (options.allowMissingPeer && selected.length === 1)) return selected;
-  throw new Error(`Drafting needs audio for both speakers; found ${selected.length}. Play the task audio and try again.`);
+  // A speaker without audio is never dropped silently: only the user's explicit "use captured audio" decision allows it.
+  if (selected.length > 0 && (selected.length >= laneCount || options.allowMissingPeer)) return selected;
+  throw new Error(`Drafting needs audio for all ${laneCount} speakers; found ${selected.length}. Play the task audio and try again.`);
 }
 
 

@@ -74,8 +74,21 @@ test('queue routing encodes request identities', () => {
 
 test('both execution locations may explicitly admit a full lane with a missing peer', () => {
   assert.equal(prepareL0TimingTracks(job, audioTracks.slice(0, 1), { allowMissingPeer: true })[0].audio, audioTracks[0]);
-  assert.throws(() => prepareL0TimingTracks(job, audioTracks.slice(0, 1)), /both speakers/);
+  assert.throws(() => prepareL0TimingTracks(job, audioTracks.slice(0, 1)), /audio for all 2 speakers; found 1/);
   assert.throws(() => prepareL0TimingTracks(job, [], { allowMissingPeer: true }), /found 0/);
+});
+
+test('a native speaker lane without rows or captured audio is never dropped silently', () => {
+  // Speaker 3 talks but has no transcript rows yet, and its audio was not captured: Gold must not time only the first two.
+  const nativeThree: TranscriptJob = { ...job, speakerLanes: ['speaker-1', 'speaker-2', 'speaker-3'] };
+  assert.throws(() => prepareL0TimingTracks(nativeThree, audioTracks, { multiPeer: 'silent' }), /audio for all 3 speakers; found 2/);
+  // The user's explicit "use captured audio" decision still admits the captured lanes.
+  assert.deepEqual(prepareL0TimingTracks(nativeThree, audioTracks, { allowMissingPeer: true, multiPeer: 'silent' }).map((track) => track.lane),
+    ['speaker-1', 'speaker-2']);
+  // With its audio captured, the row-less lane is timed as audio:3.
+  const third: CapturedAudioTrack = { trackId: 'third', speakerKey: 'speaker-3', source: 'third.wav', blob: wavBlob(), mimeType: 'audio/wav' };
+  assert.deepEqual(prepareL0TimingTracks(nativeThree, [...audioTracks, third], { multiPeer: 'silent' })
+    .map((track) => [track.lane, track.fieldName]), [['speaker-1', 'audio:1'], ['speaker-2', 'audio:2'], ['speaker-3', 'audio:3']]);
 });
 
 function speakerTracks(count: number): CapturedAudioTrack[] {

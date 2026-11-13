@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Babel Gold Drafting",
-  "version": "0.4.9",
+  "version": "0.4.10",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA7v7I/gJvISotAPfxIUjPRo2W67lqy9ghf7s7rQ7jk6pXGIma8eYp7jmJJNZ2WaAZNxlKSgpB7C5oXE8onTXehhqCA0NPifsL/tpENfIvGO3C1xcFGBWqxpGLv0XN3/lnI05a5cV8J4n+K5RtwMehyNrYnIMmk2jiWBru5tm7M96ISgE+jAr4UsNYipGZuBR/44wt3O4RY5vlAmnIhz4G2DeGqIcXiFMSmeUdthKWvlelYfasCoiNWuD1qpu3A1Xf2qcyjr85+kTiJGaPzfK7IWQ28iGTyANOx6p84dILp5rPlBObKwSen0RNCJ5OhU0/Trq76PRgGmQ7+XkMezLPFQIDAQAB",
   "description": "GigaAM segmentation and timing with LFM3-Audio LLM text (or GigaAM CTC text), optional LLM refinement, and ZipEnhancer for Babel.",
   "icons": {

@@ -26,7 +26,8 @@ function capture(bindings: Bindings, documentRef: Document, includePendingText =
       startSeconds: row.startTimeInSeconds ?? null, endSeconds: row.endTimeInSeconds ?? null,
       // Babel delivers digit-only segment texts as JSON numbers (content 11 is "11").
       text: nativeText((includePendingText ? bindings.pendingTextById[row.id] : undefined) ?? row.content), index
-    }))
+    })),
+    speakerLanes: bindings.tracks.map((track) => track.id)
   };
 }
 

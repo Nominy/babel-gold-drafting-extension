@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assessAudioCaptureForDrafting } from '../src/core/audio-capture-guard';
+import { assessAudioCaptureForDrafting, untimedSpeakerLanes } from '../src/core/audio-capture-guard';
 import type { CapturedAudioTrack, TranscriptJob } from '../src/core/types';
 
 const twoSpeakerJob: TranscriptJob = {
@@ -66,4 +66,20 @@ test('assessAudioCaptureForDrafting accepts one lane per transcript speaker', ()
   ]);
 
   assert.equal(issue, null);
+});
+
+test('assessAudioCaptureForDrafting counts a native speaker lane that has no transcript rows yet', () => {
+  const job: TranscriptJob = { ...twoSpeakerJob, speakerLanes: ['speaker-1', 'speaker-2', 'speaker-3'] };
+  const issue = assessAudioCaptureForDrafting(job, [
+    track({ trackId: 'speaker-1', speakerKey: 'speaker-1' }),
+    track({ trackId: 'speaker-2', speakerKey: 'speaker-2' })
+  ]);
+  assert.deepEqual(issue, { kind: 'partial', expectedSpeakerLanes: 3, capturedSpeakerLanes: 2, capturedTracks: 2 });
+});
+
+test('untimedSpeakerLanes names native and row lanes a Draft did not time', () => {
+  const job: TranscriptJob = { ...twoSpeakerJob, speakerLanes: ['speaker-1', 'speaker-2', 'speaker-3'] };
+  assert.deepEqual(untimedSpeakerLanes(job, ['speaker-1', 'speaker-2']), ['speaker-3']);
+  assert.deepEqual(untimedSpeakerLanes(job, ['Speaker-1', 'speaker-2', 'speaker-3']), []);
+  assert.deepEqual(untimedSpeakerLanes(twoSpeakerJob, ['speaker-2']), ['speaker-1']);
 });

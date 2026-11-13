@@ -14,7 +14,9 @@ function normalizeLaneKey(value: string | undefined): string {
 }
 
 function getExpectedSpeakerLaneCount(job: TranscriptJob): number {
-  const speakers = new Set(job.rows.map((row) => normalizeLaneKey(row.speakerKey)).filter(Boolean));
+  // Native lanes count even before they have rows: a silent-in-the-transcript speaker still has audio to draft.
+  const speakers = new Set([...(job.speakerLanes ?? []), ...job.rows.map((row) => row.speakerKey)]
+    .map(normalizeLaneKey).filter(Boolean));
   return speakers.size || 1;
 }
 
@@ -52,4 +54,15 @@ export function assessAudioCaptureForDrafting(job: TranscriptJob, tracks: Captur
   }
 
   return null;
+}
+
+/** The task's speaker lanes (native lanes, then row lanes) that a Draft did not time because their audio was missing. */
+export function untimedSpeakerLanes(job: TranscriptJob, timedLanes: readonly string[]): string[] {
+  const timed = new Set(timedLanes.map(normalizeLaneKey));
+  const untimed = new Map<string, string>();
+  for (const lane of [...(job.speakerLanes ?? []), ...job.rows.map((row) => row.speakerKey)]) {
+    const key = normalizeLaneKey(lane);
+    if (key && !timed.has(key) && !untimed.has(key)) untimed.set(key, lane.trim());
+  }
+  return [...untimed.values()];
 }

@@ -122,7 +122,7 @@ test('empty and read-only native transcripts keep real task identity without edi
   assert.equal(captureTranscriptJob().rows.length, 2);
   assert.equal(captureTranscriptJob().readOnly, true);
   fixture.annotations = [];
-  assert.deepEqual(captureTranscriptJob(), { jobId: 'review-action-42', taskScoped: true, readOnly: true, rows: [] });
+  assert.deepEqual(captureTranscriptJob(), { jobId: 'review-action-42', taskScoped: true, readOnly: true, rows: [], speakerLanes: ['lane-a', 'lane-b'] });
 });
 
 test('contract C-UNDO-1: apply changes native state only and retains per-row native undo, redo and metadata', async (t) => {
@@ -255,7 +255,7 @@ test('lightweight identity reads equal the identity of a full capture across mou
   const fixture = installNative(t);
   const root = fixture.dom.window.document.documentElement;
   const assertParity = () => {
-    const { rows: _rows, ...captured } = captureTranscriptJob();
+    const { rows: _rows, speakerLanes: _lanes, ...captured } = captureTranscriptJob();
     const identity = readTranscriptTaskIdentity();
     assert.deepEqual(identity, captured);
     assert.equal(buildCanonicalTaskIdentity(identity), buildCanonicalTaskIdentity(captureTranscriptJob()));

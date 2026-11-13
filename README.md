@@ -40,6 +40,21 @@ Load `babel-gold-drafting-extension/` unpacked in `chrome://extensions`. Run `np
 
 `build` preserves the version. Use `npm run version:patch` explicitly when preparing a new release. The manifest includes the official public identity key so the unpacked extension keeps its normal broker identity.
 
+### 0.4.10
+
+Extension only: no model or coordinator change.
+
+- A speaker is never left out of a Draft silently. Gold counts every native recording lane of the task, including a
+  speaker who has no rows yet, so a 3+ speaker task is timed with all of them. If a lane's Original audio wasn't
+  captured, Draft still writes the timed lanes, leaves that lane's rows unchanged (C-DRAFT-1) and says so in the
+  status: "Not drafted (no audio captured): Speaker 3".
+
+### 0.4.9
+
+- "3+ speaker drafts" setting (default *treat other speakers as silent*; *loudest other speaker* is experimental;
+  *off* refuses): timestamps and Draft for 3–8 speakers on This PC and Remote GPU. See "Three or more speakers".
+- Denoising handles 1–8 lanes; existing 2-lane cache entries still hit.
+
 ### 0.4.8
 
 Extension only: the local model stays `local-lfm3-ed-c-2026-11-08-r5`, nothing is downloaded again, and the

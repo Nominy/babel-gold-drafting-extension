@@ -379,7 +379,9 @@ function isTranscriptJob(value: unknown): value is TranscriptJob {
     isRecord(value) &&
     typeof value.jobId === 'string' &&
     Array.isArray(value.rows) &&
-    value.rows.every(isTranscriptRow)
+    value.rows.every(isTranscriptRow) &&
+    (value.speakerLanes === undefined || Array.isArray(value.speakerLanes) &&
+      value.speakerLanes.length <= MAX_SPEAKER_LANES && value.speakerLanes.every((lane) => typeof lane === 'string' && lane.length > 0))
   );
 }
 

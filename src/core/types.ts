@@ -59,6 +59,8 @@ export interface TranscriptJob {
   audioDependent?: boolean;
   readOnly?: boolean;
   rows: TranscriptRow[];
+  /** Native recording lane ids (processedRecordingId) of the task, including lanes with no rows yet. */
+  speakerLanes?: string[];
 }
 
 
