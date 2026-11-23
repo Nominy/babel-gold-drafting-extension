@@ -13,7 +13,7 @@ export const AI_BROKER_PORT_NAME = 'babel-gold-drafting:ai-broker-port';
 export const AI_BROKER_INTERNAL_PORT_NAME = 'babel-gold-drafting:ai-broker-tab-port';
 export const AI_BROKER_EXTENSION_ID_ATTR = 'data-babel-gold-drafting-extension-id';
 
-export type AiBrokerOperation = 'ping' | 'transcribeSegment' | 'transcribeSegmentL0' | 'redistributeText' | 'enhanceAudio';
+export type AiBrokerOperation = 'ping' | 'transcribeSegment' | 'transcribeSegmentL0' | 'redistributeText' | 'punctuateText' | 'enhanceAudio';
 
 export interface AiBrokerBaseRequest {
   type: typeof AI_BROKER_EXTERNAL_MESSAGE_TYPE;
@@ -42,6 +42,12 @@ export interface AiBrokerRedistributeTextRequest extends AiBrokerBaseRequest {
   groups: BrokerRedistributionGroup[];
 }
 
+export interface AiBrokerPunctuateTextRequest extends AiBrokerBaseRequest {
+  operation: 'punctuateText';
+  /** One transcript segment: not blank, at most 4000 characters, no line breaks. */
+  text: string;
+}
+
 
 export interface AiBrokerEnhanceAudioRequest extends AiBrokerBaseRequest {
   operation: 'enhanceAudio';
@@ -53,6 +59,7 @@ export type AiBrokerExternalRequest =
   | AiBrokerTranscribeSegmentRequest
   | AiBrokerTranscribeSegmentL0Request
   | AiBrokerRedistributeTextRequest
+  | AiBrokerPunctuateTextRequest
   | AiBrokerEnhanceAudioRequest;
 
 type AiBrokerInternalRequestFor<T extends AiBrokerExternalRequest> = Omit<T, 'type'> & {
@@ -64,6 +71,7 @@ export type AiBrokerInternalRequest =
   | AiBrokerInternalRequestFor<AiBrokerTranscribeSegmentRequest>
   | AiBrokerInternalRequestFor<AiBrokerTranscribeSegmentL0Request>
   | AiBrokerInternalRequestFor<AiBrokerRedistributeTextRequest>
+  | AiBrokerInternalRequestFor<AiBrokerPunctuateTextRequest>
   | AiBrokerInternalRequestFor<AiBrokerEnhanceAudioRequest>;
 
 export interface AiBrokerPingResponse {
@@ -74,6 +82,7 @@ export interface AiBrokerPingResponse {
     transcribeSegment: boolean;
     transcribeSegmentL0: boolean;
     redistributeText: boolean;
+    punctuateText: boolean;
     enhanceAudio: boolean;
   };
 }
@@ -100,6 +109,15 @@ export interface AiBrokerRedistributeTextResponse {
   model: string;
 }
 
+export interface AiBrokerPunctuateTextResponse {
+  ok: true;
+  provider: 'remote-openrouter';
+  text: string;
+  added: number;
+  removed: number;
+  model: string;
+}
+
 export interface AiBrokerUnavailableResponse {
   ok: false;
   reason:
@@ -121,6 +139,7 @@ export type AiBrokerResponse =
   | AiBrokerTranscribeSegmentResponse
   | AiBrokerTranscribeSegmentL0Response
   | AiBrokerRedistributeTextResponse
+  | AiBrokerPunctuateTextResponse
   | AudioEnhancementResult
   | AiBrokerUnavailableResponse;
 

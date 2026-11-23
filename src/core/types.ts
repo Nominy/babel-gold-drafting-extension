@@ -172,6 +172,18 @@ export interface BrokerRedistributeTextResponse {
   results: BrokerRedistributeTextResult[];
 }
 
+export interface BrokerPunctuateTextRequest {
+  openRouterApiKey: string;
+  text: string;
+}
+
+export interface BrokerPunctuateTextResponse {
+  text: string;
+  added: number;
+  removed: number;
+  model: string;
+}
+
 export interface GenerateDraftStartedEvent {
   jobId: string;
   totalRows: number;

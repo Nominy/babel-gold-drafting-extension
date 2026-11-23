@@ -40,6 +40,16 @@ Load `babel-gold-drafting-extension/` unpacked in `chrome://extensions`. Run `np
 
 `build` preserves the version. Use `npm run version:patch` explicitly when preparing a new release. The manifest includes the official public identity key so the unpacked extension keeps its normal broker identity.
 
+### 0.4.12
+
+Extension only: no model, worker or coordinator change. The local model stays `local-lfm3-ctc-hint-2026-11-13-r1`,
+nothing is downloaded again, and 0.4.11 and 0.4.12 clients and volunteers work with each other.
+
+- Helper's comma check (Helper 1.0.334, **Alt + Z** in a segment): the AI broker's new `punctuateText` operation
+  sends that one segment's text with the saved OpenRouter key to the review backend and returns it with only its commas
+  changed. It is refused without a saved key or with the Helper-AI provider set to Gemini Nano, and it has no local
+  substitute. See "Remote GPU and optional LLM".
+
 ### 0.4.11
 
 Local model `local-lfm3-ctc-hint-2026-11-13-r1` (1.73 GB) replaces `local-lfm3-ed-c-2026-11-08-r5`. Timing (shared
@@ -868,6 +878,8 @@ unchanged). The Draft status notes the mode: “3+ speakers: each speaker is tim
 **LLM refinement** is off by default. Enable it explicitly to use the saved OpenRouter key, selected model, service tier and reasoning preference after the model draft. Keys remain in extension storage/background transport, not URLs or transcript logs. No saved key or provider preference implicitly enables this pass.
 
 Helper's explicitly requested text redistribution and error-categorization actions are separate from the ordinary drafting switch. They retain their own provider/consent policies. No automatic paid retry is implied by a refinement failure.
+
+Helper's comma check (broker operation `punctuateText`, Helper's Alt+Z) sends one segment's text with the saved OpenRouter key to the backend's `POST /api/broker/punctuate-text` and returns its answer (`{ text, added, removed, model }`); the backend chooses the model, so the refinement model, tier and reasoning settings are not sent. It is refused before any network call without a saved key (`remote-not-configured`), when the Helper-AI provider is Gemini Nano (`provider-local-gemini-nano`: nothing may go to OpenRouter), or for a text that is blank, on several lines or over 4000 characters; it has no local substitute and is never retried.
 
 
 ## Error-categorization clip alignment and choices

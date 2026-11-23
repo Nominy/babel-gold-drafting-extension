@@ -9,7 +9,7 @@ import {
   type AiBrokerResponse
 } from '../core/ai-broker-protocol';
 import { captureOriginalAudioTracksForEnhancement, isAudioSelectionReady, waitForAudioSelection } from '../core/audio-cues';
-import { redistributeTextWithBroker } from '../core/backend-client';
+import { punctuateTextWithBroker, redistributeTextWithBroker } from '../core/backend-client';
 import { generateL0SegmentDraft } from '../core/l0-client';
 import { enhanceLocalAudio, generateLocalL0SegmentDraft, LocalModelBridgeError } from '../core/local-model-client';
 import { captureCurrentOriginalAudio, getCurrentL0TimingGeneration, renderCurrentLocalDraft, waitForCurrentL0Timing } from './l0-timing-service';
@@ -244,11 +244,14 @@ async function handleBrokerRequest(
   const fallbackAllowed = providerAllowsLocalFallback(settings.aiBrokerProvider);
 
   if (!shouldUseRemoteBroker(settings.aiBrokerProvider)) {
-    return brokerError('provider-local-gemini-nano', 'Gold Drafting is set to Gemini Nano for Helper AI.', true);
+    return message.operation === 'punctuateText'
+      ? brokerError('provider-local-gemini-nano', 'Gold Drafting is set to Gemini Nano for Helper AI; the comma check needs OpenRouter.', false)
+      : brokerError('provider-local-gemini-nano', 'Gold Drafting is set to Gemini Nano for Helper AI.', true);
   }
 
   if (!settings.openRouterApiKey) {
-    return brokerError('remote-not-configured', 'Add an OpenRouter API key in Gold Drafting settings.', fallbackAllowed);
+    return brokerError('remote-not-configured', 'Add an OpenRouter API key in Gold Drafting settings.',
+      message.operation === 'punctuateText' ? false : fallbackAllowed);
   }
 
 
@@ -268,6 +271,33 @@ async function handleBrokerRequest(
       ok: true,
       provider: 'remote-openrouter',
       results: response.results,
+      model: response.model
+    };
+  }
+
+  if (message.operation === 'punctuateText') {
+    if (emit) {
+      emit({ type: 'event', event: 'calling-backend', operation: message.operation, message: 'Checking commas…' });
+    }
+    const response = await withBrokerBackendProgress(
+      message.operation,
+      emit,
+      () => punctuateTextWithBroker(settings.backendBaseUrl, {
+        openRouterApiKey: settings.openRouterApiKey,
+        text: message.text
+      })
+    );
+    if (typeof response.text !== 'string' ||
+        !Number.isSafeInteger(response.added) || response.added < 0 ||
+        !Number.isSafeInteger(response.removed) || response.removed < 0) {
+      throw new Error('The server returned an unusable comma check result.');
+    }
+    return {
+      ok: true,
+      provider: 'remote-openrouter',
+      text: response.text,
+      added: response.added,
+      removed: response.removed,
       model: response.model
     };
   }

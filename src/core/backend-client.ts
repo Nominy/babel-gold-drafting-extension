@@ -7,7 +7,9 @@ import type {
   GenerateDraftStartedEvent,
   CapturedAudioTrack,
   BrokerRedistributeTextRequest,
-  BrokerRedistributeTextResponse
+  BrokerRedistributeTextResponse,
+  BrokerPunctuateTextRequest,
+  BrokerPunctuateTextResponse
 } from './types';
 
 class DraftStreamHttpError extends Error {}
@@ -16,6 +18,7 @@ class DraftStreamServerError extends Error {}
 
 const RECONCILE_RETRY_DELAYS_MS = [100, 300, 700, 1500, 3000, 5000, 10000, 20000];
 const BROKER_REDISTRIBUTE_TIMEOUT_MS = 120000;
+const BROKER_PUNCTUATE_TIMEOUT_MS = 45000;
 
 type BrokerRequestOptions = {
   timeoutMs?: number;
@@ -53,7 +56,7 @@ function getErrorMessage(status: number, payload: unknown): string {
 }
 
 function createRequestFormData(
-  payload: GenerateDraftRequest | BrokerRedistributeTextRequest,
+  payload: GenerateDraftRequest | BrokerRedistributeTextRequest | BrokerPunctuateTextRequest,
   audioTracks: CapturedAudioTrack[] = []
 ): FormData {
   const body = new FormData();
@@ -93,7 +96,7 @@ function getBrokerRequestTimeoutMs(options: BrokerRequestOptions | undefined, fa
 async function fetchBrokerJsonResponse<T>(
   backendBaseUrl: string,
   path: string,
-  payload: BrokerRedistributeTextRequest,
+  payload: BrokerRedistributeTextRequest | BrokerPunctuateTextRequest,
   audioTracks: CapturedAudioTrack[],
   timeoutMs: number
 ): Promise<T> {
@@ -140,6 +143,20 @@ export async function redistributeTextWithBroker(
     payload,
     audioTracks,
     getBrokerRequestTimeoutMs(options, BROKER_REDISTRIBUTE_TIMEOUT_MS)
+  );
+}
+
+export async function punctuateTextWithBroker(
+  backendBaseUrl: string,
+  payload: BrokerPunctuateTextRequest,
+  options: BrokerRequestOptions = {}
+): Promise<BrokerPunctuateTextResponse> {
+  return fetchBrokerJsonResponse<BrokerPunctuateTextResponse>(
+    backendBaseUrl,
+    '/api/broker/punctuate-text',
+    payload,
+    [],
+    getBrokerRequestTimeoutMs(options, BROKER_PUNCTUATE_TIMEOUT_MS)
   );
 }
 

@@ -180,11 +180,11 @@ test('E2E broker capability uses the fixed supplier readiness locally and a conf
     const untested = await resolveBrokerCapabilities(ownTaskSettings, async () => ({
       state: 'ready', completedBytes: 1, totalBytes: 1, tested: false
     }));
-    assert.deepEqual(untested, { transcribeSegment: false, transcribeSegmentL0: false, redistributeText: false, enhanceAudio: true });
+    assert.deepEqual(untested, { transcribeSegment: false, transcribeSegmentL0: false, redistributeText: false, punctuateText: false, enhanceAudio: true });
     const tested = await resolveBrokerCapabilities(ownTaskSettings, async () => ({
       state: 'ready', completedBytes: 1, totalBytes: 1, tested: true
     }));
-    assert.deepEqual(tested, { transcribeSegment: true, transcribeSegmentL0: true, redistributeText: false, enhanceAudio: true });
+    assert.deepEqual(tested, { transcribeSegment: true, transcribeSegmentL0: true, redistributeText: false, punctuateText: false, enhanceAudio: true });
   }
   for (const executionLocation of ['remote', 'local'] as const) {
     const capabilities = await resolveBrokerCapabilities({ ...DEFAULT_SETTINGS, executionLocation, openRouterApiKey: '' }, async () => {

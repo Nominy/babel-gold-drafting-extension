@@ -40,6 +40,7 @@ export async function resolveBrokerCapabilities(
     transcribeSegment: transcribeSegmentL0,
     transcribeSegmentL0,
     redistributeText: remoteBrokerAvailable,
+    punctuateText: remoteBrokerAvailable,
     enhanceAudio
   };
 }
@@ -50,6 +51,13 @@ function isBrokerRequest(message: unknown): message is AiBrokerExternalRequest {
     (message as { type?: unknown }).type === AI_BROKER_EXTERNAL_MESSAGE_TYPE &&
     (message as { version?: unknown }).version === 1
   );
+}
+
+const PUNCTUATE_TEXT_MAX_LENGTH = 4000;
+
+function isPunctuateText(text: unknown): text is string {
+  return typeof text === 'string' && text.trim() !== '' &&
+    text.length <= PUNCTUATE_TEXT_MAX_LENGTH && !/[\r\n]/.test(text);
 }
 
 function unavailable(
@@ -233,6 +241,18 @@ async function admitBrokerRequest(
 
   if (request.operation === 'redistributeText' && !remoteConfigured) {
     return { response: unavailable('remote-not-configured', 'Gold Drafting OpenRouter API key is not configured.', fallbackAllowed) };
+  }
+
+  if (request.operation === 'punctuateText') {
+    if (!isPunctuateText(request.text)) {
+      return { response: unavailable('invalid-request', 'The comma check needs one segment of text, at most 4000 characters.', false) };
+    }
+    if (!shouldUseRemoteBroker(settings.aiBrokerProvider)) {
+      return { response: unavailable('provider-local-gemini-nano', 'Gold Drafting is set to Gemini Nano for Helper AI; the comma check needs OpenRouter.', false) };
+    }
+    if (!remoteConfigured) {
+      return { response: unavailable('remote-not-configured', 'Add an OpenRouter API key in Gold Drafting settings.', false) };
+    }
   }
   if (isBrowserLocalMode(settings) && (request.operation === 'transcribeSegment' || request.operation === 'transcribeSegmentL0')) {
     const status = await getLocalModelStatus(LOCAL_MODEL_BASE_URL);

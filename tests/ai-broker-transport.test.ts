@@ -132,10 +132,17 @@ test('broker transports preserve admission, failure policy and disconnect framin
       { provider: 'auto', key: '', operation: 'redistributeText', reason: 'remote-not-configured', fallback: true },
       { provider: 'remote-openrouter', key: '', operation: 'redistributeText', reason: 'remote-not-configured', fallback: false },
       { provider: 'remote-openrouter', key: 'key', operation: 'redistributeText', reason: 'missing-tab', fallback: false },
+      { provider: 'local-gemini-nano', key: 'key', operation: 'punctuateText', text: 'Привет мир', reason: 'provider-local-gemini-nano', fallback: false },
+      { provider: 'auto', key: '', operation: 'punctuateText', text: 'Привет мир', reason: 'remote-not-configured', fallback: false },
+      { provider: 'remote-openrouter', key: '', operation: 'punctuateText', text: 'Привет мир', reason: 'remote-not-configured', fallback: false },
+      { provider: 'remote-openrouter', key: 'key', operation: 'punctuateText', text: 'Привет мир', reason: 'missing-tab', fallback: false },
+      { provider: 'remote-openrouter', key: 'key', operation: 'punctuateText', text: '   ', reason: 'invalid-request', fallback: false },
+      { provider: 'remote-openrouter', key: 'key', operation: 'punctuateText', text: 'а'.repeat(4001), reason: 'invalid-request', fallback: false },
+      { provider: 'remote-openrouter', key: 'key', operation: 'punctuateText', text: 'Привет\nмир', reason: 'invalid-request', fallback: false },
       { provider: 'local-gemini-nano', key: '', operation: 'transcribeSegmentL0', reason: 'local-models-unavailable', fallback: false }
     ] as const) {
       settings = { ...DEFAULT_SETTINGS, aiBrokerProvider: scenario.provider, openRouterApiKey: scenario.key };
-      const message = { ...request, operation: scenario.operation };
+      const message = { ...request, operation: scenario.operation, ...('text' in scenario ? { text: scenario.text } : {}) };
       const response = await sendMessage(message, {});
       const connection = await sendPort(message, {});
       const accepted = connection.messages[0];
@@ -149,7 +156,7 @@ test('broker transports preserve admission, failure policy and disconnect framin
       } else {
         assert.deepEqual(response, {
           ok: true, provider: 'auto', remoteConfigured: false,
-          capabilities: { transcribeSegment: false, transcribeSegmentL0: false, redistributeText: false, enhanceAudio: true }
+          capabilities: { transcribeSegment: false, transcribeSegmentL0: false, redistributeText: false, punctuateText: false, enhanceAudio: true }
         });
       }
     }

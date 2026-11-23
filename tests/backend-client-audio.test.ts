@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateDraftStream, redistributeTextWithBroker } from '../src/core/backend-client';
+import { generateDraftStream, punctuateTextWithBroker, redistributeTextWithBroker } from '../src/core/backend-client';
 import type {
   BrokerRedistributeTextRequest,
   CapturedAudioTrack,
@@ -105,6 +105,36 @@ test('redistributeTextWithBroker posts one server-side grouped broker request', 
     assert.deepEqual(seenPayload, brokerRedistributeRequest);
     assert.equal(response.results[0]?.groupId, 'group-1');
     assert.equal(response.results[0]?.ok, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('punctuateTextWithBroker posts one broker request carrying only the key and the text', async () => {
+  let seenUrl = '';
+  let calls = 0;
+  let seenPayload: unknown = null;
+  const answer = { text: 'Привет, мир.', added: 1, removed: 0, model: 'google/gemini-3-flash-preview' };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    calls += 1;
+    seenUrl = String(url);
+    const body = init?.body;
+    assert.ok(body instanceof FormData);
+    seenPayload = JSON.parse(String(body.get('payload')));
+    return new Response(JSON.stringify(answer), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as unknown as typeof fetch;
+
+  try {
+    const response = await punctuateTextWithBroker('http://127.0.0.1:3001', {
+      openRouterApiKey: 'sk-or-test',
+      text: 'Привет мир.'
+    });
+
+    assert.equal(calls, 1);
+    assert.equal(seenUrl, 'http://127.0.0.1:3001/api/broker/punctuate-text');
+    assert.deepEqual(seenPayload, { openRouterApiKey: 'sk-or-test', text: 'Привет мир.' });
+    assert.deepEqual(response, answer);
   } finally {
     globalThis.fetch = originalFetch;
   }
