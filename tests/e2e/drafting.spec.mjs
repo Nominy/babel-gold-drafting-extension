@@ -216,9 +216,30 @@ for (const extensions of [['helper', 'gold'], ['helper', 'gold', 'review']]) {
       await expect.poll(() => page.evaluate(() => window.__BABEL_E2E__.snapshot().annotations)).toEqual(original);
     });
 
-    test('read-only native tasks reject drafting before any provider request', async ({ page, babel }) => {
+    // Babel's read-only review page keeps a local copy ("Read-only: edits are not saved"); since the shared runtime
+    // follows Babel's turn rule (readOnly && !localEdits), Gold drafts into that copy, which is never saved.
+    test('a read-only review page with local edits drafts into its local copy and never saves', async ({ page, babel }) => {
+      await configure(page, babel, { llmRefinementEnabled: false });
+      const state = await babel.reset('readonly');
+      await expect(page.getByText('Read-only: edits are not saved', { exact: true })).toBeVisible();
+      await expect(page.locator(WAND)).toBeVisible();
+      const original = await page.evaluate(() => window.__BABEL_E2E__.snapshot().annotations);
+      await page.locator(WAND).click();
+      const drafted = await remoteDraft(page, babel);
+      expect(drafted).not.toEqual(original.map((row) => row.content));
+      const after = await babel.state();
+      expect(after.calls.filter((call) => call.procedure === 'transcriptions.saveAnnotationsByReviewActionId')).toEqual([]);
+      expect(after.action.annotations).toEqual(state.action.annotations);
+    });
+
+    // A native page that blocks editing outright (an error-categorization task: readOnly without localEdits).
+    test('a native task that blocks editing rejects drafting before any provider request', async ({ page, babel }) => {
       await configure(page, babel);
-      await babel.reset('readonly');
+      await babel.reset('baseline', { project: { category: 'error-categorization', language: 'ru' },
+        action: { transcriptionError: { source: 'real', segmentId: 'row-1', language: 'ru', diffType: 'substitution',
+          humanNormalizedText: 'Привет это тестовая запись', machineNormalizedText: 'Привет это пробная запись',
+          humanNormalizedSpanStart: 11, humanNormalizedSpanEnd: 19, machineNormalizedSpanStart: 11, machineNormalizedSpanEnd: 18,
+          priorLabels: [], submittedLabel: null } } });
       await expect(page.locator(WAND)).toBeVisible();
       const original = await page.evaluate(() => window.__BABEL_E2E__.snapshot().annotations);
       await page.locator(WAND).click();
