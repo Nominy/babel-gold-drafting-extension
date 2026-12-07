@@ -496,6 +496,32 @@ test('Local timing transfers and decodes only the original lane audio, never the
   assert.deepEqual(new Uint8Array(await track.originalBlob!.arrayBuffer()), originalBytes);
 });
 
+test('contract C-TIME-2: a Local timing made before a speaker\'s audio was captured is made again once that audio is sent', async () => {
+  const twoSpeakers: TranscriptJob = { jobId: 'task-1', rows: [row, { ...row, rowId: 'row-2', speakerKey: 'Speaker 2', index: 1 }] };
+  const secondSpeaker: CapturedAudioTrack = { ...audioTracks[0], trackId: 'track-2', speakerKey: 'Speaker 2', trackLabel: 'Right microphone' };
+  const oneSpeaker: L0TimingResponse = { ...timingResult, taskId: buildCanonicalTaskIdentity(twoSpeakers) };
+  const bothSpeakers: L0TimingResponse = { ...oneSpeaker, tracks: [...oneSpeaker.tracks, { ...oneSpeaker.tracks[0], lane: 'Speaker 2' }] };
+  const timed: string[][] = [];
+  const host = createLocalModelHost(async () => ({
+    isTimingCurrent: async () => true,
+    ...ctcDraftText,
+    generateTiming: async (_job, tracks) => {
+      timed.push(tracks.map((track) => track.speakerKey ?? ''));
+      return tracks.length > 1 ? bothSpeakers : oneSpeaker;
+    },
+    renderDraft: async () => draftResult,
+    renderSegment: async () => 'segment'
+  }));
+  const client = createLocalModelClient(async (request) =>
+    host.handleRequest(JSON.parse(JSON.stringify({ ...request, target: 'offscreen' })) as LocalModelOffscreenRequest));
+  const timedLanes = async (tracks: CapturedAudioTrack[]) =>
+    (await client.generateLocalL0Timing(DEFAULT_SETTINGS, twoSpeakers, tracks)).tracks.map(({ lane }) => lane);
+  assert.deepEqual(await timedLanes([audioTracks[0]]), ['Speaker 1']);
+  assert.deepEqual(await timedLanes([audioTracks[0]]), ['Speaker 1'], 'the same audio reuses the timing');
+  assert.deepEqual(await timedLanes([audioTracks[0], secondSpeaker]), ['Speaker 1', 'Speaker 2']);
+  assert.deepEqual(timed, [['Speaker 1'], ['Speaker 1', 'Speaker 2']]);
+});
+
 test('pipelined uploads bound in-flight chunks, share readiness, and assemble reversed arrivals exactly', async () => {
   const bytes = new Uint8Array(LOCAL_MODEL_AUDIO_CHUNK_BYTES * 6 + 17);
   for (let index = 0; index < bytes.length; index++) bytes[index] = index % 251;

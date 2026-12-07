@@ -581,6 +581,73 @@ test('contract C-TIME-1: Local timing waits while Helper is still capturing the 
   assert.equal(getL0TimingAvailability()?.status, 'available');
 });
 
+const oneSpeakerTiming: L0TimingResponse = { ...response, tracks: [response.tracks[0]] };
+const speakerKeys = (audio: CapturedAudioTrack[]) => audio.map((track) => track.speakerKey ?? '');
+
+test('contract C-TIME-2: automatic timing waits for every speaker\'s audio; only Draft times the audio there is', async () => {
+  const timed: string[][] = [];
+  const service = new L0TimingService(dependencies({
+    captureAudio: async () => [tracks[0]],
+    requestTiming: async (_settings, _job, audio) => { timed.push(speakerKeys(audio)); return oneSpeakerTiming; }
+  }));
+  service.onLifecycleOpportunity();
+  await flushAsyncWork();
+  assert.deepEqual(timed, [], 'a timing without Speaker 2 is never made (and cached) on its own');
+  assert.deepEqual(getL0TimingAvailability(), { taskId, status: 'preparing' });
+  await service.waitForTiming(job, await dependencies().getSettings());
+  assert.deepEqual(timed, [['Speaker 1']], 'Draft times the captured speaker');
+});
+
+test('contract C-TIME-2: a cached timing without a speaker stands only until that speaker\'s audio arrives', async () => {
+  let captured = [tracks[0]];
+  let cached: L0TimingResponse = oneSpeakerTiming;
+  const timed: string[][] = [];
+  const published: string[][] = [];
+  const service = new L0TimingService(dependencies({
+    captureAudio: async () => captured,
+    lookupTiming: async () => cached,
+    requestTiming: async (_settings, _job, audio) => { timed.push(speakerKeys(audio)); cached = response; return response; },
+    publish: (message) => published.push(message.tracks.map(({ lane }) => lane))
+  }));
+  service.onLifecycleOpportunity();
+  await flushAsyncWork();
+  assert.deepEqual(timed, [], 'without new audio the cached timing is shown and nothing is uploaded');
+  assert.deepEqual(published, [['Speaker 1']]);
+  captured = tracks;
+  service.onAudioArrival();
+  await flushAsyncWork();
+  assert.deepEqual(timed, [['Speaker 1', 'Speaker 2']]);
+  assert.deepEqual(published.at(-1), ['Speaker 1', 'Speaker 2']);
+  service.onAudioArrival();
+  await flushAsyncWork();
+  assert.equal(timed.length, 1, 'a timing with every speaker is never made again');
+});
+
+test('contract C-TIME-2: a speaker lane discovered after timing makes the task time again with that speaker', async () => {
+  let transcript: TranscriptJob = { jobId: 'task-42', taskScoped: true, speakerLanes: ['Speaker 1'], rows: [job.rows[0]] };
+  const scopedTaskId = buildCanonicalTaskIdentity(transcript);
+  let captured = [tracks[0]];
+  const timed: string[][] = [];
+  const service = new L0TimingService(dependencies({
+    captureTranscript: () => transcript,
+    currentTaskId: () => scopedTaskId,
+    captureAudio: async () => captured,
+    requestTiming: async (_settings, _job, audio) => {
+      timed.push(speakerKeys(audio));
+      return { ...(audio.length > 1 ? response : oneSpeakerTiming), taskId: scopedTaskId };
+    }
+  }));
+  service.onLifecycleOpportunity();
+  await flushAsyncWork();
+  assert.deepEqual(timed, [['Speaker 1']]);
+  transcript = { ...transcript, speakerLanes: ['Speaker 1', 'Speaker 2'] };
+  captured = tracks;
+  service.onLifecycleOpportunity();
+  await flushAsyncWork();
+  assert.deepEqual(timed, [['Speaker 1'], ['Speaker 1', 'Speaker 2']]);
+  assert.deepEqual(getL0TimingAvailability(), { taskId: scopedTaskId, status: 'available' });
+});
+
 test('timing lifecycle deduplicates in-flight and successful tasks and publishes only the exact contract', async () => {
   const pending = deferred<L0TimingResponse>();
   const published: unknown[] = [];

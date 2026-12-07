@@ -1,5 +1,5 @@
 import { enhanceAudioTracks, type AudioEnhancementRunOptions } from '../core/audio-enhancement-runtime';
-import type { L0TimingRequestCallbacks } from '../core/l0-timing-client';
+import { prepareL0TimingTracks, timesUntimedLane, type L0TimingRequestCallbacks } from '../core/l0-timing-client';
 import { IS_DEV_LOCAL_MODEL, multiPeerMode } from '../core/settings';
 import { buildCanonicalTaskIdentity } from '../core/transcript';
 import { localInference } from '../core/inference-host';
@@ -441,6 +441,11 @@ export function createLocalModelHost(
         if (result && !matchesPeerRule(result, request.settings)) result = undefined;
         if (result && !(await (await loadRuntime()).isTimingCurrent(result))) {
           timings.delete(result.taskId);
+          result = undefined;
+        }
+        // A timing made before a speaker's audio was captured is made again once the request carries that audio.
+        if (result && timesUntimedLane(prepareL0TimingTracks(request.job, request.audioTracks,
+          { allowMissingPeer: true, multiPeer: multiPeerMode(request.settings) }), result.tracks.map(({ lane }) => lane))) {
           result = undefined;
         }
         if (!result) {

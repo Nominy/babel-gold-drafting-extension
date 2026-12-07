@@ -74,12 +74,13 @@ function normalizedLane(value: string | undefined): string {
   return typeof value === 'string' ? value.trim().toLocaleLowerCase() : '';
 }
 
-export function prepareL0TimingTracks(
+/** `audioTracks` need only their lane identities: the offscreen host matches lanes from wire metadata before resolving any audio. */
+export function prepareL0TimingTracks<Audio extends Pick<CapturedAudioTrack, 'speakerKey' | 'trackLabel'> = CapturedAudioTrack>(
   job: TranscriptJob,
-  audioTracks: CapturedAudioTrack[],
+  audioTracks: Audio[],
   /** `multiPeer`: the mode 3+ speaker tasks time with (settings multiPeerMode); without it they are refused. */
   options: { allowMissingPeer?: boolean; multiPeer?: MultiPeerMode } = {}
-): PreparedL0Track[] {
+): Array<Omit<PreparedL0Track, 'audio'> & { audio: Audio }> {
   const transcriptLaneByKey = new Map<string, string>();
   // Every native recording lane is a speaker, including one with no rows yet; then the speakers of the rows.
   for (const lane of [...(job.speakerLanes ?? []), ...job.rows.map((row) => row.speakerKey)]) {
@@ -102,7 +103,7 @@ export function prepareL0TimingTracks(
     .filter((candidate) => candidate.identities.length > 0)
     .sort((left, right) => Number(Boolean(right.matchedLane)) - Number(Boolean(left.matchedLane)));
 
-  const selected: PreparedL0Track[] = [];
+  const selected: Array<Omit<PreparedL0Track, 'audio'> & { audio: Audio }> = [];
   const selectedLanes = new Set<string>();
   for (const candidate of candidates) {
     const laneChoices = candidate.matchedLane
@@ -127,6 +128,12 @@ export function prepareL0TimingTracks(
   // A speaker without audio is never dropped silently: only the user's explicit "use captured audio" decision allows it.
   if (selected.length > 0 && (selected.length >= laneCount || options.allowMissingPeer)) return selected;
   throw new Error(`Drafting needs audio for all ${laneCount} speakers; found ${selected.length}. Play the task audio and try again.`);
+}
+
+/** Whether these prepared tracks time a lane `timedLanes` lacks: a timing made before that speaker's audio was captured. */
+export function timesUntimedLane(tracks: readonly { lane: string }[], timedLanes: readonly string[]): boolean {
+  const timed = new Set(timedLanes.map(normalizedLane));
+  return tracks.some((track) => !timed.has(normalizedLane(track.lane)));
 }
 
 
