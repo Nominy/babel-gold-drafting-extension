@@ -6,7 +6,7 @@ import {
 import { untimedSpeakerLanes } from '../core/audio-capture-guard';
 import { captureAudioTracksForDrafting, captureOriginalAudioTracksForEnhancement, HelperAudioNotReadyError, isAudioSelectionReady, subscribeAudioArrival } from '../core/audio-cues';
 import { AUDIO_ENABLE_CAPTURE_MESSAGE_TYPE } from '../core/audio-intercept-protocol';
-import { generateL0Timing, lookupL0Timing, prepareL0TimingTracks, timesUntimedLane, type L0TimingQueueStatus, type L0TimingRequestCallbacks } from '../core/l0-timing-client';
+import { generateL0Timing, lookupL0Timing, prepareL0TimingTracks, type L0TimingQueueStatus, type L0TimingRequestCallbacks } from '../core/l0-timing-client';
 import { generateLocalL0Draft, generateLocalL0Timing, lookupLocalL0Timing, LocalModelBridgeError, requestLocalDraftText } from '../core/local-model-client';
 import type { L0TimingReceipt } from '../core/local-model-offscreen-protocol';
 import { isBrowserLocalMode, loadSettings, multiPeerMode, normalizeSettings, SETTINGS_STORAGE_KEY } from '../core/settings';
@@ -47,11 +47,6 @@ function isLaneLimitError(error: unknown): boolean {
   return error instanceof LearnedSegmentationLaneLimitError || error instanceof SpeakerLaneLimitError;
 }
 
-/** The task's speaker lanes (normalized) that `timedLanes` lacks. */
-function untimedLaneKeys(job: TranscriptJob, timedLanes: readonly string[]): string[] {
-  return untimedSpeakerLanes(job, timedLanes).map((lane) => lane.toLocaleLowerCase());
-}
-
 function exhaustedRetriesReason(error: Error | null): string {
   return unavailableReason(error, 'Couldn’t create timestamps. ' +
     'Check the remote server in settings, then regenerate.');
@@ -72,11 +67,9 @@ type TimingTaskState = {
   publishPlayback: boolean;
   error: Error | null;
   validation?: L0TimingReceipt['validation'];
-  /** Lanes of the published timing. */
+  /** Lanes of the published timing; the task's speakers come from its transcript metadata (`untimedSpeakerLanes`). */
   timedLanes: string[] | null;
-  /** The task lanes that timing lacked when it was published (null: not compared): a lane outside them is new. */
-  untimedLanes: string[] | null;
-  /** Page audio arrived after a timing that lacks some speaker was published: that speaker's audio may be here now. */
+  /** Page audio arrived since that timing was published: a speaker it lacks may now be captured. */
   audioArrived: boolean;
 };
 /** Outcome of one draft-text attempt: 'cancelled' when newer work superseded a background pass. */
@@ -229,12 +222,13 @@ export class L0TimingService {
       return;
     }
     if (state.completed) {
-      if (!this.needsLaneRetiming(job, state)) {
+      // Audio arrived after a timing that lacks a speaker of the task: it may be that speaker's audio, so time again.
+      const retime = state.audioArrived && Boolean(state.timedLanes && untimedSpeakerLanes(job, state.timedLanes).length);
+      state.audioArrived = false;
+      if (!retime) {
         publishL0TimingAvailability({ taskId, status: 'available', ...state.validation });
         return;
       }
-      // The published timing lacks a speaker lane that was discovered since, or whose audio may have arrived:
-      // time again. The attempt keeps the published timing while that speaker's audio is still missing.
       state.completed = false;
       state.audioWaitCount = 0;
     }
@@ -257,19 +251,10 @@ export class L0TimingService {
       completed: false, inFlight: false, failureCount: 0, retryNotBefore: 0,
       retryScheduled: false, audioWaitCount: 0, audioWake: null, generation: this.generation,
       attempt: null, error: null, explicitAttempt: false, publishPlayback: false,
-      timedLanes: null, untimedLanes: null, audioArrived: false
+      timedLanes: null, audioArrived: false
     };
     this.taskStates.set(key, created);
     return created;
-  }
-
-  /** A published timing lacks a speaker lane of the task that was discovered since, or whose audio may have arrived. */
-  private needsLaneRetiming(job: TranscriptJob, state: TimingTaskState): boolean {
-    if (!state.timedLanes) return false;
-    const untimed = untimedLaneKeys(job, state.timedLanes);
-    if (!untimed.length) return false;
-    const known = state.untimedLanes;
-    return state.audioArrived || !known || untimed.some((lane) => !known.includes(lane));
   }
 
   private isTaskCurrent(taskId: string): boolean {
@@ -353,11 +338,10 @@ export class L0TimingService {
       // A 3+ speaker timing made under the other peer rule is not this setting's timing: time the task again.
       const reusable = cached?.taskId === taskId && cachedPeerRule(cached) === lanePeerRule(cached.tracks.length, multiPeer)
         ? cached : null;
-      const cachedLanes = reusable?.tracks.map(({ lane }) => lane) ?? [];
-      // A timing that lacks a speaker of the task was made before that speaker's audio was captured: it stands only
-      // until that audio is here.
-      if (reusable && !untimedSpeakerLanes(job, cachedLanes).length) {
-        this.publishTiming(taskId, reusable, state, job);
+      // A timing is complete when it covers every speaker in the task's metadata; one that lacks a speaker was made
+      // before that speaker's audio was captured and stands only until that audio is here.
+      if (reusable && !untimedSpeakerLanes(job, reusable.tracks.map(({ lane }) => lane)).length) {
+        this.publishTiming(taskId, reusable, state);
         this.prepareDraftTextInBackground(job, taskId, settings);
         return;
       }
@@ -368,15 +352,12 @@ export class L0TimingService {
       let laneCount: number;
       try {
         const tracks = prepareL0TimingTracks(job, audioTracks, { allowMissingPeer: true, multiPeer });
-        if (reusable && !timesUntimedLane(tracks, cachedLanes)) {
-          this.publishTiming(taskId, reusable, state, job);
-          this.prepareDraftTextInBackground(job, taskId, settings);
-          return;
-        }
         // Automatic timing waits for every speaker's audio: a timing made without one would be cached for the task.
-        // Only an explicit request (Draft, Regenerate) times the audio there is.
+        // Only an explicit request (Draft, Regenerate) times the audio there is. A cached timing that lacks the same
+        // speaker stays shown meanwhile.
         if (!state.explicitAttempt && untimedSpeakerLanes(job, tracks.map(({ lane }) => lane)).length) {
-          this.waitForAudio(taskId, state);
+          if (reusable) this.publishTiming(taskId, reusable, state);
+          else this.waitForAudio(taskId, state);
           return;
         }
         laneCount = tracks.length;
@@ -416,7 +397,7 @@ export class L0TimingService {
       // New learned rows: the worker dropped any draft text of an earlier timing of this task.
       this.draftTextStates.delete(`${this.engine(settings)}:${response.taskId}`);
       if (!(await this.verifyOwner(taskId, state)) || response.taskId !== taskId) return;
-      this.publishTiming(taskId, response, state, job);
+      this.publishTiming(taskId, response, state);
       this.prepareDraftTextInBackground(job, taskId, settings);
     } catch (error) {
       if (!(await this.verifyOwner(taskId, state))) return;
@@ -630,21 +611,18 @@ export class L0TimingService {
     }
   }
 
-  /** Page audio arrived: retry tasks that were waiting for missing tracks now, and time again any published timing
-   * that lacks a speaker (it may be that speaker's audio). */
+  /** Page audio arrived: retry tasks that were waiting for missing tracks now, and recheck published timings, which
+   * are timed again if they lack a speaker (it may be that speaker's audio). */
   onAudioArrival(): void {
-    let retime = false;
+    let completed = false;
     for (const state of this.taskStates.values()) {
       state.audioWake?.();
-      if (state.completed && state.untimedLanes?.length) {
-        state.audioArrived = true;
-        retime = true;
-      }
+      if (state.completed) state.audioArrived = completed = true;
     }
-    if (retime) this.onLifecycleOpportunity();
+    if (completed) this.onLifecycleOpportunity();
   }
 
-  private publishTiming(taskId: string, response: L0TimingReceipt, state: TimingTaskState, job?: TranscriptJob): void {
+  private publishTiming(taskId: string, response: L0TimingReceipt, state: TimingTaskState): void {
     // Preserve any completed or pending Original startup anchor; an explicit
     // request may publish its pins only when no startup result owns playback.
     if (!state.publishPlayback) {
@@ -668,7 +646,6 @@ export class L0TimingService {
     state.completed = true;
     state.validation = response.validation;
     state.timedLanes = response.tracks.map(({ lane }) => lane);
-    state.untimedLanes = job ? untimedLaneKeys(job, state.timedLanes) : null;
     state.audioArrived = false;
     publishL0TimingAvailability({ taskId, status: 'available', ...state.validation });
   }
@@ -696,10 +673,6 @@ export class L0TimingService {
     const changedError = () => signal?.aborted ? signal.reason as Error :
       new Error('The task or settings changed. Try again.');
     if (!isCurrent()) throw changedError();
-    // Draft never reuses a timing that lacks a speaker of the task without checking for that speaker's audio first.
-    if (state.completed && !state.attempt && state.timedLanes && untimedLaneKeys(job, state.timedLanes).length) {
-      state.completed = false;
-    }
     if (publishPlayback && state.completed && this.draftTiming?.taskId === taskId) {
       state.publishPlayback = true;
       this.publishTiming(taskId, this.draftTiming, state);

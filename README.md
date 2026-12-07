@@ -44,12 +44,12 @@ Load `babel-gold-drafting-extension/` unpacked in `chrome://extensions`. Run `np
 
 Extension only: no model, worker or coordinator change. 0.4.12 and 0.4.13 clients and volunteers work with each other.
 
-- Timestamps never keep leaving out a speaker (C-TIME-2). Automatic timing now waits until every speaker's Original
-  audio is captured, instead of timing the speakers it has. Only **Draft** or **Regenerate** times a task with a
-  speaker's audio still missing. A timing cached without a speaker, on This PC or on the Remote GPU, is used only until
-  that speaker's audio is captured or a new speaker lane appears. Then the task is timed again with every speaker.
-  Before this, a timing made too early was cached and reused, and Draft left that speaker's rows empty ("Not drafted
-  (no audio captured)").
+- Timestamps never keep leaving out a speaker (C-TIME-2). The task's speakers are the lanes in its transcript
+  metadata, for any speaker count. Automatic timing now waits until every speaker's Original audio is captured,
+  instead of timing the speakers it has. Only **Draft** or **Regenerate** times a task with a speaker's audio still
+  missing. A timing cached without a speaker, on This PC or on the Remote GPU, is used only until audio arrives that
+  covers that speaker. Then the task is timed again with every speaker. Before this, a timing made too early was cached
+  and reused, and Draft left that speaker's rows empty ("Not drafted (no audio captured)").
 
 ### 0.4.12
 

@@ -623,7 +623,7 @@ test('contract C-TIME-2: a cached timing without a speaker stands only until tha
   assert.equal(timed.length, 1, 'a timing with every speaker is never made again');
 });
 
-test('contract C-TIME-2: a speaker lane discovered after timing makes the task time again with that speaker', async () => {
+test('contract C-TIME-2: a speaker lane that appears after timing is timed once its audio arrives', async () => {
   let transcript: TranscriptJob = { jobId: 'task-42', taskScoped: true, speakerLanes: ['Speaker 1'], rows: [job.rows[0]] };
   const scopedTaskId = buildCanonicalTaskIdentity(transcript);
   let captured = [tracks[0]];
@@ -642,10 +642,40 @@ test('contract C-TIME-2: a speaker lane discovered after timing makes the task t
   assert.deepEqual(timed, [['Speaker 1']]);
   transcript = { ...transcript, speakerLanes: ['Speaker 1', 'Speaker 2'] };
   captured = tracks;
-  service.onLifecycleOpportunity();
+  service.onAudioArrival();
   await flushAsyncWork();
   assert.deepEqual(timed, [['Speaker 1'], ['Speaker 1', 'Speaker 2']]);
   assert.deepEqual(getL0TimingAvailability(), { taskId: scopedTaskId, status: 'available' });
+});
+
+test('contract C-TIME-2: a 6-speaker task waits for the sixth speaker\'s audio, then times all six', async () => {
+  const speakers = Array.from({ length: 6 }, (_, index) => `Speaker ${index + 1}`);
+  const sixSpeakers: TranscriptJob = {
+    jobId: 'task-6', taskScoped: true, speakerLanes: speakers,
+    rows: speakers.map((speakerKey, index) => ({ rowId: `row-${index}`, speakerKey, startSeconds: index, endSeconds: index + 1, text: '', index }))
+  };
+  const sixTaskId = buildCanonicalTaskIdentity(sixSpeakers);
+  const audio = speakers.map((speakerKey): CapturedAudioTrack =>
+    ({ trackId: speakerKey, speakerKey, source: `${speakerKey}.wav`, blob: new Blob([speakerKey]), mimeType: 'audio/wav' }));
+  let captured = audio.slice(0, 5);
+  const timed: string[][] = [];
+  const service = new L0TimingService(dependencies({
+    captureTranscript: () => sixSpeakers,
+    currentTaskId: () => sixTaskId,
+    captureAudio: async () => captured,
+    requestTiming: async (_settings, _job, requested) => {
+      timed.push(speakerKeys(requested));
+      return { ...response, taskId: sixTaskId, tracks: requested.map((track) => ({ ...response.tracks[1], lane: track.speakerKey! })) };
+    }
+  }));
+  service.onLifecycleOpportunity();
+  await flushAsyncWork();
+  assert.deepEqual(timed, []);
+  captured = audio;
+  service.onAudioArrival();
+  await flushAsyncWork();
+  assert.deepEqual(timed, [speakers]);
+  assert.deepEqual(getL0TimingAvailability(), { taskId: sixTaskId, status: 'available' });
 });
 
 test('timing lifecycle deduplicates in-flight and successful tasks and publishes only the exact contract', async () => {

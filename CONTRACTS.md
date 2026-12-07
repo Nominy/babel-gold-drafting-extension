@@ -80,12 +80,13 @@ Guarded by:
 - `tests/l0-timing-service.test.ts` — `contract C-TIME-1: Local timing waits while Helper is still capturing the audio instead of failing for good`
 
 ## C-TIME-2 — Timestamps never keep leaving out a speaker whose audio is there
-Automatic timestamps wait until every speaker's Original audio is captured; only Draft (or Regenerate) times a task with a speaker's audio still missing. A timing that lacks a speaker, cached on This PC or on the Remote GPU, is used only until that speaker's audio is captured or a new speaker lane appears; then the task is timed again with every captured speaker.
+The task's speakers are the lanes in its transcript metadata, however many there are. Automatic timestamps wait until every speaker's Original audio is captured; only Draft (or Regenerate) times a task with a speaker's audio still missing. A timing that lacks a speaker, cached on This PC or on the Remote GPU, is used only until audio arrives that covers that speaker (including a speaker lane that appears later); then the task is timed again with every captured speaker.
 Why: 0.4.13 — a 4-speaker task (2026-12-07) was timed while one speaker's audio was not yet captured; the 3-lane timing was cached and reused, so Draft never wrote that speaker's text.
 Guarded by:
 - `tests/l0-timing-service.test.ts` — `contract C-TIME-2: automatic timing waits for every speaker's audio; only Draft times the audio there is`
 - `tests/l0-timing-service.test.ts` — `contract C-TIME-2: a cached timing without a speaker stands only until that speaker's audio arrives`
-- `tests/l0-timing-service.test.ts` — `contract C-TIME-2: a speaker lane discovered after timing makes the task time again with that speaker`
+- `tests/l0-timing-service.test.ts` — `contract C-TIME-2: a speaker lane that appears after timing is timed once its audio arrives`
+- `tests/l0-timing-service.test.ts` — `contract C-TIME-2: a 6-speaker task waits for the sixth speaker's audio, then times all six`
 - `tests/local-model-offscreen-bridge.test.ts` — `contract C-TIME-2: a Local timing made before a speaker's audio was captured is made again once that audio is sent`
 
 ## C-HELPER-1 — Helper's startup check sees truthful timestamp readiness
