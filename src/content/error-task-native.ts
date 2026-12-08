@@ -105,7 +105,7 @@ function questionnaire(task: NativeErrorTask) {
         const state = hook.memoizedState;
         if (choicesState(state) && typeof hook.queue?.dispatch === 'function') {
           if (found) throw new NativeErrorTaskError('unsupported-form', 'More than one questionnaire is open. Reload the page.');
-          // Verified lP useState queue; React supplies the functional state dispatcher.
+          // The questionnaire's choices useState (matched by state shape, not by Babel's minified names); React supplies the functional dispatcher.
           const dispatch = hook.queue.dispatch as ChoiceDispatch;
           found = { state, dispatch };
         }

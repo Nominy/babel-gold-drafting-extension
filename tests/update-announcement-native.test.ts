@@ -19,7 +19,7 @@ function harness(path = '/projects') {
   const { window } = dom;
   const document = window.document;
   const responses: AnnouncementResponse[] = [];
-  const required: number[] = [];
+  const required: string[] = [];
   let roots = 0;
   let unmounts = 0;
   let nativeClose: ((open: boolean) => void) | undefined;
@@ -33,18 +33,20 @@ function harness(path = '/projects') {
     return { type, props: { ...props, children: children.length === 1 ? children[0] : children } };
   } };
   // Deliberately small page-module doubles: these tests exercise bridge lifecycle, not Radix internals.
+  // Export names are arbitrary on purpose: the bridge must classify parts by their source, as Babel re-mangles them per build.
   const dialog = {
-    Vq(props: Props) { nativeClose = props.onOpenChange as typeof nativeClose; return props.children; },
-    cZ(props: Props) { closeAutoFocus = props.onCloseAutoFocus as typeof closeAutoFocus;
-      return react.createElement('section', { ...props, role: 'dialog', 'aria-modal': 'true' }, props.children); },
-    $N(props: Props) { return react.createElement('h2', props, props.children); },
-    Be(props: Props) { return react.createElement('p', props, props.children); },
-    fK(props: Props) { return react.createElement('header', props, props.children); }
+    a(props: Props) { const { modal, ...rest } = props; void modal; nativeClose = rest.onOpenChange as typeof nativeClose; return rest.children; },
+    b(props: Props) { closeAutoFocus = props.onCloseAutoFocus as typeof closeAutoFocus;
+      return react.createElement('section', { ...props, className: `fixed left-1/2 top-1/2 -translate-x-1/2 ${props.className}`,
+        role: 'dialog', 'aria-modal': 'true' }, props.children); },
+    c(props: Props) { return react.createElement('h2', { ...props, className: 'text-lg font-semibold leading-none tracking-tight' }, props.children); },
+    d(props: Props) { return react.createElement('p', { ...props, className: 'text-sm text-muted-foreground' }, props.children); },
+    e(props: Props) { return react.createElement('header', { ...props, className: `flex flex-col space-y-1.5 ${props.className}` }, props.children); }
   };
-  const modules: Record<number, unknown> = {
-    24289: react, 8689: dialog,
-    82977: { Button(props: Props) { return react.createElement('button', props, props.children); } },
-    19792: { createRoot(host: HTMLElement) {
+  const modules: Record<string, unknown> = {
+    701: react, 703: dialog,
+    704: { Button(props: Props) { return react.createElement('button', props, props.children); } },
+    702: { createRoot(host: HTMLElement) {
       roots++;
       return {
         render(tree: unknown) {
@@ -77,9 +79,19 @@ function harness(path = '/projects') {
       };
     } }
   };
-  const require = Object.assign((id: number) => { required.push(id); return modules[id]; }, {
-    m: Object.fromEntries(Object.keys(modules).map(id => [id, () => {}]))
-  });
+  // Webpack factories are only ever read as source here; the markers are what the real Babel factories declare.
+  const factory = (...markers: string[]) => new Function(markers.map(marker => `void \`${marker}\`;`).join('\n')) as () => unknown;
+  const dialogClasses = ['leading-none tracking-tight', 'text-muted-foreground', 'space-y-1.5', 'sr-only'];
+  const factories: Record<string, () => unknown> = {
+    701: factory('Symbol.for("react.transitional.element")', 'Symbol.for("react.forward_ref")', '.createElement=', '.Component='),
+    702: factory('.createRoot=', '.hydrateRoot='),
+    703: factory(...dialogClasses, '"fixed left-1/2 top-1/2 -translate-x-1/2"'),
+    704: factory('Button:()=>', 'buttonVariants:()=>'),
+    // Same classes as the dialog, but it is the Sheet wrapper (no centring translate); and an unrelated module.
+    705: factory(...dialogClasses, '"fixed z-50 gap-4 inset-y-0"'),
+    706: () => {}
+  };
+  const require = Object.assign((id: string) => { required.push(id); return modules[id]; }, { m: factories });
   Object.assign(window, { webpackChunk_N_E: {
     push(chunk: [string[], unknown, (runtime: typeof require) => void]) { chunk[2](require); }
   } });
@@ -91,7 +103,7 @@ function harness(path = '/projects') {
   const request = (value: unknown) => document.dispatchEvent(new window.CustomEvent(UPDATE_ANNOUNCEMENT_REQUEST_EVENT, {
     detail: typeof value === 'string' ? value : JSON.stringify(value)
   }));
-  return { dom, window, document, responses, required, require, dispose, request,
+  return { dom, window, document, responses, required, require, modules, dispose, request,
     roots: () => roots, unmounts: () => unmounts, nativeClose: () => nativeClose?.(false),
     show: (requestId = 'show-1', value = announcement) => request({ version: 1, requestId, operation: 'show', announcement: value }),
     turn() { const { promise, resolve } = Promise.withResolvers<void>(); window.queueMicrotask(resolve); return promise; },
@@ -189,10 +201,36 @@ test('exact Projects route, existing dialogs and missing native factories defer 
     const other = h.document.createElement('div'); other.setAttribute('role', 'dialog'); h.document.body.append(other);
     h.show(); assert.equal(h.responses.at(-1)?.status, 'unavailable'); assert.deepEqual(h.required, []);
     other.remove();
-    delete h.require.m['8689'];
+    delete h.require.m['703'];
     h.show('show-2'); assert.equal(h.responses.at(-1)?.reason, 'native-modules-unavailable');
     assert.deepEqual(h.required, []); assert.equal(h.roots(), 0);
   } finally { h.cleanup(); }
+});
+
+test('modules are found by factory source under any ids and export names; only the four selected factories run', async () => {
+  const h = harness();
+  try {
+    h.show(); await h.turn();
+    assert.equal(h.responses.at(-1)?.status, 'shown');
+    assert.deepEqual([...h.required].sort(), ['701', '702', '703', '704']);
+  } finally { h.cleanup(); }
+});
+
+test('ambiguous native modules or dialog parts fail closed instead of guessing', async () => {
+  const sheetTwin = harness();
+  try {
+    sheetTwin.require.m['705'] = sheetTwin.require.m['703'];
+    sheetTwin.show();
+    assert.equal(sheetTwin.responses.at(-1)?.reason, 'native-modules-unavailable');
+    assert.deepEqual(sheetTwin.required, []);
+  } finally { sheetTwin.cleanup(); }
+  const twoTitles = harness();
+  try {
+    (twoTitles.modules['703'] as Props).f = () => twoTitles.document.createElement('h3', { is: 'leading-none tracking-tight' });
+    twoTitles.show();
+    assert.equal(twoTitles.responses.at(-1)?.reason, 'native-modules-unavailable');
+    assert.equal(twoTitles.roots(), 0);
+  } finally { twoTitles.cleanup(); }
 });
 
 test('invalid bridge payloads cannot supply arbitrary URLs, HTML or commands; registration is idempotent', async () => {

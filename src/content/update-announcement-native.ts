@@ -10,13 +10,14 @@ type PageReact = {
   Component: new (props: Props) => ComponentInstance;
 };
 type PageRoot = { render(node: unknown): void; unmount(): void };
-type PageRequire = ((id: number) => unknown) & { m: Record<string, unknown> };
+type PageRequire = ((id: string) => unknown) & { m: Record<string, unknown> };
 type PageChunk = [string[], Record<string, never>, (require: PageRequire) => void];
 type PageWindow = Window & typeof globalThis & { webpackChunk_N_E?: { push(chunk: PageChunk): unknown } };
+type DialogParts = { Dialog: unknown; Content: unknown; Title: unknown; Description: unknown; Header: unknown };
 type NativeModules = {
   react: PageReact;
   createRoot(host: HTMLElement): PageRoot;
-  dialog: { Vq: unknown; cZ: unknown; $N: unknown; Be: unknown; fK: unknown };
+  dialog: DialogParts;
   button: unknown;
 };
 type ActivePopup = {
@@ -40,6 +41,61 @@ function component(value: unknown): boolean {
   return typeof value === 'function' || record(value) &&
     (value.$$typeof === Symbol.for('react.forward_ref') || value.$$typeof === Symbol.for('react.memo'));
 }
+function factorySource(value: unknown): string {
+  return typeof value === 'function' ? Function.prototype.toString.call(value) : '';
+}
+// Babel renumbers every webpack module and re-mangles every export on each build. The bridge therefore
+// recognises the four modules it needs by what their factory source declares, never by id or export name,
+// and refuses to render unless each is found exactly once.
+// The Sheet wrapper shares the dialog classes; only the centred Dialog content positions itself with a translate.
+const centredContent = /["'`]fixed [^"'`]*-translate-/;
+const moduleMarkers = {
+  react: (source: string) => source.includes('Symbol.for("react.transitional.element")') &&
+    source.includes('Symbol.for("react.forward_ref")') && source.includes('.createElement=') && source.includes('.Component='),
+  dom: (source: string) => source.includes('.createRoot=') && source.includes('.hydrateRoot='),
+  dialog: (source: string) => source.includes('leading-none tracking-tight') && source.includes('text-muted-foreground') &&
+    source.includes('space-y-1.5') && source.includes('sr-only') && centredContent.test(source),
+  button: (source: string) => source.includes('Button:()=>') && source.includes('buttonVariants:()=>')
+} satisfies Record<string, (source: string) => boolean>;
+const dialogRoles = {
+  // The app wrapper normalises Radix's Root props; Content is the only export that positions itself.
+  Dialog: (source: string, callable: boolean) => callable && /\{\s*modal\s*[:,}]/.test(source),
+  Content: (source: string) => centredContent.test(source),
+  Title: (source: string) => source.includes('leading-none tracking-tight'),
+  Description: (source: string) => source.includes('text-muted-foreground'),
+  Header: (source: string) => source.includes('space-y-1.5')
+} satisfies Record<keyof DialogParts, (source: string, callable: boolean) => boolean>;
+
+function findModules(factories: Record<string, unknown>): { [Kind in keyof typeof moduleMarkers]: string } | null {
+  const found: Record<string, string[]> = { react: [], dom: [], dialog: [], button: [] };
+  for (const [id, factory] of Object.entries(factories)) {
+    if (typeof factory !== 'function') continue;
+    const source = factorySource(factory);
+    for (const kind of Object.keys(moduleMarkers) as Array<keyof typeof moduleMarkers>) {
+      if (moduleMarkers[kind](source)) found[kind].push(id);
+    }
+  }
+  const { react, dom, dialog, button } = found;
+  return react.length === 1 && dom.length === 1 && dialog.length === 1 && button.length === 1
+    ? { react: react[0], dom: dom[0], dialog: dialog[0], button: button[0] } : null;
+}
+
+function dialogParts(exports: Props): DialogParts | null {
+  const parts: Partial<Record<keyof DialogParts, unknown>> = {};
+  const taken = new Set<string>();
+  for (const role of Object.keys(dialogRoles) as Array<keyof DialogParts>) {
+    const matches = Object.keys(exports).filter(key => {
+      const value = exports[key];
+      if (!component(value)) return false;
+      const callable = typeof value === 'function';
+      return dialogRoles[role](factorySource(callable ? value : record(value) ? value.render : null), callable);
+    });
+    if (matches.length !== 1 || taken.has(matches[0])) return null;
+    taken.add(matches[0]);
+    parts[role] = exports[matches[0]];
+  }
+  return parts as DialogParts;
+}
 
 /** Capture only an already installed Next runtime; never fetch or inject page modules. */
 function nativeModules(windowRef: PageWindow): NativeModules | null {
@@ -49,16 +105,17 @@ function nativeModules(windowRef: PageWindow): NativeModules | null {
   try {
     chunks.push([[`babel-gold-update-${Date.now()}-${++chunkSequence}`], {}, require => { captured = require; }]);
     const require = captured as PageRequire | null;
-    const ids = [24289, 19792, 8689, 82977];
-    if (typeof require !== 'function' || !record(require.m) || !ids.every(id =>
-      Object.hasOwn(require.m, id) && typeof require.m[id] === 'function')) return null;
-    // All four factories are present before executing any of them. IDs were verified on Babel's Projects page.
-    const react = require(24289), dom = require(19792), dialog = require(8689), button = require(82977);
+    if (typeof require !== 'function' || !record(require.m)) return null;
+    // Select all four factories by source before executing any of them; only those four are ever required.
+    const ids = findModules(require.m);
+    if (!ids) return null;
+    const react = require(ids.react), dom = require(ids.dom), dialog = require(ids.dialog), button = require(ids.button);
     if (!record(react) || typeof react.createElement !== 'function' || typeof react.Component !== 'function' ||
-        !record(dom) || typeof dom.createRoot !== 'function' || !record(dialog) ||
-        !['Vq', 'cZ', '$N', 'Be', 'fK'].every(key => component(dialog[key])) || !record(button) || !component(button.Button)) return null;
+        !record(dom) || typeof dom.createRoot !== 'function' || !record(dialog) || !record(button) || !component(button.Button)) return null;
+    const parts = dialogParts(dialog);
+    if (!parts) return null;
     return { react: react as PageReact, createRoot: dom.createRoot as NativeModules['createRoot'],
-      dialog: dialog as NativeModules['dialog'], button: button.Button };
+      dialog: parts, button: button.Button };
   } catch { return null; }
 }
 
@@ -152,7 +209,7 @@ export function registerNativeAnnouncementBridge(documentRef: Document = documen
         popup.previousFocus.focus({ preventScroll: true });
       }
     };
-    const { Vq: Dialog, cZ: Content, $N: Title, Be: Description, fK: Header } = modules.dialog;
+    const { Dialog, Content, Title, Description, Header } = modules.dialog;
     class RenderBoundary extends modules.react.Component {
       state = { failed: false };
       static getDerivedStateFromError() { return { failed: true }; }
