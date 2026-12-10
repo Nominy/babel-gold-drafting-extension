@@ -33,11 +33,11 @@ runs:
         ssh-keyscan github.com >> ~/.ssh/known_hosts
         export GIT_SSH_COMMAND="ssh -i $key_dir/shared -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
         git clone --filter=blob:none --no-checkout -c "core.attributesfile=$PWD/.github/actions/checkout-private-dependencies/shared.gitattributes" git@github.com:Nominy/babel-extension-platform.git ../../shared/babel-extension-platform
-        git -C ../../shared/babel-extension-platform checkout --detach 6039480d13a4d149be2ead7cd797c048c86d5f03
+        git -C ../../shared/babel-extension-platform checkout --detach 882d920c24061c40fbe52567fd11c2919afeb8ee
         # babel-inference's own .gitattributes pins LF for every text file (identical source identity bytes everywhere).
         export GIT_SSH_COMMAND="ssh -i $key_dir/inference -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
         git clone --filter=blob:none --no-checkout git@github.com:Nominy/babel-inference.git ../../shared/babel-inference
-        git -C ../../shared/babel-inference checkout --detach 347b0628cbf27f3298427746473ada64946be279
+        git -C ../../shared/babel-inference checkout --detach 5a6a1a5fcd30a39e6869ae5b15aff3cb7f43ccaf
         export GIT_SSH_COMMAND="ssh -i $key_dir/helper -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
         git clone --filter=blob:none git@github.com:Nominy/babel-helper-extension.git ../../babel-helper-extension-repo
         git -C ../../babel-helper-extension-repo checkout --detach 05df4685316fe6df1e566e20784d6e3ee561f2e7
