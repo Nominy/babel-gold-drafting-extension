@@ -15,6 +15,7 @@ import { createPackagedZipDspWorker } from './packaged-workers';
 import { throwIfZipCancelled, ZipDspWorkerClient } from '@nominy/babel-inference-core/enhancement-worker-client';
 import { runExclusiveGpuInference } from '@nominy/babel-ort-webgpu/queue';
 import { createAudioEnhancementPairCache, enhancementSha256, ENHANCEMENT_MAX_TRACKS, runWithAudioEnhancementPairCache } from './audio-enhancement-cache';
+import { applyZipVocalGuardIfClean, releaseZipVocalGuard, type ZipVocalGuardConfig } from './audio-enhancement-vocal-guard';
 import type { CapturedAudioTrack, ExtensionSettings } from './types';
 import type { AudioEnhancementPairCache, PreparedEnhancementSource } from './audio-enhancement-cache';
 
@@ -41,8 +42,8 @@ let ownedRequestTail: Promise<void> = Promise.resolve();
 let activeRequests = 0;
 let pairCache: AudioEnhancementPairCache | undefined;
 
-function artifact(): ZipModelArtifact {
-  const value = modelArtifact as ZipModelArtifact;
+function artifact(): ZipModelArtifact & { vocalGuard?: ZipVocalGuardConfig } {
+  const value = modelArtifact as ZipModelArtifact & { vocalGuard?: ZipVocalGuardConfig };
   if (!value.id ||
     value.sampleRate !== 16000 || value.fftSize !== 400 || value.winSize !== 400 || value.hopSize !== 100 ||
     value.compressFactor !== 0.3 || value.chunkSeconds !== 4 || value.strideSeconds !== 3 || value.inputFrames !== INPUT_FRAMES ||
@@ -110,6 +111,7 @@ async function releaseResources(): Promise<void> {
       await runExclusiveGpuInference(() => engine.dispose());
     } catch { /* Preserve the originating task/device failure; never accept partial output. */ }
   }
+  await releaseZipVocalGuard();
 }
 
 async function infer(resource: ZipResources, magnitude: Float32Array, phase: Float32Array, frames: number, signal?: AbortSignal): Promise<{ magnitude: Float32Array; phase: Float32Array }> {
@@ -151,6 +153,8 @@ async function enhanceAudioLocally(
     for (let trackIndex = 0; trackIndex < sources.length; trackIndex++) {
       const { track, bytes: source, sourceSha256 } = sources[trackIndex];
       const { samples, sampleRate } = decodeEnhancementWav(source);
+      const vocalGuard = artifact().vocalGuard;
+      const rawSamplesCopy = vocalGuard ? samples.slice() : null;
       const frameCount = samples.length; // Save before worker transfer detaches source PCM.
       const trackProgress = { trackId: track.trackId, trackIndex, trackCount: sources.length };
       if (!resourcesPromise) {
@@ -159,13 +163,16 @@ async function enhanceAudioLocally(
       const resource = await resources(selection, options.signal);
       throwIfZipCancelled(options.signal);
       worker ??= new ZipDspWorkerClient(createPackagedZipDspWorker(), options.signal);
-      const { bytes } = await enhanceZipSamplesInWorker(samples, sampleRate, (magnitude, phase, frames) => infer(resource, magnitude, phase, frames, options.signal), {
+      const enhancedWorker = await enhanceZipSamplesInWorker(samples, sampleRate, (magnitude, phase, frames) => infer(resource, magnitude, phase, frames, options.signal), {
         client: worker, signal: options.signal,
         onChunkCompleted: (completedChunks, totalChunks) =>
           reportProgress({ ...trackProgress, phase: 'enhancing', completedChunks, totalChunks }),
         onChunksReady: (totalChunks) => reportProgress({ ...trackProgress, phase: 'enhancing', completedChunks: 0, totalChunks }),
         onEncoding: (totalChunks) => reportProgress({ ...trackProgress, phase: 'encoding', completedChunks: totalChunks, totalChunks })
       });
+      const bytes = vocalGuard && rawSamplesCopy
+        ? await applyZipVocalGuardIfClean(rawSamplesCopy, sampleRate, enhancedWorker.bytes, frameCount, vocalGuard, selection.adapter, options.signal)
+        : enhancedWorker.bytes;
       enhanced.push({ bytes, metadata: {
         trackId: track.trackId, speakerKey: track.speakerKey ?? track.trackId,
         trackLabel: track.trackLabel ?? track.speakerKey ?? track.trackId, mimeType: 'audio/wav',

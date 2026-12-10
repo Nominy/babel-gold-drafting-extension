@@ -1,34 +1,34 @@
 {
-  "id": "local-lfm3-ctc-hint-2026-11-13-r1",
+  "id": "local-unified-v3-2026-12-10-r1",
   "remoteReleaseId": "c-denoise-v3-2026-10-03-r2",
   "protocolVersion": 4,
   "bundleSchema": "babel-e2e-tag-bundle-v2",
-  "minimumExtensionVersion": "0.4.11",
+  "minimumExtensionVersion": "0.4.15",
   "distribution": "http-download",
   "bundleTargetBytes": 2500000000,
-  "modelBaseUrl": "https://reviewgen.ovh/browser-model/local-lfm3-ctc-hint-2026-11-13-r1",
+  "modelBaseUrl": "https://reviewgen.ovh/browser-model/local-unified-v3-2026-12-10-r1",
   "e2e": {
     "checkpointSha256": "e61f719d804c6d2b7e9618d146c3bfdefba61026a6a668aeeb7de5aa85990181",
     "checkpointConfigSha256": "05fd17655b93e1d949f699f67ba16617b49aafc2840de9b5ee32333713948db6",
     "graphSha256": "33bb7ac75f00164ff1286e9f1af58f883b892cb8cefced3f9c85d331946dd39a",
     "sidecarSha256": "8e607e2a9d5acd1b556a71e99234b6ea73e49e9b9273e7dddfe176fd58c5eb74",
     "frontendSha256": "30abb46cc9a2dacab455a940b0258eaf8e88e83536dce841aaa9f93df3216867",
-    "segmentationSha256": "aa77f330549dcb5aa80c3433b50a8e0bdc895e512d97f4e8800375ed6be9b0eb",
+    "segmentationSha256": "e8d56ce0e6a11a316c5a7e82f159b4c21e316bf7de32cbda846641822e294adf",
     "textDecoderSha256": "c4ceb447143fdefd70caac19fc5db502c5270bda89a0e40ff1e3fc989aaa4959"
   },
   "resources": {
     "e2e/asr-frontend.json": "30abb46cc9a2dacab455a940b0258eaf8e88e83536dce841aaa9f93df3216867",
     "e2e/ctc-targets.json": "5cf12e583cca20c77581c6d595ae3ef8db9b82bd2bba5d5e8837ac384dabbbe9",
     "e2e/e2e-tag.json": "8e607e2a9d5acd1b556a71e99234b6ea73e49e9b9273e7dddfe176fd58c5eb74",
-    "e2e/gpu-placement.json": "f393c780a88ce8723d75fef26bdcc31544ecb22a431b5f46eedd4483b4cacb71",
+    "e2e/gpu-placement.json": "073fc3edfe2b8d46b601d4e882ac2ce0f1d3914ed908fa6193933c512d43e530",
     "e2e/llm-encoder.json": "2d4d92fff09db0fd6fc8ba9feb1f9178b83ebaaa0cf52dc8a531674f74ffbaf3",
     "e2e/llm-encoder.patch.bin": "954929c52361932ae803ad9fda0152a38aa73d91fad1f834ea505e8a4152d12b",
     "e2e/llm-encoder.patch.json": "3739bf20b43b51bffbd216951ec6fcfa72639154721c3083e4984319cfe3c912",
-    "e2e/segmentation.json": "aa77f330549dcb5aa80c3433b50a8e0bdc895e512d97f4e8800375ed6be9b0eb",
+    "e2e/segmentation.json": "e8d56ce0e6a11a316c5a7e82f159b4c21e316bf7de32cbda846641822e294adf",
     "e2e/text-decoder.json": "c4ceb447143fdefd70caac19fc5db502c5270bda89a0e40ff1e3fc989aaa4959",
     "e2e/text-resources.json": "44be5d6ce6f408cdfc81909e19a75bba48718f108e8c2c88e3cb953f9055027e",
     "lfm3/decoder_q8f16.onnx": "aea08e2f982cc5646ff2d642afbe18a83606506c7af2c6cd384c4f7bd1634f33",
-    "lfm3/decoder_q8f16.onnx_data": "2ef01deb6e41c7bb22beeefa3906b1c60397917834c9b09e5d9379d1290ff28c",
+    "lfm3/decoder_q8f16.onnx_data": "962040881c2b15728bc1bd9037583351f595adfb134ba27a2bf6dd92ffb440c0",
     "lfm3/lfm3-merges.bin": "e119d144d388f3845a7e52117a11e80d2f1f51d506b34f422aca60d3c89b782e",
     "lfm3/lfm3-text.json": "841fa60183cfdec1231359af2dced644c3f6f79e4d2a88accc60d5be28fee5fd",
     "lfm3/lfm3-vocab.bin": "14e20f4c81f38da0a947759702551b97e7424e33eb90ad7c7e78460acc72f2fb",
@@ -47,7 +47,8 @@
   },
   "graphs": {
     "e2e/e2e-tag.fp16.onnx": "33bb7ac75f00164ff1286e9f1af58f883b892cb8cefced3f9c85d331946dd39a",
-    "e2e/segmentation.onnx": "64a975fa0b42d118ff22299f4ca0f4f10002a617b6e15658c8073d89acdcf75c",
-    "e2e/edges.onnx": "83a96ce136a63645ef1b50a2864d8463d9869f9e017cb3dfa63a64c4edb39606"
+    "e2e/segmentation.onnx": "7d206f9d428acc06765236f3cdc4f3c33f10f9f784c6c4d355912fef0f65f69f",
+    "e2e/edges.onnx": "d907a00be27bf4d27be72d55712ebcf3c0abbdbf2d8d229bfebbc8d7c10bcf3e",
+    "e2e/vocal-guard.onnx": "92ea507a51f58f0ab237985de3e58e7773a9cf5aae330b3e769b0589b6ef3d44"
   }
 }

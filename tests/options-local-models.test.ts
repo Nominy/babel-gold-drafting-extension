@@ -628,7 +628,7 @@ test('sample proof requires current-installation ownership and complete hardware
     totalBytes: Object.keys(pins).reduce((sum, path) => sum + (TEST_BUNDLE.contents[path]?.byteLength ?? 1), 0)
   });
   const proof = e2eExecution('fixture-identity');
-  assert.equal(GRAPH_PATHS.length, 3);
+  assert.equal(GRAPH_PATHS.length, 4);
   assert.doesNotThrow(() => assertLocalModelTestEvidence(proof, descriptor()));
   const differentHashes: ExecutionDiagnostic = {
     ...e2eExecution('fixture-identity', Object.fromEntries(Object.keys(AUDITED_GRAPHS).map(path => [path, '8'.repeat(64)]))),

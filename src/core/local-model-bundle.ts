@@ -210,6 +210,10 @@ async function validateBundleShapes(cache: Cache, baseUrl: string, files: readon
     const graph = files.find(file => file.path === `e2e/${name}.onnx`);
     if (graph?.bytes !== segmentation.graphs[name].bytes) throw new Error(`Shared ${name} graph size does not match its sidecar.`);
   }
+  if (segmentation.graphs.vocalGuard) {
+    const graph = files.find(file => file.path === 'e2e/vocal-guard.onnx');
+    if (graph?.bytes !== segmentation.graphs.vocalGuard.bytes) throw new Error('Shared vocalGuard graph size does not match its sidecar.');
+  }
   // LLM-text bundles: the decoder declaration names bundled files and the CTC-target encoder matches this CTC head.
   const paths = new Set(files.map(file => file.path));
   if (paths.has(LFM3_TEXT_DECODER_PATH)) {
