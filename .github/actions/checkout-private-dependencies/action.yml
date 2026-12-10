@@ -40,4 +40,4 @@ runs:
         git -C ../../shared/babel-inference checkout --detach 5a6a1a5fcd30a39e6869ae5b15aff3cb7f43ccaf
         export GIT_SSH_COMMAND="ssh -i $key_dir/helper -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
         git clone --filter=blob:none git@github.com:Nominy/babel-helper-extension.git ../../babel-helper-extension-repo
-        git -C ../../babel-helper-extension-repo checkout --detach 05df4685316fe6df1e566e20784d6e3ee561f2e7
+        git -C ../../babel-helper-extension-repo checkout --detach 6b97335b26f8523107aa09c15fbdab6ee238b401
