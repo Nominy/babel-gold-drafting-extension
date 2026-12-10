@@ -42,7 +42,7 @@ function installNative(t: TestContext) {
   };
   const unexpectedNativeAction = (): never => { throw new Error('Unexpected non-text native action during transcript mutation'); };
   const bindings: BabelNativeTranscriptBindings = {
-    reviewActionId: 'review-action-42', readOnly: false,
+    reviewActionId: 'review-action-42', readOnly: false, localEdits: false,
     get annotations() { return annotations; },
     pendingTextById,
     tracks: [{ id: 'lane-a', label: 'Same speaker label' }, { id: 'lane-b', label: 'Same speaker label' }],
@@ -54,12 +54,6 @@ function installNative(t: TestContext) {
       get turns() { return annotations.slice(0, 1); },
       editingId: null,
       activeIds: new Set<string>(), readOnly: false, lockSegments: false,
-      lowConfidence: {
-        acknowledgeWord: unexpectedNativeAction,
-        getAcknowledgedIndices: () => [],
-        getLowConfidenceIndices: () => [],
-        getUnresolvedAnnotationIds: () => []
-      },
       localEdits: false,
       handlers: {
         onChangeText: onChangeAnnotationContent,
@@ -77,15 +71,14 @@ function installNative(t: TestContext) {
         onJumpTo: unexpectedNativeAction,
         onSegmentsLocked: unexpectedNativeAction,
         onConfirmWarnings: unexpectedNativeAction,
-        onAnswerPrompt: unexpectedNativeAction,
-        onKeepWord: unexpectedNativeAction
+        onAnswerPrompt: unexpectedNativeAction
       }
     },
     controller: null, history
   };
   const dispose = registerTranscriptBridge(dom.window.document,
     () => ({ ...bindings, history: { ...history, undoStack: [...undoStack] } }),
-    () => ({ reviewActionId: bindings.reviewActionId, readOnly: bindings.readOnly }));
+    () => ({ reviewActionId: bindings.reviewActionId, readOnly: bindings.readOnly, localEdits: bindings.localEdits }));
   t.after(() => { dispose(); dom.window.close(); Object.assign(globalThis, before); });
   return {
     dom, bindings, history, writes, pendingTextById,

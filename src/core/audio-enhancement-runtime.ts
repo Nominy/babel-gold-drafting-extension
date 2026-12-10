@@ -171,7 +171,7 @@ async function enhanceAudioLocally(
         onEncoding: (totalChunks) => reportProgress({ ...trackProgress, phase: 'encoding', completedChunks: totalChunks, totalChunks })
       });
       const bytes = vocalGuard && rawSamplesCopy
-        ? await applyZipVocalGuardIfClean(rawSamplesCopy, sampleRate, enhancedWorker.bytes, frameCount, vocalGuard, selection.adapter, options.signal)
+        ? await applyZipVocalGuardIfClean(rawSamplesCopy, sampleRate, enhancedWorker.bytes, frameCount, vocalGuard, options.signal)
         : enhancedWorker.bytes;
       enhanced.push({ bytes, metadata: {
         trackId: track.trackId, speakerKey: track.speakerKey ?? track.trackId,

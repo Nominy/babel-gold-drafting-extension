@@ -86,7 +86,7 @@ function smoothDilate(values: Float32Array, padFrames: number, smoothFrames: num
   return cur;
 }
 
-async function getVocalGuardResources(config: ZipVocalGuardConfig, adapter: GPUAdapter, signal?: AbortSignal): Promise<VocalGuardResources> {
+async function getVocalGuardResources(config: ZipVocalGuardConfig, signal?: AbortSignal): Promise<VocalGuardResources> {
   if (!guardPromise) {
     const pending = runExclusiveGpuInference(async () => {
       throwIfZipCancelled(signal);
@@ -102,8 +102,16 @@ async function getVocalGuardResources(config: ZipVocalGuardConfig, adapter: GPUA
       if (!guardOrtConfigured) {
         ort.env.wasm.numThreads = 1;
         ort.env.wasm.wasmPaths = runtime.getURL('dist/vendor/ort/');
-        if (!ort.env.webgpu.adapter) ort.env.webgpu.adapter = adapter;
         guardOrtConfigured = true;
+      }
+      // ORT's JSEP backend is shared with transcription and creates its device from env.webgpu.adapter.
+      // Never hand it ZipEnhancer's adapter: that engine already created its device, so the adapter is
+      // consumed and ORT's (cached) backend initialization would fail for VocalGuard and local timing alike.
+      // Acquire the adapter exactly as the transcription runtime does when it initializes ORT first.
+      if (!ort.env.webgpu.adapter) {
+        const ortAdapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance', forceFallbackAdapter: false });
+        if (!ortAdapter) throw new Error('VocalGuard could not acquire a WebGPU adapter.');
+        ort.env.webgpu.adapter = ortAdapter;
       }
       const session = await ort.InferenceSession.create(modelBytes, {
         executionProviders: [{ name: 'webgpu', preferredLayout: 'NCHW' }],
@@ -141,7 +149,6 @@ export async function applyZipVocalGuardIfClean(
   enhancedWavBytes: Uint8Array<ArrayBuffer>,
   frameCount: number,
   config: ZipVocalGuardConfig,
-  adapter: GPUAdapter,
   signal?: AbortSignal
 ): Promise<Uint8Array<ArrayBuffer>> {
   throwIfZipCancelled(signal);
@@ -168,7 +175,7 @@ export async function applyZipVocalGuardIfClean(
   }
   if (!anyCollapsed) return enhancedWavBytes;
 
-  const { session, frontend } = await getVocalGuardResources(config, adapter, signal);
+  const { session, frontend } = await getVocalGuardResources(config, signal);
   throwIfZipCancelled(signal);
   const reader = createEdgeMelReader(raw16k.subarray(0, n), frontend);
   const guardDb = vocalGuardDbfs(raw16k.subarray(0, n));
