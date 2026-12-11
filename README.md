@@ -235,15 +235,13 @@ Quantitative model comparisons remain historical; the owner approved this releas
 ## Shared remote inference
 
 Remote drafting uses the shared E2E protocol, not the legacy ensemble's job format.
-The updated coordinator tries compatible official GPU services first, then matching
-volunteer L0 replacement workers. A direct private GPU host can still serve this
-protocol, but bypassing the coordinator also bypasses swarm fallback. Remote clients
-need no local model installation. Gold includes the public coordinator address
-below for new or blank configurations, while retaining explicit private endpoints.
+The public coordinator dispatches inference to compatible volunteer workers. Remote
+clients need no local model installation. Gold includes the public coordinator
+address below for new or blank configurations, while retaining explicit custom endpoints.
 Its HTTP spelling is upgraded to HTTPS before use; other remote HTTP servers
 remain disallowed outside loopback. This PC stays the default execution location.
 Selecting Remote GPU is still an explicit choice; the public service needs no
-user API key. Private hosts can use the optional key field.
+user API key. Custom endpoints can use the optional key field.
 The API key uses `X-Babel-Remote-Key`; a separate per-task bearer capability
 protects timing and draft ownership. Never put either credential in the URL.
 
@@ -297,102 +295,12 @@ coordinator lets them time only for clients that negotiate v4g, if configured, a
 otherwise keeps them for enhancement work only. Deploy the matching coordinator/configuration
 first, route `/v1/e2e/*` through it, then distribute the updated donor build.
 
-Windows service checkpoints retain atomic replacement while retrying transient
-`EPERM`, `EACCES`, or `EBUSY` rename failures for at most 2.75 seconds of backoff.
-The previous checkpoint remains intact until replacement succeeds. Other errors
-and exhausted retries still fail; this does not replay inference. After a service
-exit, reconcile persisted queued/in-flight work before explicitly resuming.
-An SSH tunnel remaining connected does not prove its GPU service is alive.
+## Transcription Studio runtime
 
-Readiness and matching model hashes do not establish recognition quality. Verify
-actual words on the same Original audio through the public transcription route
-after recovery, not merely a nonempty response. If an existing browser profile
-produces different words from the same frozen runtime in a clean profile, retain
-the old profile for diagnosis and validate the replacement with the deployed
-browser/channel. Quarantine prior result-cache files rather than serving their
-transcripts after recovery; keep the archive for inspection instead of deleting
-it. A clean-profile recovery alone does not identify the faulty cached component.
-
-### Host prerequisites and launch
-
-The host needs Node.js 22.14+, installed project dependencies/Playwright, a
-Chromium installation supporting extensions and real WebGPU with `shader-f16`,
-a dedicated browser profile, and the pinned bundle supplier reachable **on that
-host**. The present private candidate is pinned to
-`http://127.0.0.1:8798/local-model`; a weak-PC client cannot supply that URL to a
-different host merely by selecting Remote. Copy/provision the retained accepted
-bundle privately on the GPU host using the existing supplier machinery. Do not
-publish the private candidate or change its verification/hashes to bypass
-admission. Existing public ensemble deployments do not implement this protocol.
-
-Build the server runtime from the same finalized source as the extension with
-`npm run build:backend`. For the private candidate only, the build must explicitly
-set `BABEL_PRIVATE_VALIDATION_BUILD=1`; URL overrides do not authorize it.
-The build writes `.artifacts/inference-backend/{server.mjs,worker.mjs,extension/}`.
-The server reuses the exact browser timing and learned-row renderer over the
-existing private stdin/stdout RPC; there is no alternate native decoder.
-
-Set these host environment variables through the operator's secure environment:
-
-- `BABEL_INFERENCE_PROFILE`: dedicated profile directory, never the user's
-  interactive Chrome profile.
-- `BABEL_E2E_RUN_DIR`: private durable directory for checkpoints and logs.
-- `BABEL_E2E_REMOTE_KEY`: optional server authentication secret, matching Gold's
-  optional API key. A remote reverse proxy must preserve this header.
-- `BABEL_E2E_ALLOW_PRIVATE_VALIDATION=1`: explicit host-only authorization when
-  serving a private-validation build. This never grants production approval or
-  enables public swarm registration.
-- `BABEL_E2E_PORT`: optional loopback port, default `8768`.
-- `BABEL_INFERENCE_BROWSER_EXECUTABLE` / `BABEL_INFERENCE_BROWSER_CHANNEL`:
-  optional Playwright browser selection.
-
-On Windows the installed psmux syntax is:
-
-```powershell
-$session = 'gold-e2e-private-' + (Get-Date -Format yyyyMMdd-HHmmss)
-$server = Join-Path (Get-Location) '.artifacts/inference-backend/server.mjs'
-psmux new-session -d -s $session -- node $server
-psmux attach -t $session
-```
-
-Launch both potentially long builds and serving work under a uniquely named
-detached psmux session. Check the actual host environment in that session before
-startup. The server owns its dedicated Chromium child, listens only on
-`127.0.0.1`, runs a real sample/model/GPU preflight before becoming ready, and
-never restarts or reloads the user's browser. Remote access requires an
-operator-provisioned authenticated HTTPS reverse proxy or equivalent private
-HTTPS route; this repository does not deploy one or supply a GPU machine.
-
-### Progress, stop and restart boundaries
-
-The psmux terminal and `$env:BABEL_E2E_RUN_DIR/events.jsonl` expose timestamped
-initialization, admission, queue, request/stage/lane/chunk inference events,
-checkpoints, failures and one-second heartbeats. `status.json` is atomically
-updated with active work, nested runtime progress, elapsed time, counts and
-terminal status. Unknown ETA remains unknown. The browser's private RPC stdout
-is not dumped because it contains results; worker stderr is retained in
-`worker-stderr.log`. No paid requests are made; reported cost is zero.
-
-Graceful stop: create `$env:BABEL_E2E_RUN_DIR/STOP`, or send Ctrl+C in the attached
-session. New work is refused, admitted requests drain, completed timing/drafts
-commit atomically and the browser closes. With at most three admitted requests
-and two 840-second RPC stages each, the drain deadline is 5,110 seconds. Deadline
-expiry records failure and terminates the worker; force-killing the session can
-lose the current unfinished stage. Before production use, exercise this route
-and restart on a bounded smoke request; merely starting the server is not a
-stop/resume verification.
-
-Resume: remove `STOP`, restore the same secure environment, then relaunch the
-same server command in a fresh named psmux session using the same run directory
-and profile. `results/` contains private timing and draft receipts bound to the
-task, input WAV digests, owner digest and full capability identity. Completed
-timing is checkpointed before drafting and can hydrate the exact runtime's lane
-state after restart without repeating ASR. Completed drafts are reused.
-An interrupted, uncheckpointed browser inference has no resumable internal
-neural state: its restart boundary is that whole recording request. Changed
-artifacts/application/runtime never reuse incompatible receipts. Protect this
-directory: receipts contain transcript/model timing data, although logs omit
-audio, transcript text and bearer/API credentials.
+`npm run build:studio-runtime` builds the inference extension for Transcription
+Studio's WebView2 host at `.artifacts/inference-backend/extension/`. It retains the
+same extension ID so the host can reuse cached model files. The build does not
+package a server or expose an HTTP inference API.
 
 ## Current Babel editor integration
 
@@ -505,7 +413,7 @@ Gold 0.2.48 and Helper 1.0.283 remove the Grader access protocol. New recording 
 
 Request-scoped progress identifies **WebGPU (local)** or **Remote GPU**, with explicit upload, queue, inference and transfer phases. Completed-window counts originate from the executing service or worker after neural inference and audio reconstruction. Sender/task/track/request ownership is checked throughout; cancellation never installs partial or stale audio.
 
-Audio DSP runs in `dist/workers/audio-enhancement.js`, reusing overlapping STFT frames and reconstructing the previous window while the next GPU inference runs. Official services and swarm workers invoke the same GPU-only runtime without reading or writing their persistent pair cache. Requesters retain the existing single-pair cache: a validated hit performs no upload, GPU probe or inference even with Remote selected. Remote waits do not hold the local GPU queue; donation cannot lease its own offscreen instance's enhancement request. Volunteering remains a separate opt-in, never a side effect of choosing Remote.
+Audio DSP runs in `dist/workers/audio-enhancement.js`, reusing overlapping STFT frames and reconstructing the previous window while the next GPU inference runs. Swarm workers run the same GPU-only runtime without reading or writing their persistent pair cache. Requesters retain the existing single-pair cache: a validated hit performs no upload, GPU probe or inference even with Remote selected. Remote waits do not hold the local GPU queue; donation cannot lease its own offscreen instance's enhancement request. Volunteering remains a separate opt-in, never a side effect of choosing Remote.
 
 Helper owns the native strength slider and Original/Enhanced mixing. Drafting, segment transcription, and L0 capture consume its committed WAVs, including intermediate blends; enhancement inference always receives retained Originals. Every nonzero strength has a stable model/source/mix identity, while strength0 preserves the Original canonical identity. L0 waits for desired strength to commit and refuses unavailable or changed native buffers rather than substituting network Originals. Slider movement while held changes neither capture identity nor inference.
 
@@ -559,13 +467,13 @@ The reconstructed editor smoke used the actual packaged Gold/Helper bundles: aut
 
 The package's `bench/profile-zip-kernels.mjs` / `bench/watch-zip-kernel-profile.mjs` remain explicit original-ONNX kernel comparisons, not the new engine benchmark. Their default graph comes from the package-owned `models/zipenhancer.onnx`, which is not copied into the extension distribution. All private audio/reference/checkpoint/package paths are explicit CLI inputs; native scripts and their adjacent optimization helpers live together under `tools/`. Historical measurements below do not verify the extracted package.
 
-### GPU swarm fallback and privacy
+### GPU swarm and privacy
 
 Only an explicit **Remote** ZipEnhancer choice authorizes remote enhancement; the transcription-location selector does not. The UI identifies remote processing before upload. A participating worker receives the audio and must be trusted; software cannot prevent a malicious volunteer from retaining it. A saved remote preference does not affect which audio the transcription model consumes: transcription always receives Original.
 
 Deployment workers remain explicitly opt-in; the development supplier build keeps shared jobs disabled regardless of retained volunteering preferences. Enhancement-only workers need the packaged model and admitted hardware GPU, not Review Grader or the separate e2e-tag model bundle. Registration advertises operation capabilities; model hash equality is not lease authorization. Volunteering does not enable remote processing of the requester's Local draft.
 
-The coordinator adds `/v1/enhance` to the existing worker/lease queue. Original and result audio travel as bounded binary multipart bodies. Owner capabilities protect status; worker and lease capabilities protect input downloads, progress and completion. Recording/result ownership, WAV hashes and clocks are validated on both sides; model digests are not execution gates. Enhancement files are request-temporary and deleted after delivery, disconnect, failure or expiry; enhancement results are not persisted on the coordinator. Official workers bypass their local audio-pair cache for leased recordings. A missing/expired worker fails visibly with Originals intact, never falling back to CPU or silently forwarding to an ASR endpoint.
+The coordinator serves `/v1/enhance` through the worker/lease queue. Original and result audio travel as bounded binary multipart bodies. Owner capabilities protect status; worker and lease capabilities protect input downloads, progress and completion. Recording/result ownership, WAV hashes and clocks are validated on both sides; model digests are not execution gates. Enhancement files are request-temporary and deleted after delivery, disconnect, failure or expiry; enhancement results are not persisted on the coordinator. Swarm workers bypass their local audio-pair cache for leased recordings. A missing/expired worker fails visibly with Originals intact, never falling back to CPU or silently forwarding to an ASR endpoint.
 
 Dedicated GPU worker (separate browser/profile; never use a personal Chrome profile):
 
@@ -576,9 +484,9 @@ powershell -File scripts/Run-EnhancementSwarm.ps1 -Extension PATH_TO_BUILT_GOLD 
 node --import tsx scripts/smoke-enhancement-swarm.ts --coordinator COORDINATOR_URL --audio PUBLIC_SAMPLE.wav --audio PUBLIC_SAMPLE.wav --out NEW_PRIVATE_DIRECTORY
 ```
 
-Deploy `coordinator.py` and `enhancement.py` together, then the matching built Gold worker and client. Existing ASR backends/tunnels need no restart or changes. The worker needs Node and the pinned Playwright browser; its supervisor restarts failed dedicated workers. Status logs contain lifecycle/error messages, not audio or bearer capabilities.
+Deploy `coordinator.py` and `enhancement.py` together, then the matching built Gold worker and client. The worker needs Node and the pinned Playwright browser; its supervisor restarts failed dedicated workers. Status logs contain lifecycle/error messages, not audio or bearer capabilities.
 
-Gold 0.2.47 separates full transcript-bearing lease responses (16 MiB) from enhancement/registration control JSON (64 KiB), enforcing both declared and streamed byte counts. Applying the control limit to a punctuation lease previously rejected ordinary long transcripts after the coordinator had assigned the job, leaving it occupied until lease expiry; a reload could then succeed via the trusted backend. Workers now advertise `maxLeaseBytes`. Deploy the updated coordinator first: it checks the exact UTF-8 lease envelope before admission, treats unadvertised workers as 64 KiB-capable, and sends oversized-for-worker jobs directly to the existing trusted backend rather than stranding them. Real remote verification used 77,184 bytes of timing for 400 words: fresh drafting, updated-worker drafting and cached drafting all returned the same 80 punctuated rows.
+Gold separates full transcript-bearing lease responses (16 MiB) from enhancement/registration control JSON (64 KiB), enforcing both declared and streamed byte counts. Workers advertise `maxLeaseBytes`; the coordinator checks the exact UTF-8 lease envelope and only assigns jobs that fit the worker's advertised limit. Workers that don't advertise a limit are treated as 64 KiB-capable.
 
 Acceptance includes real reconstructed-editor inference with only Gold and Helper installed: both native WAVs matched the 90/10 blend sample-for-sample, Original restoration was byte-exact, 100% stayed unapplied until confirmation, cancellation retained the previous mix, and disabling the feature removed a pending warning. Re-enabling reused the cached pair at 90%. The subsequent Helper 1.0.285 warning-component browser check verified task-scoped approval, actual reload persistence, repeated Original-to-100% transitions without another warning, and a fresh warning for a different task; cancellation and stale-dialog regressions also passed. Earlier real remote-swarm checks covered matching GPU output, native playback, S splitting, upload-free cache reuse, bounded missing-worker failure and local-GPU admission without upload.
 
@@ -862,7 +770,7 @@ After the one-time download and successful current-bundle test, subsequent Local
 
 This PC transcription does not upload task audio. Remote transcription explicitly uploads Original audio to the configured compatible server; enabling LLM refinement sends draft content to the configured text provider. Remote ZipEnhancer is a separate explicit choice. Unsupported local hardware remains an error, not permission to switch providers. Enhancement strength, source mixing and segmentation hotkeys are unchanged.
 
-Runtime and model identities are pinned together in `model-release.json`, which `make_e2e_tag_release.py` generates from the sealed export; never hand-edit it. The matching static model server is required for installation, not subsequent Local inference. The [coordinated remote-release guide](deploy/inference-release/README.md) and `prepare:inference-release` concern static hosting and backend/coordinator deployment evidence. An extension build alone neither publishes a model server nor proves model quality.
+Runtime and model identities are pinned together in `model-release.json`, which `make_e2e_tag_release.py` generates from the sealed export; never hand-edit it. The matching [static model host](deploy/inference-release/README.md) is required for installation, not subsequent Local inference. An extension build alone neither publishes a model server nor proves model quality.
 
 ### Three or more speakers
 
