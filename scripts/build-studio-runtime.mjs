@@ -33,9 +33,9 @@ for (const name of zipWebGpuAssets) {
 // Transcription Studio hosts this page in WebView2 and maps lane audio to the https://studio-audio.example virtual host.
 // A fixed public key (not the store extension's) pins the id lpheeelinpiegglaogcfhnenmjiebadd, so the origin owning
 // the cached model bundle survives install-path changes. Unpacked loading needs no private key; none is kept.
-const BACKEND_EXTENSION_KEY = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA8/EczXM+oDWjjP2AbSlWFre68CfcO9m0I/B4NWefskYGYTxxG5U1uXT9cYwKy+G9ggzUUbJSU5wLxOUkxP4B1Wao7amYn1T4/DUXGp+/FvWf/oheaH93b5n+3vgHQGG4ycmVBnN7h909YHwtcYsqrRKud/thsEz385m+ODlkTKzNSVpXGkQxxBx8KnM7BMubXpsqTX37TLWrRvfmZ2ElwjZuvg86P56R1RiG+AuLW1GnVCA952Rpach2UblgYxLWv97ugqdf146HQSrDYvyX9DyrBcIIu5yqY6vZBCB+zstiyQK8JASlsagws8yOkIWIaIKB3I1pGQloHIIO3kNMtQIDAQAB';
-await writeFile(path.join(destination, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'Babel trusted e2e-tag runtime', version,
-  key: BACKEND_EXTENSION_KEY,
+const STUDIO_EXTENSION_KEY = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA8/EczXM+oDWjjP2AbSlWFre68CfcO9m0I/B4NWefskYBTxxG5U1uXT9cYwKy+G9ggzUUbJSU5wLxOUkxP4B1Wao7amYn1T4/DUXGp+/FvWf/oheaH93b5n+3vgHQGG4ycmVBnN7h909YHwtcYsqrRKud/thsEz385m+ODlkTKzNSVpXGkQxxBx8KnM7BMubXpsqTX37TLWrRvfmZ2ElwjZuvg86P56R1RiG+AuLW1GnVCA952Rpach2UblgYxLWv97ugqdf146HQSrDYvyX9DyrBcIIu5yqY6vZBCB+zstiyQK8JASlsagws8yOkIWIaIKB3I1pGQloHIIO3kNMtQIDAQAB';
+await writeFile(path.join(destination, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'Babel Studio inference runtime', version,
+  key: STUDIO_EXTENSION_KEY,
   permissions: ['storage', 'unlimitedStorage'],
   host_permissions: ['https://reviewgen.ovh/*', 'http://127.0.0.1/*', 'http://localhost/*', 'https://studio-audio.example/*'],
   background: { service_worker: 'background.js' },
@@ -52,9 +52,4 @@ await mkdir(path.join(destination, 'dist/vendor/ort-lfm3'), { recursive: true })
 for (const { name, sourcePath } of ortLfm3RuntimeAssets) {
   await copyFile(sourcePath, path.join(destination, 'dist/vendor/ort-lfm3', name));
 }
-await copyFile(path.join(root, 'model-release.json'), path.join(root, '.artifacts/inference-backend/model-release.json'));
-await copyFile(path.join(root, 'scripts/inference-backend-worker.mjs'), path.join(root, '.artifacts/inference-backend/worker.mjs'));
-// The server imports the shared lane limits/errors from @nominy/babel-inference-core; bundle them into server.mjs.
-await build({ entryPoints: [path.join(root, 'scripts/inference-backend-server.mjs')], outfile: path.join(root, '.artifacts/inference-backend/server.mjs'),
-  bundle: true, platform: 'node', format: 'esm', target: 'node20' });
-console.log(`Trusted backend runtime: ${destination}`);
+console.log(`Transcription Studio runtime: ${destination}`);

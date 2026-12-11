@@ -396,7 +396,7 @@ test('transcript redraw cannot invalidate a running shared timing request', asyn
 test('shared timing reports the server cause after retries rather than a generic task error', async () => {
   const settings: ExtensionSettings = { ...DEFAULT_SETTINGS, executionLocation: 'remote', l0CustomBaseUrl: 'https://gpu.example' };
   const timers: Array<() => void> = [];
-  const failure = new Error('L0 transcription failed: trusted backend unavailable');
+  const failure = new Error('L0 transcription failed: no compatible volunteer available');
   const service = new L0TimingService(dependencies({
     getSettings: async () => settings,
     schedule: callback => timers.push(callback),

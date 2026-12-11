@@ -17,7 +17,7 @@ async function sourceFixture(t: TestContext) {
     'tsconfig.json': '{}',
     'scripts/build-cache.mjs': 'export {};', 'scripts/inference-runtime-build.mjs': 'export {};',
     'scripts/e2e-tag-parity.ts': 'export {};',
-    'scripts/build-inference-backend.mjs': 'export {};',
+    'scripts/build-studio-runtime.mjs': 'export {};',
     'scripts/inference-source-identity.mjs': await readFile(new URL('../scripts/inference-source-identity.mjs', import.meta.url), 'utf8')
   };
   for (const name of ['babel-babel-runtime', 'babel-extension-frontend', 'babel-inference-core', 'babel-ort-webgpu', 'babel-lfm3', 'babel-zipenhancer', 'babel-inference-runtime']) {

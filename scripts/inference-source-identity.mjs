@@ -9,7 +9,7 @@ const packages = ['@nominy/babel-babel-runtime', '@nominy/babel-extension-fronte
   '@nominy/babel-ort-webgpu', '@nominy/babel-lfm3', '@nominy/babel-zipenhancer', '@nominy/babel-inference-runtime'];
 const buildFiles = ['package.json', 'package-lock.json', 'tsconfig.json', 'esbuild.config.mjs', 'scripts/build-cache.mjs',
   'scripts/inference-runtime-build.mjs',
-  'scripts/build-inference-backend.mjs', 'scripts/inference-source-identity.mjs', 'scripts/e2e-tag-parity.ts'];
+  'scripts/build-studio-runtime.mjs', 'scripts/inference-source-identity.mjs', 'scripts/e2e-tag-parity.ts'];
 const digest = value => createHash('sha256').update(value).digest('hex');
 const canonical = value => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
   ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
