@@ -109,3 +109,70 @@ Why: README "Current Babel editor integration" — stale drafts must not apply.
 Guarded by:
 - `tests/transcript-dom.test.ts` — `contract C-EDIT-1: apply rejects ${boundary} changes atomically before any native callback` (one test per boundary)
 - `tests/transcript-dom.test.ts` — `contract C-EDIT-1: pending manual typing invalidates an older draft before the native model debounce`
+
+## C-D1-1 — Local Initial Fill does not fall back to a paid provider
+In the local-decisions build, a missing D1 workspace prevents Initial Fill even with an OpenRouter key saved. Only an approved local decision may supply a local draft.
+Guarded by:
+- `tests/local-decision-offline.test.ts` — `contract C-D1-1: a closed local decision workspace never spends the saved key or returns a paid draft`
+
+## C-PROOF-1 — Proofreading preserves generated row structure
+The optional pass runs on generated rows before native replacement. It preserves their identities, speakers, order and times. Unknown, duplicated, structurally invalid and excessively rewritten patches are discarded. Untimed lanes are restored separately after proofreading. The underlying text decoder and timing records are unchanged.
+
+- `tests/draft-proofreading.test.ts` — `contract C-PROOF-1: checking a draft preserves row identity, order and timings and accepts only unique safe edits`
+
+## C-PROOF-2 — Paid proofreading requires an explicit selection
+A saved key alone never enables proofreading. The Hydrogen pass requires the standard build, separate consent, audio enabled, a key and current original audio. Local checks never call a paid provider. Cancelled or stale drafts cannot apply their late results.
+
+- `tests/draft-proofreading.test.ts` — `contract C-PROOF-2: no paid check without separate consent, original audio and a current uncancelled task`
+- `tests/e2e/l0.spec.mjs` — `one-click proofreading refuses a late result when disabled during the request`
+
+## C-PROOF-3 — Shared proofreading budget
+Paid proofreading reserves the estimated upper cost before dispatch against a $0.50 per-task limit shared by both modes in the same browser profile. A missing charge or interrupted call leaves the reservation in place.
+
+- `tests/proof-panel.test.ts` — `contract C-PROOF-3: paid calls share one durable task budget and uncertain charges stay reserved`
+
+## C-PROOF-4 — Panel selection
+The optional panel sends isolated speaker clips with anonymous labels. The final pass listens to disputed rows and selects only a screened proposal. A missing vote can use exact high-confidence agreement from both specialists.
+
+- `tests/proof-panel.test.ts` — `contract C-PROOF-4: panel replays isolated disputed rows and accepts only supported choices`
+- `tests/e2e/l0.spec.mjs` — `one-click proofreading panel listens again and inserts only a verified correction`
+
+## C-PROOF-5 — Isolated Hydrogen
+The isolated Hydrogen mode runs only the language specialist on each batch of isolated clips. It drops proposals below 85 confidence and applies the same structural checks before insertion.
+
+- `tests/proof-panel.test.ts` — `contract C-PROOF-5: isolated Hydrogen uses only the language pass and rejects uncertain corrections`
+- `tests/e2e/l0.spec.mjs` — `one-click proofreading isolated Hydrogen stops after the specialist and writes once`
+
+## C-PROOF-6 — Repeated English terms
+In the isolated modes, a spelling correction to one pre-tagged English term can carry to nearby exact repetitions in the same explanatory row. It stops at another annotation and leaves Russian inflections alone.
+
+- `tests/proof-panel.test.ts` — `contract C-PROOF-6: English spelling carries only to nearby exact echoes of an explained tagged term`
+
+## C-PROOF-7 — Listening cues
+After isolated proofreading, show up to three prioritized review timestamps on the original timeline. Language disagreements alone cannot change the text or expose transcript excerpts in the status message.
+
+- `tests/proof-panel.test.ts` — `contract C-PROOF-7: rank language disagreements without exposing or rewriting the draft`
+
+## C-PROOF-8 — Foreign phrase review
+The isolated review cues prioritize conflicting language tags on the same Latin word, non-English or unspecified language tags and multiword foreign speech. The cues never standardize spelling or tags across speakers.
+
+- `tests/proof-panel.test.ts` — `contract C-PROOF-8: prioritize ambiguous language tags and multiword phrases without global replacement`
+
+## C-PROOF-9 — Local QA checks
+Local proofreading corrects known spelling errors and capitalizes direct speech after a colon, including after an annotation. It can restore known phonetic English spellings inside an explicit EN span. It preserves annotations and leaves unmarked slang and ambiguous ASR guesses for audio review.
+
+- `tests/qa-proof.test.ts` — `contract C-PROOF-9: local checks respect annotations and distinguish tagged English from slang`
+
+## C-PROOF-10 — QA focus
+The optional QA pass checks the isolated draft against audio for recognition, language, direct speech and spelling errors. It uses the same task budget, checks consent before each upload and applies only unique, non-overlapping edits. If either pass fails, stop before insertion.
+
+- `tests/qa-proof.test.ts` — `contract C-PROOF-10: QA checks the isolated draft within one budget and handles interruptions`
+- `tests/qa-proof.test.ts` — `contract C-PROOF-10: QA requires unique safe spans and ignores filler edits`
+- `tests/e2e/l0.spec.mjs` — `one-click proofreading QA focus checks the first draft before one native write`
+
+## C-PROOF-11 — Required paid proofreading
+When a paid mode is selected, all required requests must succeed before Gold replaces any rows. Insufficient OpenRouter balance produces an explicit error. A failed request never inserts a raw, local or partial draft.
+
+- `tests/draft-proofreading.test.ts` — `contract C-PROOF-11: paid proofreading rejects insufficient balance even with partial data`
+- `tests/e2e/l0.spec.mjs` — `one-click proofreading stops before writing on HTTP 402 at QA pass 1`
+- `tests/e2e/l0.spec.mjs` — `one-click proofreading stops before writing on HTTP 402 at QA pass 2`

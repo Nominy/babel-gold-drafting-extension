@@ -581,6 +581,32 @@ test('stored keys never enable refinement and independent opt-in preserves prefe
   assert.equal(fields.disabled, true);
 });
 
+test('one-click proofreading is explicit, saves the key and cannot silently stack with polish', async t => {
+  const dom = createDom();
+  t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); });
+  const storage = installChromeStorage({});
+  await boot(unusedDependencies());
+  const document = dom.window.document;
+  const check = document.querySelector<HTMLSelectElement>('#draftProofreading')!;
+  const polish = document.querySelector<HTMLInputElement>('#llmRefinementEnabled')!;
+  const save = document.querySelector<HTMLButtonElement>('[data-role="save"]')!;
+  assert.equal(check.value, 'off');
+  check.value = 'hydrogen';
+  check.dispatchEvent(new dom.window.Event('change'));
+  assert.equal(document.querySelector<HTMLElement>('#draftKeyCard')!.hidden,false);
+  save.click();
+  await waitForImmediate();
+  assert.notEqual(storage.getStoredSettings()?.draftProofreading, 'hydrogen');
+  document.querySelector<HTMLInputElement>('#openRouterApiKey')!.value = 'test-key';
+  save.click();
+  await waitForImmediate();
+  assert.equal(storage.getStoredSettings()?.draftProofreading, 'hydrogen');
+  assert.equal(storage.getStoredSettings()?.llmRefinementEnabled, false);
+  polish.checked = true;
+  polish.dispatchEvent(new dom.window.Event('change'));
+  assert.equal(check.value, 'off');
+});
+
 test('new local defaults expose setup without network requests or untested readiness', async (t) => {
   const dom = createDom();
   t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); });

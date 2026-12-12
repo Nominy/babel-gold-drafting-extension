@@ -1,3 +1,4 @@
+import {D1_LOCAL_BUILD} from '@nominy/babel-lfm3/d1-channel';
 import {
   ERROR_TASK_PORT_NAME, ERROR_TASK_PROVIDER_TIMEOUT_MS, ErrorTaskError, isErrorLabelDraft, isErrorTaskRequest,
   type ErrorTaskRequest, type ErrorTaskResult, type ErrorTaskAlignResult, type ErrorTaskDraftResult,
@@ -30,13 +31,13 @@ export function createErrorTaskClient(connect: () => chrome.runtime.Port) {
       };
       const abort = () => {
         try { port.postMessage({ type: 'cancel', version: 1, requestId }); } catch { /* Port may already be closed. */ }
-        finish(new DOMException(request.operation === 'align' ? 'ASR alignment cancelled.'
+        finish(new DOMException(D1_LOCAL_BUILD?'Local inference cancelled.':request.operation === 'align' ? 'ASR alignment cancelled.'
           : 'Error-task request cancelled. A dispatched paid call may finish into the durable cache.', 'AbortError'));
       };
       const onDisconnect = () => {
         // Consume Chrome's lastError without forwarding its possibly sensitive text.
         void globalThis.chrome?.runtime?.lastError;
-        finish(new ErrorTaskError('transport-disconnected', request.operation === 'align' ? 'Gold Drafting disconnected. Reload the page and try again.'
+        finish(new ErrorTaskError('transport-disconnected', D1_LOCAL_BUILD||request.operation === 'align' ? 'Gold Drafting disconnected. Reload the page and try again.'
           : 'Gold disconnected. A dispatched paid outcome may be cached or uncertain; no automatic retry was made.'));
       };
       const onMessage = (raw: unknown) => {
@@ -48,6 +49,7 @@ export function createErrorTaskClient(connect: () => chrome.runtime.Port) {
               message.progress.completed !== 0 || message.progress.total !== 1) {
             finish(new ErrorTaskError('invalid-response', 'Gold returned invalid progress.')); return;
           }
+          if(D1_LOCAL_BUILD && request.operation==='draft'){clearTimeout(deadline);deadline=setTimeout(onTimeout,30_000);}
           try { options.onProgress?.(message.progress); } catch { /* A UI callback must not interrupt durable provider work. */ }
         } else if (message.type === 'error') {
           if (typeof message.error?.code !== 'string' || typeof message.error?.message !== 'string') {
@@ -57,7 +59,7 @@ export function createErrorTaskClient(connect: () => chrome.runtime.Port) {
         } else if (message.type === 'result') {
           const result = message.result;
           const receipt = result?.receipt;
-          const valid = (request.operation === 'draft' ? receipt?.provider === 'openrouter'
+          const valid = (request.operation === 'draft' ? receipt?.provider === (D1_LOCAL_BUILD?'local':'openrouter')
             : receipt?.provider === 'local' || receipt?.provider === 'remote') && typeof receipt.model === 'string' && Boolean(receipt.model.trim()) &&
             (request.operation === 'draft' ? 'draft' in result && isErrorLabelDraft(result.draft) :
               'words' in result && Array.isArray(result.words) && result.words.length > 0 && result.words.every((word, index, words) =>
@@ -68,11 +70,12 @@ export function createErrorTaskClient(connect: () => chrome.runtime.Port) {
           else finish(undefined, result);
         } else finish(new ErrorTaskError('invalid-response', 'Gold returned an unknown error-task response.'));
       };
-      const deadline = setTimeout(() => {
+      const onTimeout = () => {
         try { port.postMessage({ type: 'cancel', version: 1, requestId }); } catch { /* Port may already be closed. */ }
-        finish(new ErrorTaskError('transport-timeout', request.operation === 'align' ? 'Timestamps took too long. Try again.'
+        finish(new ErrorTaskError('transport-timeout', D1_LOCAL_BUILD?'Local inference stopped reporting progress.':request.operation === 'align' ? 'Timestamps took too long. Try again.'
           : 'Gold response timed out. The paid outcome may be cached or uncertain; no automatic retry was made.'));
-      }, ERROR_TASK_PROVIDER_TIMEOUT_MS + 30_000);
+      };
+      let deadline=setTimeout(onTimeout,ERROR_TASK_PROVIDER_TIMEOUT_MS + 30_000);
       port.onMessage.addListener(onMessage);
       port.onDisconnect.addListener(onDisconnect);
       options.signal?.addEventListener('abort', abort, { once: true });

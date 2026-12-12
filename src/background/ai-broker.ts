@@ -1,6 +1,8 @@
 import { getBackgroundVolunteerStatus } from './local-model-offscreen';
 import './l0-timing-token';
 import './error-task-broker';
+import './draft-proofreading';
+import './edit-analytics';
 import { createCommunityCenter } from './community-center';
 import { isCommunityEnvelope, parseCommunityRequest, type CommunityFailureResponse } from '../core/community-protocol';
 import {

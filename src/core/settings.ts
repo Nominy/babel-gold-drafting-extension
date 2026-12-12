@@ -152,6 +152,9 @@ export function normalizeSettings(input: unknown): ExtensionSettings {
     l0CustomBaseUrl,
     remoteInferenceApiKey,
     llmRefinementEnabled,
+    ...(!llmRefinementEnabled && (raw.draftProofreading === 'local' || raw.draftProofreading === 'hydrogen' ||
+      raw.draftProofreading === 'isolated' || raw.draftProofreading === 'panel' || raw.draftProofreading === 'qa')
+      ? { draftProofreading: raw.draftProofreading } : {}),
     audioInputEnabled,
     audioEnhancementBackend,
     audioEnhancementBaseUrl,

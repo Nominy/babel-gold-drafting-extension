@@ -782,6 +782,13 @@ export class L0TimingService {
    * Reposts the completed playback update for the current Babel review action.
    * Memory only: a replay never looks up, captures, or starts inference.
    */
+  proofTracks(job: TranscriptJob) {
+    const taskId = buildCanonicalTaskIdentity(job);
+    if (!this.isTaskCurrent(taskId)) return [];
+    if (this.draftTiming?.taskId === taskId) return this.draftTiming.tracks;
+    return this.playbackTiming?.taskId === taskId ? this.playbackTiming.message.tracks : [];
+  }
+
   replayTiming(reviewActionId: string): boolean {
     const playback = this.playbackTiming;
     if (!playback) return false;
@@ -866,6 +873,10 @@ export function enableL0TimingAudioCapture(): void {
 }
 
 let activeTimingService: L0TimingService | null = null;
+
+export function currentProofTracks(job: TranscriptJob) {
+  return activeTimingService?.proofTracks(job) ?? [];
+}
 
 export function getCurrentL0TimingGeneration(): number {
   if (!activeTimingService) throw new Error('Timestamps aren’t ready. Reload the page.');

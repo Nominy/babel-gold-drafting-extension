@@ -1,3 +1,4 @@
+import {D1_LOCAL_BUILD,requestD1} from '@nominy/babel-lfm3/d1-channel';
 import { loadSettings } from '../core/settings';
 import {
   ERROR_TASK_PORT_NAME, ERROR_TASK_MAX_AUDIO_BYTES, ERROR_TASK_PROVIDER_TIMEOUT_MS, ERROR_TASK_CATEGORY_KEYS, ERROR_TASK_CATEGORY_GROUPS,
@@ -13,6 +14,7 @@ import { ERROR_TASK_LOCAL_MODEL, snapshotErrorTaskAsrSettings, transcribeErrorTa
 import { createMaiResultStore, type MaiStore } from './mai-store';
 
 export const ERROR_TASK_CLEF_MODEL = 'cloudflare/clef-omni';
+const D1_MODEL='LiquidAI/d1-Omni-2B-ONNX@1b702520';
 const SCHEMA_VERSION = 'error-task-choices-v1';
 const CATEGORY_CRITERIA: Record<string, string> = {
   hard_to_hear: 'Audio is too unclear to determine what was said.',
@@ -266,6 +268,20 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
       } finally { clearInterval(heartbeat); }
     }
     publish('cache');
+    if(D1_LOCAL_BUILD){
+      const saved=await deps.store.get<ErrorTaskResult>(key);
+      if(saved && 'draft' in saved && isErrorLabelDraft(saved.draft) && saved.receipt.model===D1_MODEL && saved.receipt.provider==='local')return saved;
+      const body=buildErrorTaskDraftBody(request.comparison!,request.audio);
+      flight.controller.signal.throwIfAborted();publish('waiting-local');
+      const heartbeat=setInterval(()=>{publish('waiting-local');void deps.keepAlive?.().catch(()=>undefined);},5000);
+      try{
+        const reply=await requestD1({kind:'gold',id:request.identity.diffId,wav:request.audio.wavBase64,state:[body.state[0],body.state[2]],questions:body.questions},flight.controller.signal);
+        const answers=Object.fromEntries(Object.entries(reply.choices??{}).map(([id,choice])=>[id,{type:'choice',choice}]));
+        const result={draft:parseErrorTaskDraftResponse({answers}),receipt:{provider:'local' as const,model:D1_MODEL,cost:0}};
+        flight.controller.signal.throwIfAborted();publish('persisting');await deps.store.set(key,result);return result;
+      }catch(e){throw new ErrorTaskError('local-decision-failed',e instanceof Error?e.message:'Local D1 failed. Nothing was applied.');}
+      finally{clearInterval(heartbeat);}
+    }
     let record = await deps.store.get<Checkpoint>(key);
     if (record && record.status !== 'completed' && record.status !== 'not-dispatched') {
       if (record.status === 'rejected') throw new ErrorTaskError('provider-rejected', `The previous provider request was rejected (HTTP ${record.httpStatus}). No automatic paid retry is permitted.`);
@@ -353,11 +369,12 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
       if (options.signal?.aborted) throw new ErrorTaskError('cancelled', 'Cancelled.');
       options.onProgress?.({ phase: 'validating', elapsedMs: 0, completed: 0, total: 1, providerStreaming: false });
       const asrSettings = request.operation === 'align' ? snapshotErrorTaskAsrSettings(await deps.loadSettings()) : null;
+      if(D1_LOCAL_BUILD && asrSettings && asrSettings.executionLocation!=='local')throw new ErrorTaskError('local-asr-required','Local decisions require Run on: This PC for alignment. No audio was uploaded.');
       const audio = await validateErrorTaskWav(request.audio);
       const decisionSchema = request.operation === 'draft'
         ? buildErrorTaskDraftBody(request.comparison!, { ...request.audio, wavBase64: '' }) : null;
-      const model = decisionSchema?.model ?? (asrSettings!.executionLocation === 'local' ? ERROR_TASK_LOCAL_MODEL : 'remote-e2e');
-      const schema = request.operation === 'align' ? 'error-task-asr-v1' : SCHEMA_VERSION;
+      const model = decisionSchema ? (D1_LOCAL_BUILD ? D1_MODEL : decisionSchema.model) : (asrSettings!.executionLocation === 'local' ? ERROR_TASK_LOCAL_MODEL : 'remote-e2e');
+      const schema = request.operation === 'align' ? 'error-task-asr-v1' : D1_LOCAL_BUILD?'error-task-d1-tiles-v1':SCHEMA_VERSION;
       const signature = JSON.stringify([schema, decisionSchema, model,
         ...(asrSettings ? [asrSettings.executionLocation, asrSettings.l0CustomBaseUrl, asrSettings.remoteInferenceApiKey] : []),
         request.identity.reviewActionId, request.identity.diffId,
@@ -393,8 +410,8 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
       }
       const cancelled = Promise.withResolvers<never>();
       const abort = () => {
-        if (request.operation === 'align' && ![...flight.subscribers].some(({ signal }) => !signal?.aborted)) flight.controller.abort();
-        cancelled.reject(new ErrorTaskError('cancelled', request.operation === 'align'
+        if ((D1_LOCAL_BUILD||request.operation === 'align') && ![...flight.subscribers].some(({ signal }) => !signal?.aborted)) flight.controller.abort();
+        cancelled.reject(new ErrorTaskError('cancelled', D1_LOCAL_BUILD?'Local inference cancelled.':request.operation === 'align'
           ? 'ASR alignment cancelled.' : 'Request cancelled; a dispatched paid result will be retained but not applied.'));
       };
       options.signal?.addEventListener('abort', abort, { once: true });
@@ -407,7 +424,7 @@ export function createErrorTaskBroker(deps: ErrorTaskBrokerDependencies) {
         flight.subscribers.delete(subscriber);
         options.signal?.removeEventListener('abort', abort);
         if (options.onProgress) flight.listeners.delete(options.onProgress);
-        if (request.operation === 'align' && ![...flight.subscribers].some(({ signal }) => !signal?.aborted)) flight.controller.abort();
+        if ((D1_LOCAL_BUILD||request.operation === 'align') && ![...flight.subscribers].some(({ signal }) => !signal?.aborted)) flight.controller.abort();
       }
     } catch (error) {
       if (error instanceof ErrorTaskError) throw error;

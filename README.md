@@ -1,5 +1,24 @@
 # Babel Gold Drafting Extension
 
+## Proofread before inserting
+
+In Gold options, choose **Proofread before inserting**, save, then reload the task. Click **Gold Draft** once. The check runs on the generated Russian draft before Helper replaces the transcript. It works with This PC and Remote GPU. It is off by default. Selecting the older **Polish drafts with AI** switches this check off.
+
+- **Local** capitalizes clear direct speech after a colon, corrects common misspellings including forms of `кринжевый`, restores known English spellings inside explicit EN tags and repairs duplicate opening tags or truncated closing brackets when the result balances. No proofreading data leaves the browser.
+- **Hydrogen Medium** adds a paid OpenRouter request on each draft. Save your OpenRouter key and enable **Include audio**. The standard build sends a mixed 16 kHz WAV of the original tracks, the generated draft and the current transcript on those lanes to `google/gemini-4-hydrogen` (Flex, medium). Speaker labels and row numbers replace native identifiers. Transcript contents and voices can still identify people. Use this only when authorized to share that data. The separate AI polish model settings do not control this pass.
+
+- **Hydrogen Medium · isolated speakers** runs one paid pass for Russian conversation. Enable **Include audio** and save your OpenRouter key. Gold assembles original clips one speaker at a time, gives Hydrogen the draft and both the word-timing and original transcripts, and checks proposed edits locally. Ordinary word changes need higher confidence than language switches. Gold also checks long repetitions against the original transcript and can reuse a corrected English spelling for nearby exact repetitions in the same explanation.
+- **QA focus · two passes on isolated speakers** is recommended for the QA issues in Russian conversations. Enable **Include audio** and save your OpenRouter key. Hydrogen first runs the isolated check above. It listens again with the resulting draft and both ASR transcripts to flag obvious mishearings, language switches and missing tags, capitalization of direct speech and spelling. Gold checks each proposed phrase against the draft and inserts once. Both passes must succeed before insertion. On 36 reviews, this averaged $0.061 and 48 seconds of provider time. Check foreign speech manually, especially brief switches and names.
+- **Gemini panel** runs that language specialist, a separate Gemini 3.8 Flash speech check and a Gemini 4 Neon vote on disputed clips. Ordinary Russian word changes need support from the language specialist. Lower-confidence changes need agreement from both specialists. The panel takes longer and had slightly higher WER in the [36-review comparison](PROOFREADING.md).
+
+Isolated modes can show up to three timestamps to check after insertion. Listen for possible omissions, broken tags, or disagreements about foreign spelling. Gold prioritizes multiword foreign phrases, non-English or unspecified language tags and Latin words that appear with different tags. A name or an ordinary Russian loanword can also trigger a hint. The list is selective and leaves the text untouched.
+
+Isolated modes use Google models via OpenRouter. Each sends only the relevant speaker clips with anonymous row and speaker labels. Voice and text can still identify people. Gold splits long requests between rows. If a paid pass fails, audio is unavailable or the task budget is exhausted, Gold stops before insertion and leaves the transcript unchanged. OpenRouter HTTP 402 displays an insufficient balance error. Add credits and click Gold Draft again. Mixed audio has a separate duration and request-size limit. Paid calls never retry automatically. Gold reserves estimated upper costs before sending against a shared $0.50 proofreading budget per task in this browser profile. Unknown charges keep the reservation. Clearing extension storage removes the ledger.
+
+Run Gold Draft before manual editing because another click replaces the transcript. A changed task, transcript or relevant setting stops insertion. Review the result before submitting, especially names, borrowings, short replies and foreign speech. The isolated modes show timestamps for a few possible omissions or language and markup issues when detected. These checks cannot identify every mistake.
+
+To replay previously cached model corrections offline, run `node --import tsx scripts/evaluate-draft-proofreading.mjs <review-directory>` against a review folder containing reviews.json, l0rep files, bench/lib.mjs and bench/cache/audio.hydrogenMed files. This measures the current patch filters on cached responses. It does not evaluate new provider responses.
+
 ## Install and build
 
 Requires Node.js 22.14+, the shared platform at `../../shared/babel-extension-platform` and the inference
@@ -836,6 +855,8 @@ category. Validated probabilities use a 0.5 yes threshold, native category order
 and the native maximum-two/pairing restrictions. A missing category decision or
 malformed output is reported, not replaced with a guessed answer. Notes and
 “Other issues” are never requested, sent, or filled.
+
+In the separate [local-decisions build](../../README.md#experimental-on-device-decision-models), Initial Fill sends the complete guide, selected comparison, ASR excerpt and aligned waveform to the extension's own D1 WebGPU workspace instead. Keep its options tab open. Inspect and approve the choices there before native fields can be filled; unresolved answers stop the fill. Local receipts use a separate model and cache identity. There is no OpenRouter fallback, and remote alignment is refused. This build does not change unrelated free-form drafting providers.
 
 Each explicit **Initial fill** loads the current native project's complete style
 guide from the same document list and document-body APIs used by **Docs**.
