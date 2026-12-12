@@ -1,4 +1,4 @@
-import { rm } from 'node:fs/promises';
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildExtension, defineExtensionBuild } from '@nominy/babel-extension-build';
@@ -14,6 +14,8 @@ const watch = process.argv.includes('--watch');
 // inputs. Release builds (the default: CI, packaging) verify every input and omit source maps.
 const dev = watch || process.argv.includes('--dev');
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
+const localDecisions=process.argv.includes('--local-decisions');
+const outputRoot=localDecisions?path.join(rootDir,'build','local-decisions'):rootDir;
 const requestedDevModelUrl = process.env.BABEL_DEV_LOCAL_MODEL_URL?.trim();
 let devModelUrl = '';
 if (requestedDevModelUrl) {
@@ -28,12 +30,12 @@ if (requestedDevModelUrl) {
   }
   devModelUrl = url.toString().replace(/\/+$/, '');
 }
-const ortRuntimeOutputDir = path.join(rootDir, 'dist/vendor/ort');
-const zipModelOutputDir = path.join(rootDir, 'dist/models');
+const ortRuntimeOutputDir = path.join(outputRoot, 'dist/vendor/ort');
+const zipModelOutputDir = path.join(outputRoot, 'dist/models');
 const offscreenPageSourcePath = path.join(rootDir, 'src/offscreen/offscreen.html');
-const offscreenPageOutputPath = path.join(rootDir, 'offscreen.html');
+const offscreenPageOutputPath = path.join(outputRoot, 'offscreen.html');
 // The LFM3 text decoder's ORT 1.30 native-WebGPU loader/WASM pair, kept apart from the 1.29 JSEP pair.
-const ortLfm3RuntimeOutputDir = path.join(rootDir, 'dist/vendor/ort-lfm3');
+const ortLfm3RuntimeOutputDir = path.join(outputRoot, 'dist/vendor/ort-lfm3');
 
 async function prepareExtensionAssets() {
   const inputs = dev ? await openBuildCache(rootDir) : uncachedBuildInputs;
@@ -43,7 +45,7 @@ async function prepareExtensionAssets() {
     pruneDirectory(ortLfm3RuntimeOutputDir, ortLfm3RuntimeAssetNames),
     pruneDirectory(zipModelOutputDir, zipWebGpuAssets),
     ...['workers/zipenhancer-wasm.js', 'workers/zipenhancer-wasm.js.map']
-      .map(name => rm(path.join(rootDir, 'dist', name), { force: true }))
+      .map(name => rm(path.join(outputRoot, 'dist', name), { force: true }))
   ]);
   await Promise.all([
     inputs.copy(offscreenPageSourcePath, offscreenPageOutputPath),
@@ -57,6 +59,15 @@ async function prepareExtensionAssets() {
       inputs.copy(sourcePath, path.join(ortLfm3RuntimeOutputDir, name))
     )
   ]);
+  if(localDecisions){
+    const {buildD1Workspace}=await import('@nominy/babel-lfm3/build-d1-workspace');
+    await mkdir(outputRoot,{recursive:true});
+    const manifest=JSON.parse(await readFile(path.join(rootDir,'manifest.json'),'utf8'));
+    manifest.name+=' (Local D1 Decisions)';manifest.options_page='dist/d1/index.html';
+    await writeFile(path.join(outputRoot,'manifest.json'),JSON.stringify(manifest,null,2));
+    await Promise.all(['icons','options.html','LICENSE','COPYING.LGPLv2.1'].map(name=>cp(path.join(rootDir,name),path.join(outputRoot,name),{recursive:true})));
+    await buildD1Workspace(outputRoot,path.join(rootDir,'src/local/decision-page.ts'));
+  }
   await inputs.save();
 }
 
@@ -73,6 +84,7 @@ const config = defineExtensionBuild({
     external: inferenceRuntimeBuildOptions.external,
     inject: [path.join(rootDir, 'scripts/inference-source-identity.mjs')],
     define: { ...inferenceRuntimeBuildOptions.define, __BABEL_DEV_LOCAL_MODEL_URL__: JSON.stringify(devModelUrl),
+      __BABEL_LOCAL_D1__: JSON.stringify(localDecisions),
       __BABEL_PRIVATE_VALIDATION_BUILD__: JSON.stringify(dev) },
     format: 'iife',
     logLevel: 'info'
@@ -106,7 +118,7 @@ const config = defineExtensionBuild({
       entryPoints: ['src/workers/audio-enhancement.ts'],
       outfile: 'dist/workers/audio-enhancement.js'
     }
-  ],
+  ].map(task=>({...task,outfile:path.resolve(outputRoot,task.outfile)})),
   watchMessage: 'Watching gold drafting extension bundles...'
 });
 

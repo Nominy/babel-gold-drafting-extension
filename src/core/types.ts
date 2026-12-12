@@ -15,6 +15,8 @@ export interface ExtensionSettings {
   l0CustomBaseUrl: string;
   remoteInferenceApiKey: string;
   llmRefinementEnabled: boolean;
+  /** Optional, independent proofreading of generated rows before the first editor write. */
+  draftProofreading?: 'local' | 'hydrogen' | 'isolated' | 'panel' | 'qa';
   audioInputEnabled: boolean;
   audioEnhancementBackend: 'auto' | 'swarm';
   audioEnhancementBaseUrl: string;

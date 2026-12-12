@@ -60,17 +60,29 @@
 </select>
 <p id="multi-speaker-drafts-description" class="bui-hint">The timestamp model listens to a speaker and one other. With three or more speakers, each speaker is timed alone, or against whoever else is loudest at each moment. Off: no timestamps or Draft for these tasks.</p>
 </div>
+<div class="bui-card">
+<label for="draftProofreading" class="bui-label">Proofread before inserting</label>
+<select id="draftProofreading" class="bui-select" aria-describedby="proofreading-help">
+  <option value="off">Off</option>
+  <option value="local">Local · quotes and spelling</option>
+  <option value="qa">QA focus · two passes on isolated speakers</option>
+  <option value="isolated">Hydrogen Medium · isolated speakers</option>
+  <option value="hydrogen">Hydrogen Medium · mixed audio and text</option>
+  <option value="panel">Gemini panel · isolated speaker audio and text</option>
+</select>
+<p id="proofreading-help" class="bui-hint">QA focus checks language switches and listens again for clear recognition errors, foreign words and tags, direct speech and spelling. Gold Draft inserts one draft after all selected passes succeed. If a pass fails or funds are insufficient, the transcript stays unchanged. Paid modes send the draft, current transcript and original audio to Google via OpenRouter using your key. Isolated modes include word-timing transcripts. The Gemini panel adds a speech specialist and a vote on disputed lines. Allow several minutes. Paid modes share a $0.50 proofreading budget per task in this browser profile. Choose one mode or AI polish below.</p>
+</div>
 <label class="checkbox-row bui-label bui-card bui-setting-toggle" for="llmRefinementEnabled">
 <input id="llmRefinementEnabled" name="llmRefinementEnabled" type="checkbox" class="bui-checkbox">
 <span>Polish drafts with AI</span>
 </label>
 <p class="bui-hint">Sends drafts to OpenRouter. Paid with your API key.</p>
-<fieldset data-role="llm-settings" class="bui-stack bui-card" hidden disabled>
-<legend class="bui-label">AI polish</legend>
-<div class="bui-card">
+<div id="draftKeyCard" class="bui-card" hidden>
 <label for="openRouterApiKey" class="bui-label">OpenRouter API key</label>
 <input id="openRouterApiKey" name="openRouterApiKey" type="password" autocomplete="off" placeholder="sk-or-..." class="bui-input">
 </div>
+<fieldset data-role="llm-settings" class="bui-stack bui-card" hidden disabled>
+<legend class="bui-label">AI polish</legend>
 <div class="bui-card">
 <label for="backendBaseUrl" class="bui-label">Server address</label>
 <input id="backendBaseUrl" name="backendBaseUrl" class="bui-input">
@@ -100,14 +112,14 @@
           <option value="xhigh">Extra high</option>
         </select>
 </div>
-<label class="checkbox-row bui-label bui-card bui-setting-toggle" for="audioInputEnabled">
+</fieldset>
+<label id="draftAudioCard" class="checkbox-row bui-label bui-card bui-setting-toggle" for="audioInputEnabled" hidden>
           <input id="audioInputEnabled" name="audioInputEnabled" type="checkbox" class="bui-checkbox">
           <span>
             Include audio
             <span class="field-help bui-hint">Uploads task audio too.</span>
           </span>
         </label>
-</fieldset>
 <div class="bui-card">
 <label for="aiBrokerProvider" class="bui-label">AI for Babel Helper</label>
 <select id="aiBrokerProvider" name="aiBrokerProvider" class="bui-select">

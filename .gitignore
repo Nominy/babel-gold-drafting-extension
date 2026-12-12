@@ -3,6 +3,7 @@ node_modules/
 .env.*
 !.env.cws.example
 dist/
+build/
 babel-gold-drafting-extension/
 .artifacts/
 dist.zip

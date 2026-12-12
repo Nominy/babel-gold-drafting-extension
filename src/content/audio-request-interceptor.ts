@@ -2,6 +2,7 @@ import { readBabelEditorState } from '@nominy/babel-babel-runtime';
 import { registerTranscriptBridge } from './transcript-bridge';
 import { registerErrorTaskNativeBridge } from './error-task-native';
 import { registerNativeAnnouncementBridge } from './update-announcement-native';
+import { registerEditAnalyticsNativeBridge } from './edit-analytics-native';
 import {
   AUDIO_ENABLE_CAPTURE_MESSAGE_TYPE,
   AUDIO_FLUSH_COMPLETE_MESSAGE_TYPE,
@@ -23,6 +24,7 @@ import { isLikelyAudioSource } from '../core/audio-url';
 registerTranscriptBridge();
 registerErrorTaskNativeBridge();
 registerNativeAnnouncementBridge();
+registerEditAnalyticsNativeBridge();
 
 declare global {
   interface Window {

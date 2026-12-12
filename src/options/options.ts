@@ -1,3 +1,4 @@
+import { D1_LOCAL_BUILD } from '@nominy/babel-lfm3/d1-channel';
 import { ensureUiStyles, confirmDialog } from '@nominy/babel-extension-frontend';
 import {
   LOCAL_MODEL_BASE_URL,
@@ -71,6 +72,12 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
   const localModelSetup = requireElement<HTMLElement>('[data-role="local-model-setup"]');
   const llmSettings = requireElement<HTMLFieldSetElement>('[data-role="llm-settings"]');
   const llmRefinementEnabledInput = requireElement<HTMLInputElement>('#llmRefinementEnabled');
+  const proof = requireElement<HTMLSelectElement>('#draftProofreading');
+  const paidModes = ['hydrogen','isolated','panel','qa'];
+  const paidProof = () => paidModes.includes(proof.value);
+  if (D1_LOCAL_BUILD) for (const value of paidModes) {
+    proof.querySelector<HTMLOptionElement>('option[value="' + value + '"]')!.disabled = true;
+  }
   const showsLocalModels = (): boolean => executionLocationSelect.value === 'local';
   const backendBaseUrlInput = requireElement<HTMLInputElement>('#backendBaseUrl');
   const openRouterApiKeyInput = requireElement<HTMLInputElement>('#openRouterApiKey');
@@ -193,6 +200,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     l0CustomBaseUrlInput.value = settings.l0CustomBaseUrl;
     remoteInferenceApiKeyInput.value = settings.remoteInferenceApiKey;
     llmRefinementEnabledInput.checked = settings.llmRefinementEnabled;
+    proof.value = settings.draftProofreading ?? 'off';
     audioInputEnabledInput.checked = settings.audioInputEnabled;
     audioEnhancementBackendSelect.value = settings.audioEnhancementBackend;
     audioEnhancementBaseUrlInput.value = settings.audioEnhancementBaseUrl;
@@ -261,6 +269,9 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
     remoteInferenceApiKeyInput.disabled = local;
     llmSettings.hidden = !llmRefinementEnabledInput.checked;
     llmSettings.disabled = !llmRefinementEnabledInput.checked;
+    const paid = llmRefinementEnabledInput.checked || paidProof();
+    requireElement<HTMLElement>('#draftKeyCard').hidden = !paid;
+    requireElement<HTMLElement>('#draftAudioCard').hidden = !paid;
     enhancementRemoteSettings.hidden = audioEnhancementBackendSelect.value !== 'swarm';
     audioEnhancementBaseUrlInput.disabled = enhancementRemoteSettings.hidden;
     localModelSetup.hidden = !local;
@@ -289,7 +300,14 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
   await renderSettings();
   window.addEventListener('pagehide', () => stopVolunteerStatus(), { once: true });
   executionLocationSelect.addEventListener('change', () => { void renderSettings(); });
-  llmRefinementEnabledInput.addEventListener('change', () => { void renderSettings(); });
+  llmRefinementEnabledInput.addEventListener('change', () => {
+    if (llmRefinementEnabledInput.checked) proof.value = 'off';
+    void renderSettings();
+  });
+  proof.addEventListener('change', () => {
+    if (proof.value !== 'off') llmRefinementEnabledInput.checked = false;
+    void renderSettings();
+  });
   audioEnhancementBackendSelect.addEventListener('change', () => { void renderSettings(); });
   localModelTestAudioInput.addEventListener('change', renderLocalModelControls);
   volunteerInferenceEnabledInput.addEventListener('change', () => { void refreshVolunteerStatus(); });
@@ -457,6 +475,7 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
       ...persistedSettings,
       executionLocation: showsLocalModels() ? 'local' : 'remote',
       llmRefinementEnabled: llmRefinementEnabledInput.checked,
+      draftProofreading: proof.value,
       backendBaseUrl: backendBaseUrlInput.value,
       openRouterApiKey: openRouterApiKeyInput.value,
       model: modelInput.value,
@@ -476,6 +495,9 @@ export async function boot(overrides: Partial<OptionsDependencies> = {}): Promis
       multiSpeakerDrafts: multiSpeakerDraftsSelect.value
     };
     const requestRemoteAccess = async (): Promise<void> => {
+      if (paidProof() && (!openRouterApiKeyInput.value.trim() || !audioInputEnabledInput.checked || D1_LOCAL_BUILD)) {
+        throw new Error('Paid proofreading requires an OpenRouter key, Include audio, and the standard Gold build.');
+      }
       if (settingsToSave.executionLocation === 'remote') {
         if (!settingsToSave.l0CustomBaseUrl) throw new Error('Enter a server address for Remote GPU.');
         await requestHostPermission(settingsToSave.l0CustomBaseUrl, 'draft on the remote GPU');

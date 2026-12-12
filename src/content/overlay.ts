@@ -1,5 +1,6 @@
 import { ensureUiStyles, themeRoot, applyComponent } from '@nominy/babel-extension-frontend';
 import { generateDraftStream } from '../core/backend-client';
+import { prepareProofreadDraft } from './draft-proofreading';
 import { generateL0Draft } from '../core/l0-client';
 import { prepareL0TimingTracks } from '../core/l0-timing-client';
 import { keepUntimedLaneRows, replaceTranscriptWithL0Rows, requireL0ReplacementConsumer } from '../core/l0-replacement-bridge';
@@ -14,7 +15,7 @@ import {
 } from '../core/overall-progress';
 import { applyDraftRows, buildCanonicalTaskIdentity, buildDiffPreviewItems, captureTranscriptJob, readTranscriptTaskIdentity, removeWordFinalEllipsis, restoreCapturedRows } from '../core/transcript';
 import {
-  captureCurrentOriginalAudio, generateCurrentLocalL0Draft, getCurrentL0TimingGeneration, isCurrentLocalDraftTextReady, waitForCurrentL0Timing,
+  captureCurrentOriginalAudio, currentProofTracks, generateCurrentLocalL0Draft, getCurrentL0TimingGeneration, isCurrentLocalDraftTextReady, waitForCurrentL0Timing,
   type DraftTextOptions
 } from './l0-timing-service';
 import {
@@ -960,6 +961,9 @@ export class DraftingOverlayController {
       saved.l0CustomBaseUrl !== settings.l0CustomBaseUrl ||
       (!isBrowserLocalMode(settings) && saved.remoteInferenceApiKey !== settings.remoteInferenceApiKey) ||
       saved.llmRefinementEnabled !== settings.llmRefinementEnabled ||
+      saved.draftProofreading !== settings.draftProofreading ||
+      (settings.draftProofreading && settings.draftProofreading !== 'local' && (saved.audioInputEnabled !== settings.audioInputEnabled ||
+        saved.openRouterApiKey !== settings.openRouterApiKey)) ||
       saved.multiSpeakerDrafts !== settings.multiSpeakerDrafts ||
       (timingGeneration !== undefined && getCurrentL0TimingGeneration() !== timingGeneration)) {
       throw new Error('Settings changed. Generate again.');
@@ -1012,9 +1016,27 @@ export class DraftingOverlayController {
     const drafted = llmText ? generated.rows
       : generated.rows.map((row) => ({ ...row, text: removeWordFinalEllipsis(row.text) }));
     // Only lanes whose Original audio was captured are timed and drafted (timing admits a missing peer).
-    const timedLanes = prepareL0TimingTracks(capturedJob, await captureCurrentOriginalAudio(),
-      { allowMissingPeer: true, multiPeer: multiPeerMode(settings) }).map((track) => track.lane);
-    const response = { ...generated, rows: keepUntimedLaneRows(drafted, capturedJob, timedLanes) };
+    const tracks = prepareL0TimingTracks(capturedJob, await captureCurrentOriginalAudio(),
+      { allowMissingPeer: true, multiPeer: multiPeerMode(settings) });
+    const timedLanes = tracks.map(track => track.lane);
+    let checked = { rows: drafted, note: '' };
+    if (settings.draftProofreading && !settings.llmRefinementEnabled) {
+      const checkCurrent = async () => {
+        await this.requireCurrentDraft(capturedJob, settings, timingGeneration);
+        const current = captureTranscriptJob();
+        if (!capturedJob.taskScoped || !current.taskScoped || current.readOnly || current.jobId !== capturedJob.jobId ||
+            JSON.stringify(current.rows) !== JSON.stringify(capturedJob.rows)) {
+          throw new Error('The transcript changed. Generate a new draft.');
+        }
+      };
+      await checkCurrent();
+      this.advanceDraft('drafting', 0.96, 'Proofreading draft');
+      checked = await prepareProofreadDraft(drafted, capturedJob.rows, tracks.map(t => t.audio.originalBlob),
+        settings, this.draftAbort!.signal, checkCurrent, undefined, undefined,
+        {jobId: capturedJob.jobId, lanes: timedLanes, timing: currentProofTracks(capturedJob)});
+      await checkCurrent();
+    }
+    const response = { ...generated, rows: keepUntimedLaneRows(checked.rows, capturedJob, timedLanes) };
     await this.requireCurrentDraft(capturedJob, settings, timingGeneration);
 
     this.advanceDraft('writing', 0, `Writing ${response.rows.length} segments`);
@@ -1062,7 +1084,7 @@ export class DraftingOverlayController {
         : '3+ speakers: each speaker is timed on their own.';
     const untimedNote = untimedSpeakersNote(capturedJob, timedLanes);
     this.setStatus((validationLabel ? `${validationLabel} ` : '') + (multiSpeakerNote ? `${multiSpeakerNote} ` : '') +
-      `Draft ready: ${created.length} segments.` + (untimedNote ? ` ${untimedNote}` : '') +
+      `Draft ready: ${created.length} segments.` + checked.note + (untimedNote ? ` ${untimedNote}` : '') +
       (settings.llmRefinementEnabled ? ' Refining next.' : ''));
     this.render();
     return populatedJob;

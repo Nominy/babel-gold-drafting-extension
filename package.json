@@ -1,12 +1,13 @@
 {
   "name": "babel-gold-drafting-extension",
-  "version": "0.4.17",
+  "version": "0.4.18",
   "private": true,
   "license": "Apache-2.0 AND LGPL-2.1-or-later",
   "type": "module",
   "scripts": {
     "build": "npm run build:core -- --dev && npm run sync:unpacked",
     "build:core": "node esbuild.config.mjs",
+    "build:local-decisions": "node esbuild.config.mjs --dev --local-decisions",
     "build:watch": "node esbuild.config.mjs --watch",
     "build:zip": "node scripts/pack.mjs",
     "sync:unpacked": "node scripts/sync-unpacked.mjs",

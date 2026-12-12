@@ -63,6 +63,181 @@ test.describe('Gold without Babel Helper', () => {
 test.describe('Gold and Helper Remote GPU integration', () => {
   test.use({ extensions: ['helper', 'gold'] });
 
+  test('one-click proofreading checks original audio before a single native replacement', async ({ page, context, babel }) => {
+    test.skip(babel.ai !== 'placeholder', 'Uses a simulated provider and fixture audio only.');
+    const requests = [];
+    await context.route('https://openrouter.ai/api/v1/chat/completions', async route => {
+      const body = route.request().postDataJSON();
+      requests.push(body);
+      const line = body.messages[1].content[0].text.split('\n').find(s => s.startsWith('R1 | '));
+      const text = line.split(' | ').slice(3).join(' ') + '!';
+      await route.fulfill({ json: { choices: [{ finish_reason:'stop', message:{
+        content:JSON.stringify({patches:[{row:'R1',text}]})
+      }}] } });
+    });
+    await configure(page, babel, {draftProofreading:'hydrogen',audioInputEnabled:true});
+    await page.evaluate(() => {
+      window.__proofWrites = [];
+      window.addEventListener('message', e => {
+        if (e.source === window && e.data?.type === 'babel-gold-drafting:l0-replace-request') window.__proofWrites.push(e.data.rows);
+      });
+    });
+    await page.locator(WAND).click();
+    await expect(page.locator(STATUS)).toContainText('Draft ready:', {timeout: 30000});
+    expect(requests).toHaveLength(1);
+    expect(requests[0].messages[1].content[1].input_audio.data.startsWith('UklG')).toBe(true);
+    await expect(page.locator(STATUS)).toContainText('Hydrogen changed 1 row.');
+    const writes = await page.evaluate(() => window.__proofWrites);
+    expect(writes).toHaveLength(1);
+    const corrected = writes[0].slice().sort((a,b)=>a.startSeconds-b.startSeconds || a.lane.localeCompare(b.lane))[0];
+    expect(corrected.text.endsWith('!')).toBe(true);
+    expect((await nativeAnnotations(page)).map(r=>r.content)).toContain(corrected.text);
+    await page.getByRole('button', { name: 'Close', exact: true }).click();
+    await saved(page,babel);
+    await expect.poll(async () => (await babel.state()).action.annotations.map(r => r.content)).toContain(corrected.text);
+  });
+
+  test('one-click proofreading isolated Hydrogen stops after the specialist and writes once',async ({page,context,babel})=>{
+    test.skip(babel.ai !== 'placeholder', 'Uses a simulated provider and fixture audio only.');
+    const models=[];
+    await context.route('https://openrouter.ai/api/v1/chat/completions',async route=>{
+      const body=route.request().postDataJSON();
+      models.push(body.model);
+      const parts=body.messages[1].content;
+      const row=JSON.parse(parts[0].text.split('\n')[1]);
+      expect(row.slice(0,3)).toEqual(['R1','S1',0]);
+      const patches=[{row:row[0],text:row[4]+'!',certainty:95,kind:'asr'}];
+      await route.fulfill({json:{usage:{cost:0.01},choices:[{finish_reason:'stop',message:{content:JSON.stringify({patches})}}]}});
+    });
+    await configure(page,babel,{draftProofreading:'isolated',audioInputEnabled:true});
+    await page.evaluate(()=>{
+      window.__proofWrites=[];
+      window.addEventListener('message',e=>{
+        if(e.source===window&&e.data?.type==='babel-gold-drafting:l0-replace-request')window.__proofWrites.push(e.data.rows);
+      });
+    });
+    await page.locator(WAND).click();
+    await expect(page.locator(STATUS)).toContainText('Isolated Hydrogen changed 1 row.',{timeout:30000});
+    expect(models).toEqual(['google/gemini-4-hydrogen']);
+    expect(await page.evaluate(()=>window.__proofWrites.length)).toBe(1);
+  });
+
+  test('one-click proofreading QA focus checks the first draft before one native write',async ({page,context,babel})=>{
+    test.skip(babel.ai !== 'placeholder', 'Uses a simulated provider and fixture audio only.');
+    const requests=[];
+    await context.route('https://openrouter.ai/api/v1/chat/completions',async route=>{
+      const body=route.request().postDataJSON();
+      const parts=body.messages[1].content;
+      const row=JSON.parse(parts[0].text.split('\n')[requests.length===0?1:0]);
+      requests.push({model:body.model,text:row[4],audio:parts[1].input_audio.data});
+      const patches=requests.length===1?[{row:'R1',text:row[4]+' грильяш.',certainty:98,kind:'asr'}]:
+        [{row:'R1',before:'грильяш',after:'грильяж',certainty:99,kind:'spelling'}];
+      await route.fulfill({json:{usage:{cost:.01},choices:[{finish_reason:'stop',message:{content:JSON.stringify({patches})}}]}});
+    });
+    await configure(page,babel,{draftProofreading:'qa',audioInputEnabled:true});
+    await page.evaluate(()=>{
+      window.__proofWrites=[];
+      window.addEventListener('message',e=>{
+        if(e.source===window&&e.data?.type==='babel-gold-drafting:l0-replace-request')window.__proofWrites.push(e.data.rows);
+      });
+    });
+    await page.locator(WAND).click();
+    await expect(page.locator(STATUS)).toContainText('QA focus changed 1 row.',{timeout:30000});
+    expect(requests.map(r=>r.model)).toEqual(['google/gemini-4-hydrogen','google/gemini-4-hydrogen']);
+    expect(requests[0].audio.startsWith('UklG')).toBe(true);
+    expect(requests[1].audio===requests[0].audio).toBe(true);
+    expect(requests[1].text).toBe(requests[0].text+' грильяш.');
+    const writes=await page.evaluate(()=>window.__proofWrites);
+    expect(writes).toHaveLength(1);
+    const expected=requests[0].text+' грильяж.';
+    expect(writes[0].map(r=>r.text)).toContain(expected);
+    expect((await nativeAnnotations(page)).map(r=>r.content)).toContain(expected);
+  });
+
+  test('one-click proofreading panel listens again and inserts only a verified correction', async ({page,context,babel}) => {
+    test.skip(babel.ai !== 'placeholder', 'Uses a simulated provider and fixture audio only.');
+    const models=[];
+    await context.route('https://openrouter.ai/api/v1/chat/completions',async route=>{
+      const request=route.request().postDataJSON();
+      models.push(request.model);
+      const parts=request.messages[1].content;
+      expect(parts[1].input_audio.data.startsWith('UklG')).toBe(true);
+      const rows=parts[0].text.split('\n').slice(1).map(s=>JSON.parse(s));
+      const choice={row:rows[0][0],certainty:98};
+      const output=models.length===3?{votes:[{...choice,choice:1}]}:
+        {patches:models.length===1?[{...choice,text:rows[0][4]+'!',kind:'asr'}]:[]};
+      if(models.length===3)expect(rows).toHaveLength(1);
+      await route.fulfill({json:{usage:{cost:0.01},choices:[{finish_reason:'stop',message:{content:JSON.stringify(output)}}]}});
+    });
+    await configure(page,babel,{draftProofreading:'panel',audioInputEnabled:true});
+    await page.evaluate(()=>{
+      window.__proofWrites=[];
+      window.addEventListener('message',e=>{
+        if(e.source===window&&e.data?.type==='babel-gold-drafting:l0-replace-request')window.__proofWrites.push(e.data.rows);
+      });
+    });
+    await page.locator(WAND).click();
+    await expect(page.locator(STATUS)).toContainText('Draft ready:',{timeout:30000});
+    expect(models).toEqual(['google/gemini-4-hydrogen','google/gemini-3.8-flash','google/gemini-4-neon']);
+    await expect(page.locator(STATUS)).toContainText('Gemini panel changed 1 row.');
+    const writes=await page.evaluate(()=>window.__proofWrites);
+    expect(writes).toHaveLength(1);
+    const verified=writes[0].slice().sort((a,b)=>a.startSeconds-b.startSeconds || a.lane.localeCompare(b.lane))[0];
+    expect(verified.text.endsWith('!')).toBe(true);
+    expect((await nativeAnnotations(page)).map(r=>r.content)).toContain(verified.text);
+  });
+
+  for(const failAt of [1,2]){
+    test(`one-click proofreading stops before writing on HTTP 402 at QA pass ${failAt}`,async ({page,context,babel})=>{
+      test.skip(babel.ai !== 'placeholder', 'Uses a simulated provider and fixture audio only.');
+      let calls=0;
+      await context.route('https://openrouter.ai/api/v1/chat/completions',async route=>{
+        calls++;
+        if(calls===failAt){
+          await route.fulfill({status:402,json:{error:{code:402,message:'private provider details'}}});
+          return;
+        }
+        const row=JSON.parse(route.request().postDataJSON().messages[1].content[0].text.split('\n')[1]);
+        const patches=[{row:'R1',text:row[4]+'!',kind:'asr',certainty:98}];
+        await route.fulfill({json:{usage:{cost:.01},choices:[{finish_reason:'stop',message:{content:JSON.stringify({patches})}}]}});
+      });
+      await configure(page,babel,{draftProofreading:'qa',audioInputEnabled:true});
+      const before=annotationData(await nativeAnnotations(page));
+      await page.evaluate(()=>{
+        window.__proofWrites=0;
+        window.addEventListener('message',e=>{
+          if(e.source===window&&e.data?.type==='babel-gold-drafting:l0-replace-request')window.__proofWrites++;
+        });
+      });
+      await page.locator(WAND).click();
+      await expect(page.locator(`${STATUS}[data-error="true"]`)).toContainText(
+        'Insufficient OpenRouter balance (HTTP 402). Add credits and try again. No draft inserted.',{timeout:30000});
+      await expect(page.locator(STATUS)).not.toContainText('private provider details');
+      await expect(page.getByRole('button',{name:'Apply draft',exact:true})).toBeDisabled();
+      await expect(page.locator(WAND)).toBeEnabled();
+      expect(calls).toBe(failAt);
+      expect(await page.evaluate(()=>window.__proofWrites)).toBe(0);
+      expect(annotationData(await nativeAnnotations(page))).toEqual(before);
+      expect(annotationData((await babel.state()).action.annotations)).toEqual(before);
+    });
+  }
+
+  test('one-click proofreading refuses a late result when disabled during the request', async ({page,context,babel}) => {
+    test.skip(babel.ai !== 'placeholder', 'Uses a simulated provider and fixture audio only.');
+    let called = false;
+    await context.route('https://openrouter.ai/api/v1/chat/completions', async route => {
+      called = true;
+      await babel.setExtensionSettings('gold', {draftProofreading:'off'});
+      await route.fulfill({ json:{choices:[{finish_reason:'stop',message:{content:'{"patches":[]}'}}]} });
+    });
+    await configure(page,babel,{draftProofreading:'hydrogen',audioInputEnabled:true});
+    const before = annotationData(await nativeAnnotations(page));
+    await page.locator(WAND).click();
+    await expect(page.locator(STATUS)).toContainText('Settings changed', {timeout:30000});
+    expect(called).toBe(true);
+    expect(annotationData(await nativeAnnotations(page))).toEqual(before);
+  });
+
   test('Remote GPU drafting creates and saves native segments from shared timing with an empty transcript @local-engine', async ({ page, babel }) => {
     if (babel.ai !== 'placeholder') test.setTimeout(180_000);
     await configure(page, babel, {}, { ...speechAudio(babel), action: { annotations: [] } });
