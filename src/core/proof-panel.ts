@@ -4,6 +4,8 @@ import { orderedRows, proofreadRows } from './draft-proofreading';
 import { changesLanguage, sameWords, screenPanel } from './proof-evidence';
 
 export const RATE = 16000;
+export const PROOF_BATCH_SECONDS = 450;
+export const PROOF_RECORDING_SECONDS = 900;
 const pad = 0.08 * RATE;
 const silence = 0.16 * RATE;
 export type PanelTrack = Pick<L0TimingTrack,'lane' | 'tokens'>;
@@ -73,37 +75,37 @@ export function makePanelAudio(draft:L0DraftRow[], original:TranscriptRow[], tim
   const rows = orderedRows(draft).map((row,i)=>{
     const lane = channels.get(row.lane);
     if (!lane) throw new Error('Missing speaker audio.');
-    const clip = lane.subarray(Math.max(0, Math.round(row.startSeconds*RATE)-pad), Math.round(row.endSeconds*RATE)+pad);
+    const from=Math.round(row.startSeconds*RATE), to=Math.min(lane.length,Math.round(row.endSeconds*RATE));
+    const padding=Math.max(0,Math.min(pad,Math.floor((PROOF_BATCH_SECONDS*RATE-(to-from))/2)));
+    const clip = lane.subarray(Math.max(0,from-padding),to+padding);
     if (!clip.length) throw new Error('Empty row audio.');
     clips.push(clip);
     const start=offset, end=start+clip.length;
     offset=end+silence;
     return {...context[i],start,end};
   });
-  if (!offset || offset>RATE*780) throw new Error('Audio exceeds panel capacity.');
+  // Overlapping speakers and padding can make the montage longer than the recording.
+  if (!offset) throw new Error('Empty panel audio.');
   const samples = new Float32Array(offset);
   clips.forEach((clip,i)=>samples.set(clip,rows[i].start));
   return {rows,samples};
 }
 
 /** Stay under the provider's 20 MB limit, without cutting words in half. */
-export function panelBatches(audio:PanelAudio, seconds=464):PanelAudio[] {
+export function panelBatches(audio:PanelAudio, seconds=PROOF_BATCH_SECONDS):PanelAudio[] {
   const max=RATE*seconds;
   if(audio.samples.length<=max) return [audio];
   const batches: PanelAudio[]=[];
-  let group=new Set<string>(), size=0;
-  for(const row of audio.rows){
-    const length=row.end-row.start+silence;
-    if(length>max)throw new Error('Single row exceeds provider capacity.');
-    if(size+length>max){
-      batches.push(selectAudio(audio,group));
-      size=0;
-      group=new Set();
-    }
-    group.add(row.row);
-    size+=length;
+  for(let first=0;first<audio.rows.length;){
+    const start=audio.rows[first].start;
+    let last=first;
+    while(last<audio.rows.length && audio.rows[last].end-start<=max) last++;
+    if(last===first)throw new Error('Single row exceeds provider capacity.');
+    const end=Math.min(start+max,audio.rows[last-1].end+silence);
+    const rows=audio.rows.slice(first,last).map(r=>({...r,start:r.start-start,end:r.end-start}));
+    batches.push({rows,samples:audio.samples.subarray(start,end)});
+    first=last;
   }
-  if(group.size)batches.push(selectAudio(audio,group));
   return batches;
 }
 

@@ -89,6 +89,59 @@ test('contract C-PROOF-11: paid proofreading rejects insufficient balance even w
   }
 });
 
+test('contract C-PROOF-12: mixed windows keep whole rows and reject corrections from other windows',async()=>{
+  const rate=16000;
+  const samples=new Float32Array(900*rate);
+  samples[449*rate]=.5;
+  samples[samples.length-1]=-.25;
+  const rows=[
+    {...row,id:'last',startSeconds:895,endSeconds:900,text:'Конец.'},
+    {...row,id:'early',startSeconds:0,endSeconds:1,text:'Начало.'},
+    {...row,id:'crossing',lane:'other',startSeconds:449,endSeconds:452,text:'Переход.'}
+  ];
+  const original=[{rowId:'native',index:0,speakerKey:'other',text:'Сверка.',startSeconds:449,endSeconds:452}];
+  const windows:{draft:string;original:string;length:number;head:number;tail:number}[]=[];
+  const keys=new Set<string|undefined>();
+  const result=await prepareProofreadDraft(rows,original,[],settings,controller.signal,async()=>{},async()=>samples,async input=>{
+    const bytes=Buffer.from(input.wav,'base64');
+    keys.add(input.taskKey);
+    assert.equal(bytes.readUInt32LE(40),bytes.length-44);
+    assert.ok(bytes.length<=44+450*rate*2);
+    windows.push({draft:input.draft,original:input.original,length:(bytes.length-44)/2,
+      head:bytes.readInt16LE(44),tail:bytes.readInt16LE(bytes.length-2)});
+    // The provider must not be able to change a row owned by another request.
+    return [{row:'R1',text:'Старт.'},{row:'R2',text:'Граница.'},{row:'R3',text:'Финиш.'}];
+  },{jobId:'same-task',lanes:[row.lane,'other'],timing:[]});
+  assert.equal(keys.size,1);
+  assert.match([...keys][0]!,/^[a-f0-9]{64}$/);
+  assert.deepEqual(windows.map(w=>w.draft),[
+    'R1 | S1 | 0.0–1.0 | Начало.',
+    'R2 | S2 | 0.0–3.0 | Переход.',
+    'R3 | S1 | 0.0–5.0 | Конец.'
+  ]);
+  assert.equal(windows[1].original,'S2 | 0.0–3.0 | Сверка.');
+  assert.equal(windows[1].head,16384);
+  assert.equal(windows[2].tail,-8192);
+  assert.deepEqual(result.rows,rows.map((r,i)=>({...r,text:['Финиш.','Старт.','Граница.'][i]})));
+});
+
+test('a later mixed request failure leaves the draft unchanged and stale tasks stop before paying again',async()=>{
+  const samples=new Float32Array(451*16000);
+  const rows=[{...row,startSeconds:0,endSeconds:1},{...first,startSeconds:450,endSeconds:451}];
+  const original=structuredClone(rows);
+  for(const stale of [true,false]){
+    let calls=0;
+    await assert.rejects(prepareProofreadDraft(rows,[],[],settings,controller.signal,async()=>{
+      if(stale&&calls)throw Error('stale');
+    },async()=>samples,async()=>{
+      if(++calls===2)throw Error('failed');
+      return [{row:'R1',text:'Стыдоба.'}];
+    }),stale?/stale/:/failed.*No draft inserted/);
+    assert.equal(calls,stale?1:2);
+    assert.deepEqual(rows,original);
+  }
+});
+
 test('broker rechecks opt-in, uses the fixed endpoint and refuses truncated responses',async()=>{
   let calls=0;
   const charge:typeof import('../src/background/proof-budget').chargeProof=async (_id,_amount,run)=>run();
