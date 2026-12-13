@@ -4,7 +4,7 @@ import { loadSettings } from '../core/settings';
 import { assertErrorTaskSender } from './error-task-broker';
 import { decodeEnhancementWav, encodeEnhancementWav } from '@nominy/babel-inference-core/enhancement-dsp';
 import { decodeAudioChunk, encodeAudioChunk } from '../core/local-model-offscreen-protocol';
-import { parseOutput, prepareCall, RATE, runPanel } from '../core/proof-panel';
+import { parseOutput, prepareCall, PROOF_BATCH_SECONDS, RATE, runPanel } from '../core/proof-panel';
 import { BUDGET_ERROR, chargeProof, proofStorageKey } from './proof-budget';
 import {finishQa,qaRequest} from '../core/qa-proof';
 
@@ -59,10 +59,12 @@ function panelAudio(input:ProofreadInput) {
     length+=chunk.length;
   }
   const {samples,sampleRate}=decodeEnhancementWav(bytes.buffer.slice(0,length));
-  if (sampleRate!==RATE||samples.length>RATE*780) throw new Error('Invalid panel audio.');
+  if (sampleRate!==RATE||samples.length>RATE*PROOF_BATCH_SECONDS) throw new Error('Invalid panel audio.');
+  const first=Number(rows[0].row.slice(1));
+  if(!Number.isSafeInteger(first)||first<1)throw new Error('Invalid panel row number.');
   let end=0;
   for(const [index,row] of rows.entries()){
-    if(row.row!=='R'+(index+1)||!/^S\d+$/.test(row.speaker)||
+    if(row.row!=='R'+(index+first)||!/^S\d+$/.test(row.speaker)||
       ![row.text,row.ctc,row.babel].every(s=>typeof s==='string'&&s.length<20000)||
       !Number.isInteger(row.start)||!Number.isInteger(row.end)||row.start<end||row.start>=row.end||row.end>samples.length)
       throw new Error('Invalid panel clips.');

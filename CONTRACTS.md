@@ -176,3 +176,9 @@ When a paid mode is selected, all required requests must succeed before Gold rep
 - `tests/draft-proofreading.test.ts` — `contract C-PROOF-11: paid proofreading rejects insufficient balance even with partial data`
 - `tests/e2e/l0.spec.mjs` — `one-click proofreading stops before writing on HTTP 402 at QA pass 1`
 - `tests/e2e/l0.spec.mjs` — `one-click proofreading stops before writing on HTTP 402 at QA pass 2`
+
+## C-PROOF-12 — Long recordings
+Paid proofreading accepts recordings up to 15 minutes. Requests carry at most 7:30 of audio. Each draft row must fit in one request and belongs to one batch per pass. Clip times are relative to that batch; edits retain the original row identities and timeline. All batches share the task budget and must finish before insertion.
+
+- `tests/draft-proofreading.test.ts` — `contract C-PROOF-12: mixed windows keep whole rows and reject corrections from other windows`
+- `tests/proof-panel.test.ts` — `contract C-PROOF-12: isolated QA carries first-pass edits across a 15-minute recording`

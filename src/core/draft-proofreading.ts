@@ -17,20 +17,25 @@ export function orderedRows(rows: L0DraftRow[]): L0DraftRow[] {
   return [...rows].sort((a,b) => a.startSeconds - b.startSeconds || a.lane.localeCompare(b.lane));
 }
 
-export function draftContext(rows: L0DraftRow[], original: TranscriptRow[]): Omit<ProofreadInput, 'wav'> {
+export function draftContext(rows: L0DraftRow[], original: TranscriptRow[],
+  window?: {first:number; last:number; start:number; end:number}): Omit<ProofreadInput, 'wav'> {
+  const offset = window?.start ?? 0;
   const lanes = new Map<string,string>();
   const speaker = (lane: string) => lane.trim().toLowerCase();
   const line = (s: string, a: number, b: number, t: string) =>
-    [s, a.toFixed(1) + '–' + b.toFixed(1), t.replace(/[\r\n]+/g, ' ')].join(' | ');
-  const draft = orderedRows(rows).map((row, i) => {
+    [s, (a-offset).toFixed(1) + '–' + (b-offset).toFixed(1), t.replace(/[\r\n]+/g, ' ')].join(' | ');
+  const draft = orderedRows(rows).flatMap((row, i) => {
     const key = speaker(row.lane);
     if (!lanes.has(key)) lanes.set(key, 'S' + (lanes.size + 1));
+    if (window && (i < window.first || i >= window.last)) return [];
     return 'R' + (i + 1) + ' | ' + line(lanes.get(key)!, row.startSeconds, row.endSeconds, row.text);
   }).join('\n');
   const context = [...original].sort((a,b) => (a.startSeconds ?? 0) - (b.startSeconds ?? 0)).flatMap(row => {
     const label = lanes.get(speaker(row.speakerKey));
-    return label && row.startSeconds !== null && row.endSeconds !== null
-      ? [line(label, row.startSeconds, row.endSeconds, row.text)] : [];
+    if (!label || row.startSeconds === null || row.endSeconds === null) return [];
+    if (!window) return [line(label, row.startSeconds, row.endSeconds, row.text)];
+    const start = Math.max(window.start,row.startSeconds), end = Math.min(window.end,row.endSeconds);
+    return start < end ? [line(label,start,end,row.text)] : [];
   });
   return {draft, original: context.join('\n'), speakers: lanes.size};
 }
@@ -146,10 +151,10 @@ function safeEdit(before: string, after: string): boolean {
   return true;
 }
 
-export function proofreadRows(rows: L0DraftRow[], patches: unknown = []) {
+export function proofreadRows(rows: L0DraftRow[], patches: unknown = [], firstRow = 1) {
   if (!Array.isArray(patches)) throw new Error('Invalid proofreading response.');
   const order = orderedRows(rows);
-  const byKey = new Map(order.map((r,i) => ['R'+(i+1),r]));
+  const byKey = new Map(order.map((r,i) => ['R'+(i+firstRow),r]));
   const edits = new Map<L0DraftRow,string>();
   const seen = new Set<string>();
   for (const patch of patches) {

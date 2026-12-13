@@ -72,6 +72,37 @@ test('contract C-PROOF-4: panel replays isolated disputed rows and accepts only 
   assert.equal(proofreadRows([row],[{row:'R1',text:'<иностранная-речь> wit </иностранная-речь>'}]).rejected,0);
 });
 
+test('contract C-PROOF-12: isolated QA carries first-pass edits across a 15-minute recording',async()=>{
+  const settings=normalizeSettings({draftProofreading:'qa',openRouterApiKey:'test',audioInputEnabled:true});
+  const rows=[0,450].map(startSeconds=>({...row,id:String(startSeconds),startSeconds,endSeconds:startSeconds+450}));
+  const blob=new Blob([encodeEnhancementWav(new Float32Array(900*RATE),RATE,900*RATE)]);
+  const keys=new Set<string>();
+  const charge:typeof chargeProof=async (key,_amount,send)=>{keys.add(key);return send();};
+  const seen:string[]=[];
+  const send:typeof fetch=async (_url,init)=>{
+    const body=String(init?.body);
+    assert.ok(Buffer.byteLength(body)<19999000);
+    const content=JSON.parse(body).messages[1].content;
+    // The specialist prefixes its JSON lines with a glossary; QA sends rows only.
+    const lines=content[0].text.split('\n');
+    if(seen.length%2===0) assert.deepEqual(JSON.parse(lines.shift()),[]);
+    assert.equal(lines.length,1);
+    const [id,,start,end,text]=JSON.parse(lines[0]);
+    assert.equal(start,0);
+    assert.equal(end,450);
+    assert.equal(Buffer.from(content[1].input_audio.data,'base64').length,44+450*RATE*2);
+    seen.push(id+':'+text);
+    const patches=seen.length%2?[{...edit,row:id}]:[];
+    return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({patches})}}]});
+  };
+  const result=await prepareProofreadDraft(rows,[],[blob],settings,new AbortController().signal,async()=>{},undefined,
+    (input,s)=>fetchProofreading(input,s,async()=>settings,send,charge),
+    {jobId:'task',timing:[],lanes:[row.lane]});
+  assert.deepEqual(seen,['R1:Ты доба.','R1:Стыдоба.','R2:Ты доба.','R2:Стыдоба.']);
+  assert.equal(keys.size,1);
+  assert.deepEqual(result.rows,rows.map(r=>({...r,text:edit.text})));
+});
+
 test('panel consent is checked before each upload and the task key stays local',async()=>{
   const settings=normalizeSettings({draftProofreading:'panel',openRouterApiKey:'test',audioInputEnabled:true});
   const blob=new Blob([encodeEnhancementWav(channels.get(row.lane)!,RATE,RATE)]);

@@ -117,7 +117,7 @@ type Patch={row:string;text:string};
 
 export function qaInput(audio:PanelAudio,first:Patch[]):PanelAudio{
   const draft=audio.rows.map((r,j)=>({id:r.row,lane:r.speaker,startSeconds:j,endSeconds:j+1,text:r.text}));
-  const checked=proofreadRows(draft,first).rows;
+  const checked=proofreadRows(draft,first,Number(draft[0].id.slice(1))).rows;
   return {...audio,rows:audio.rows.map((r,j)=>({...r,text:checked[j].text}))};
 }
 
