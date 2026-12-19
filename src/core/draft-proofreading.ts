@@ -3,7 +3,6 @@ import type { TranscriptRow } from './types';
 
 export const PROOFREAD_PORT = 'gold-draft-proofread-v1';
 export interface ProofreadInput {
-  taskKey?: string;
   panel?: import('./proof-panel').PanelRow[];
   isolated?: boolean;
   qa?: boolean;

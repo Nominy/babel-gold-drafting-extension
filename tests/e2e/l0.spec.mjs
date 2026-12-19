@@ -122,6 +122,27 @@ test.describe('Gold and Helper Remote GPU integration', () => {
     expect(await page.evaluate(()=>window.__proofWrites.length)).toBe(1);
   });
 
+  test('contract C-PROOF-3: one-click proofreading allows a manual QA retry past $0.50',async ({page,context,babel})=>{
+    test.skip(babel.ai !== 'placeholder', 'Uses a simulated provider and fixture audio only.');
+    const passes=[];
+    await context.route('https://openrouter.ai/api/v1/chat/completions',async route=>{
+      passes.push(route.request().postDataJSON().response_format.json_schema.name);
+      const content=passes.length===2?'invalid':'{"patches":[],"glossary":[]}';
+      await route.fulfill({json:{usage:{cost:.20},choices:[{finish_reason:'stop',message:{content}}]}});
+    });
+    await configure(page,babel,{draftProofreading:'qa',audioInputEnabled:true});
+    const before=annotationData(await nativeAnnotations(page));
+    await page.locator(WAND).click();
+    await expect(page.locator(STATUS)).toContainText('The model returned invalid JSON. No draft inserted.',{timeout:30000});
+    expect(annotationData(await nativeAnnotations(page))).toEqual(before);
+    expect(passes).toEqual(['language_edits','qa_edits']);
+    await page.locator('#babel-gold-drafting-overlay').getByRole('button',{name:'Close',exact:true}).click();
+    await page.locator(WAND).click();
+    await expect(page.locator(STATUS)).toContainText('Draft ready:',{timeout:30000});
+    expect(passes).toEqual(['language_edits','qa_edits','language_edits','qa_edits']);
+    expect(annotationData(await nativeAnnotations(page))).not.toEqual(before);
+  });
+
   test('one-click proofreading QA focus checks the first draft before one native write',async ({page,context,babel})=>{
     test.skip(babel.ai !== 'placeholder', 'Uses a simulated provider and fixture audio only.');
     const requests=[];
@@ -185,6 +206,32 @@ test.describe('Gold and Helper Remote GPU integration', () => {
     const verified=writes[0].slice().sort((a,b)=>a.startSeconds-b.startSeconds || a.lane.localeCompare(b.lane))[0];
     expect(verified.text.endsWith('!')).toBe(true);
     expect((await nativeAnnotations(page)).map(r=>r.content)).toContain(verified.text);
+  });
+
+  test('one-click proofreading explains a malformed QA reply without leaking text or leaving progress running',async ({page,context,babel})=>{
+    test.skip(babel.ai !== 'placeholder', 'Uses a simulated provider and fixture audio only.');
+    let calls=0;
+    await context.route('https://openrouter.ai/api/v1/chat/completions',async route=>{
+      const format=route.request().postDataJSON().response_format;
+      expect(format.type).toBe('json_schema');
+      expect(format.json_schema.strict).toBe(true);
+      const schema=format.json_schema.schema;
+      expect(schema.required).toContain('patches');
+      expect(schema.properties.patches.items.required).toEqual(expect.arrayContaining(calls?['before','after']:['text']));
+      const content=++calls===1?' \n```json\n{"patches":[],"glossary":[]}\n```\n':'private transcript fragment';
+      await route.fulfill({json:{usage:{cost:.01},choices:[{finish_reason:'stop',message:{content}}]}});
+    });
+    await configure(page,babel,{draftProofreading:'qa',audioInputEnabled:true});
+    const before=annotationData(await nativeAnnotations(page));
+    await page.locator(WAND).click();
+    await expect(page.locator(`${STATUS}[data-error="true"]`)).toHaveText(
+      'QA focus failed. Batch 1: Pass 2 of 2 (QA): The model returned invalid JSON. No draft inserted.',{timeout:30000});
+    const dialog=page.locator('#babel-gold-drafting-overlay');
+    await expect(dialog).toContainText('No draft to preview.');
+    await expect(dialog).not.toContainText(/private transcript|Waiting for the first segment|0\/\d+ done/);
+    await expect(page.getByRole('button',{name:'Apply draft',exact:true})).toBeDisabled();
+    expect(calls).toBe(2);
+    expect(annotationData(await nativeAnnotations(page))).toEqual(before);
   });
 
   for(const failAt of [1,2]){

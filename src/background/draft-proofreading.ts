@@ -4,8 +4,7 @@ import { loadSettings } from '../core/settings';
 import { assertErrorTaskSender } from './error-task-broker';
 import { decodeEnhancementWav, encodeEnhancementWav } from '@nominy/babel-inference-core/enhancement-dsp';
 import { decodeAudioChunk, encodeAudioChunk } from '../core/local-model-offscreen-protocol';
-import { parseOutput, prepareCall, PROOF_BATCH_SECONDS, RATE, runPanel } from '../core/proof-panel';
-import { BUDGET_ERROR, chargeProof, proofStorageKey } from './proof-budget';
+import { type PanelCall, parseOutput, patchFormat, prepareCall, PROOF_BATCH_SECONDS, ProofreadingError, RATE, runPanel } from '../core/proof-panel';
 import {finishQa,qaRequest} from '../core/qa-proof';
 
 const SYSTEM = `Ты — финальный корректор русской транскрипции разговора для проекта Babel (уровень Gold).
@@ -39,7 +38,7 @@ export function proofreadRequest({draft, original, speakers, wav}: ProofreadInpu
   ].join('\n\n');
   return {
     model: 'google/gemini-4-hydrogen', service_tier: 'flex', reasoning: { effort: 'medium' },
-    temperature: 0, max_tokens: 32000, response_format: { type: 'json_object' }, usage:{include:true},
+    temperature: 0, max_tokens: 32000, response_format: { type: 'json_object' },
     provider:{max_price:{prompt:1.5,completion:7.5,request:0}},
     messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: [
       {type: 'text', text}, {type: 'input_audio', input_audio: {data: wav, format: 'wav'}}
@@ -50,7 +49,7 @@ export function proofreadRequest({draft, original, speakers, wav}: ProofreadInpu
 function panelAudio(input:ProofreadInput) {
   const {panel:rows,wav}=input;
   if (!Array.isArray(rows)||!rows.length||rows.length>1500||typeof wav!=='string'||
-      !wav.startsWith('UklG')||wav.length>34000000) throw new Error('Unsupported panel input.');
+      !wav.startsWith('UklG')||wav.length>34000000) throw new ProofreadingError('Unsupported audio or row count.');
   const bytes=new Uint8Array(Math.floor(wav.length/4)*3);
   let length=0;
   for(let i=0;i<wav.length;i+=655360){
@@ -59,15 +58,15 @@ function panelAudio(input:ProofreadInput) {
     length+=chunk.length;
   }
   const {samples,sampleRate}=decodeEnhancementWav(bytes.buffer.slice(0,length));
-  if (sampleRate!==RATE||samples.length>RATE*PROOF_BATCH_SECONDS) throw new Error('Invalid panel audio.');
+  if (sampleRate!==RATE||samples.length>RATE*PROOF_BATCH_SECONDS) throw new ProofreadingError('Invalid sample rate or batch duration.');
   const first=Number(rows[0].row.slice(1));
-  if(!Number.isSafeInteger(first)||first<1)throw new Error('Invalid panel row number.');
+  if(!Number.isSafeInteger(first)||first<1)throw new ProofreadingError('Invalid panel row number.');
   let end=0;
   for(const [index,row] of rows.entries()){
     if(row.row!=='R'+(index+first)||!/^S\d+$/.test(row.speaker)||
       ![row.text,row.ctc,row.babel].every(s=>typeof s==='string'&&s.length<20000)||
       !Number.isInteger(row.start)||!Number.isInteger(row.end)||row.start<end||row.start>=row.end||row.end>samples.length)
-      throw new Error('Invalid panel clips.');
+      throw new ProofreadingError(`Invalid speaker clip at row ${index+first}.`);
     end=row.end;
   }
   return {rows,samples};
@@ -76,54 +75,67 @@ function panelAudio(input:ProofreadInput) {
 const BALANCE_ERROR='Insufficient OpenRouter balance (HTTP 402). Add credits and try again.';
 
 export async function fetchProofreading(input: ProofreadInput, signal: AbortSignal,
-  settingsReader = loadSettings, send = fetch, charge = chargeProof): Promise<unknown[]> {
+  settingsReader = loadSettings, send = fetch, onStage?:(stage:string)=>void): Promise<unknown[]> {
   const settings = await settingsReader();
   const mode=input?.panel?(input.qa?'qa':input.isolated?'isolated':'panel'):'hydrogen';
   if (D1_LOCAL_BUILD || settings.draftProofreading !== mode || settings.llmRefinementEnabled ||
       !settings.openRouterApiKey.trim() || !settings.audioInputEnabled) {
-    throw new Error('Enable paid proofreading and audio, and save your OpenRouter key in Gold settings.');
+    throw new ProofreadingError('Enable paid proofreading and audio, and save your OpenRouter key in Gold settings.');
   }
   async function assertEnabled(){
     const current=await settingsReader();
     if(current.draftProofreading!==mode||!current.audioInputEnabled||current.llmRefinementEnabled||
-       current.openRouterApiKey!==settings.openRouterApiKey)throw new Error('Proofreading disabled.');
+       current.openRouterApiKey!==settings.openRouterApiKey)throw new ProofreadingError('Proofreading disabled.');
     signal.throwIfAborted();
   }
-  async function post(body:unknown,reserve:number){
+  async function post(body:unknown){
     const data=JSON.stringify(body);
-    if(new TextEncoder().encode(data).length>19999000) throw new Error('Provider input too large.');
-    const perform=async()=>{
-      await assertEnabled();
-      const response=await send('https://openrouter.ai/api/v1/chat/completions',{
-        method:'POST',credentials:'omit',redirect:'error',signal,
-        headers:{Authorization:'Bearer '+settings.openRouterApiKey,'Content-Type':'application/json'},body:data
-      });
-      if(response.status===402)throw new Error(BALANCE_ERROR);
-      if(!response.ok)throw new Error('OpenRouter HTTP '+response.status);
-      const dataOut=await response.json();
-      const failure=dataOut?.error??dataOut?.choices?.[0]?.error;
-      if(failure){
-        if(String(failure.code)==='402')throw new Error(BALANCE_ERROR);
-        throw new Error('Proofreading provider failed.');
-      }
-      return dataOut;
-    };
-    return charge(input.taskKey!,reserve,perform);
+    if(new TextEncoder().encode(data).length>19999000) throw new ProofreadingError('Provider input too large.');
+    await assertEnabled();
+    const response=await send('https://openrouter.ai/api/v1/chat/completions',{
+      method:'POST',credentials:'omit',redirect:'error',signal,
+      headers:{Authorization:'Bearer '+settings.openRouterApiKey,'Content-Type':'application/json'},body:data
+    }).catch(()=>{
+      signal.throwIfAborted();
+      throw new ProofreadingError('Could not reach OpenRouter.');
+    });
+    if(response.status===402)throw new ProofreadingError(BALANCE_ERROR);
+    if(!response.ok)throw new ProofreadingError('OpenRouter HTTP '+response.status);
+    const dataOut=await response.json().catch(()=>{
+      signal.throwIfAborted();
+      throw new ProofreadingError('Could not read the OpenRouter response.');
+    });
+    const failure=dataOut?.error??dataOut?.choices?.[0]?.error;
+    if(failure){
+      const code=String(failure.code);
+      if(code==='402')throw new ProofreadingError(BALANCE_ERROR);
+      throw new ProofreadingError(/^[45]\d\d$/.test(code)?`OpenRouter provider error ${code}.`:'OpenRouter provider error.');
+    }
+    if(!dataOut||typeof dataOut!=='object')throw new ProofreadingError('Invalid OpenRouter response.');
+    return dataOut;
   }
   signal.throwIfAborted();
   if (mode==='panel'||mode==='isolated'||mode==='qa'){
+    onStage?.('Speaker audio validation');
     const source=panelAudio(input);
-    async function upload(samples:Float32Array,spec:{reserve:number;body:(wav:string)=>unknown}){
+    async function upload(samples:Float32Array,spec:PanelCall){
       signal.throwIfAborted();
       const bytes=encodeEnhancementWav(samples,RATE,samples.length);
       const chunks=[];
       for(let i=0;i<bytes.length;i+=491520)chunks.push(encodeAudioChunk(bytes.subarray(i,i+491520)));
-      return parseOutput(await post(spec.body(chunks.join('')),spec.reserve));
+      const request=spec.body(chunks.join(''));
+      const pass=spec.expert??'qa';
+      if(mode==='qa'&&(pass==='language'||pass==='qa'))request.response_format=patchFormat(pass);
+      return parseOutput(await post(request),pass==='judge'?'votes':'patches');
     }
-    const result=await runPanel(source,(audio,expert,cases,terms)=>
-      upload(audio.samples,prepareCall(expert,audio,cases,terms)),mode!=='panel');
+    const result=await runPanel(source,(audio,expert,cases,terms)=>{
+      onStage?.(mode==='qa'?'Pass 1 of 2 (language)':`${expert} pass`);
+      return upload(audio.samples,prepareCall(expert,audio,cases,terms));
+    },mode!=='panel');
     if(mode==='qa'){
+      onStage?.('Pass 2 of 2 (QA)');
       const patches=await finishQa(source,result.patches,batch=>upload(batch.samples,qaRequest(batch)));
+      onStage?.('Final settings check');
       await assertEnabled();
       return patches;
     }
@@ -133,18 +145,12 @@ export async function fetchProofreading(input: ProofreadInput, signal: AbortSign
       input.draft.length + input.original.length > 200000 || typeof input.wav !== 'string' ||
       !input.wav.startsWith('UklG') || input.wav.length > 32000000 ||
       !Number.isInteger(input.speakers) || input.speakers < 1 || input.speakers > 32) {
-    throw new Error('Unsupported proofreading input.');
+    throw new ProofreadingError('Unsupported proofreading input.');
   }
   signal.throwIfAborted();
-  const request=proofreadRequest(input);
-  const tokens=new TextEncoder().encode(JSON.stringify(proofreadRequest({...input,wav:''}))).length
-    +4096+64*Math.ceil(input.wav.length*0.75/32000);
-  const choice=(await post(request,Math.ceil(tokens*1.5+request.max_tokens*7.5))).choices?.[0];
-  const content = choice?.message?.content;
-  if (typeof content !== 'string' || choice.finish_reason !== 'stop') throw new Error('Incomplete response.');
-  const patches = JSON.parse(content.replace(/^`{3}(?:json)?\s*|\s*`{3}$/g, '')).patches;
-  if (!Array.isArray(patches)) throw new Error('Missing corrections.');
-  return patches;
+  onStage?.('Mixed audio pass');
+  const response=await post(proofreadRequest(input));
+  return parseOutput(response,'patches').patches as unknown[];
 }
 
 const runtime = globalThis.chrome?.runtime;
@@ -169,13 +175,13 @@ runtime?.onConnect?.addListener(port => {
   port.onDisconnect.addListener(() => controller.abort());
   port.onMessage.addListener(function once(input: ProofreadInput) {
     port.onMessage.removeListener(once);
-    try { proofStorageKey(input?.taskKey); } catch { respond({error:'Missing task identity.'}); return; }
     const heartbeat = setInterval(() => { void runtime.getPlatformInfo().catch(() => undefined); }, 10000);
-    void fetchProofreading(input, controller.signal)
+    let stage='Proofreading setup';
+    void fetchProofreading(input,controller.signal,loadSettings,fetch,value=>{stage=value;})
       .then(patches => respond({patches}), error => {
-      // Never pass a response body or a network exception containing transcript data back to the page.
-      const message=error?.message;
-      respond({error: message===BALANCE_ERROR || message===BUDGET_ERROR || /^OpenRouter HTTP \d{3}$/.test(message) ? message : 'Proofreading unavailable.'});
-    }).finally(() => clearInterval(heartbeat));
+        // Never forward arbitrary network, storage or parser exceptions to the page.
+        const reason=error instanceof ProofreadingError ? error.message : 'Internal proofreading error.';
+        respond({error:`${stage}: ${reason}`});
+      }).finally(() => clearInterval(heartbeat));
   });
 });

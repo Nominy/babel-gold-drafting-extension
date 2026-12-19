@@ -15,9 +15,9 @@ Isolated modes can show up to three timestamps to check after insertion. Listen 
 
 Isolated modes use Google models via OpenRouter. Each sends only the relevant speaker clips with anonymous row and speaker labels. Voice and text can still identify people.
 
-Paid modes accept recordings up to 15 minutes. Gold splits audio into requests of at most 7:30 each, keeping each draft row together. Mixed windows can overlap when someone speaks across a cut. Isolated clips can add up to more than the recording length when speakers overlap. Each request is billed separately against the same $0.50 task budget in this browser profile.
+Paid modes accept recordings up to 15 minutes. Gold splits audio into requests of at most 7:30 each, keeping each draft row together. Mixed windows can overlap when someone speaks across a cut. Isolated clips can add up to more than the recording length when speakers overlap. OpenRouter bills each request separately. Gold has no per-task spending limit.
 
-If a paid pass fails, audio is unavailable or the task budget is exhausted, Gold stops before insertion and leaves the transcript unchanged. OpenRouter HTTP 402 displays an insufficient balance error. Add credits and click Gold Draft again. Paid calls never retry automatically. Gold reserves estimated upper costs before sending. Unknown charges keep the reservation. Clearing extension storage removes the ledger.
+If a paid pass fails or audio is unavailable, Gold stops before insertion and leaves the transcript unchanged. QA errors identify the batch and failing stage. OpenRouter HTTP 402 displays an insufficient balance error. Paid calls never retry automatically. Starting Gold Draft again repeats paid checks, including completed batches.
 
 Run Gold Draft before manual editing because another click replaces the transcript. A changed task, transcript or relevant setting stops insertion. Review the result before submitting, especially names, borrowings, short replies and foreign speech. The isolated modes show timestamps for a few possible omissions or language and markup issues when detected. These checks cannot identify every mistake.
 

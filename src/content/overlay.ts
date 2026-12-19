@@ -773,7 +773,7 @@ export class DraftingOverlayController {
     const sourceRows = draft ? draft.draftRows : this.streamedRows;
     if (!sourceRows.length) {
       this.previewEl.className = 'bgd-empty bui-empty';
-      this.previewEl.textContent = 'Waiting for the first segment…';
+      this.previewEl.textContent = this.busy ? 'Preparing draft…' : 'No draft to preview.';
       return;
     }
 
@@ -890,7 +890,6 @@ export class DraftingOverlayController {
       controller.signal.throwIfAborted();
       this.state.capturedJob = capturedJob;
       if (capturedJob.taskScoped) this.dialogTask = { pathname: window.location.pathname, reviewActionId: capturedJob.jobId };
-      this.streamedTotalRows = capturedJob.rows.length;
       this.beginDraftProgress(shouldRunGoldLlmAfterL0(settings)
         ? ['timestamps', 'drafting', 'writing', 'refining']
         : ['timestamps', 'drafting', 'writing'],
@@ -1033,7 +1032,7 @@ export class DraftingOverlayController {
       this.advanceDraft('drafting', 0.96, 'Proofreading draft');
       checked = await prepareProofreadDraft(drafted, capturedJob.rows, tracks.map(t => t.audio.originalBlob),
         settings, this.draftAbort!.signal, checkCurrent, undefined, undefined,
-        {jobId: capturedJob.jobId, lanes: timedLanes, timing: currentProofTracks(capturedJob)});
+        {lanes: timedLanes, timing: currentProofTracks(capturedJob)});
       await checkCurrent();
     }
     const response = { ...generated, rows: keepUntimedLaneRows(checked.rows, capturedJob, timedLanes) };
