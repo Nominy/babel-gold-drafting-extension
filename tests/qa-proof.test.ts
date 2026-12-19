@@ -1,11 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { encodeEnhancementWav } from '@nominy/babel-inference-core/enhancement-dsp';
-import { chargeProof } from '../src/background/proof-budget';
 import { fetchProofreading } from '../src/background/draft-proofreading';
 import { prepareProofreadDraft } from '../src/content/draft-proofreading';
 import { normalizeSettings } from '../src/core/settings';
-import { RATE } from '../src/core/proof-panel';
+import { parseOutput, RATE } from '../src/core/proof-panel';
 import { localProofread } from '../src/core/draft-proofreading';
 import { qaEdits } from '../src/core/qa-proof';
 
@@ -20,6 +19,16 @@ test('contract C-PROOF-9: local checks respect annotations and distinguish tagge
     '<иностранная-речь="EN"> датс непонятно </иностранная-речь>','<иностранная-речь="DE"> крейзи </иностранная-речь>']){
     assert.equal(localProofread(s),s);
   }
+});
+
+test('QA accepts explicit no-change replies, never missing, malformed or truncated edits',()=>{
+  const read=(content:string,finish_reason='stop')=>parseOutput({choices:[{finish_reason,message:{content}}]},'patches');
+  assert.deepEqual(read(' \n```JSON\n{"patches":[]}\n```\n'),{patches:[]});
+  assert.deepEqual(read('{"patches":[]}'),{patches:[]});
+  for(const bad of ['{"votes":[]}','{"patches":null}','{}'])assert.throws(()=>read(bad),/no patches array/);
+  assert.throws(()=>read('private text'),{message:'The model returned invalid JSON.'});
+  assert.throws(()=>read('{"patches":[]}', 'length'),/output limit/);
+  assert.throws(()=>read('', 'content_filter'),/blocked/);
 });
 
 const spelling={row:'R1',before:'грильяш',after:'грильяж',kind:'spelling',certainty:99};
@@ -40,21 +49,14 @@ test('contract C-PROOF-10: QA requires unique safe spans and ignores filler edit
   assert.deepEqual(edits('датс вайлд',{...foreign,certainty:94}),[]);
 });
 
-test('contract C-PROOF-10: QA checks the isolated draft within one budget and handles interruptions',async()=>{
+test('contract C-PROOF-10: QA checks the isolated draft and handles interruptions',async()=>{
   const settings=normalizeSettings({draftProofreading:'qa',openRouterApiKey:'test',audioInputEnabled:true});
   const row={id:'private-row',lane:'private-lane',startSeconds:0,endSeconds:1,text:'Ты доба. И грильяш.'};
   const blob=new Blob([encodeEnhancementWav(new Float32Array(RATE).fill(.25),RATE,RATE)]);
   const first='Стыдоба. И грильяш.';
-  for(const mode of ['ok','budget','disabled','abort','first402','second402','truncated']){
+  for(const mode of ['ok','disabled','abort','first402','second402','truncated']){
     const controller=new AbortController();
-    const keys:string[]=[];
     const requests:string[]=[];
-    const charge:typeof chargeProof=async (key,amount,run)=>{
-      keys.push(key);
-      assert.ok(amount>0);
-      if(mode==='budget'&&keys.length===2)throw Error('budget');
-      return run();
-    };
     const send:typeof fetch=async (_url,init)=>{
       const body=String(init?.body);
       requests.push(body);
@@ -66,17 +68,16 @@ test('contract C-PROOF-10: QA checks the isolated draft within one budget and ha
     };
     const proof=prepareProofreadDraft([row],[],[blob],settings,controller.signal,async()=>{},undefined,
       (input,s)=>fetchProofreading(input,s,async()=>mode==='disabled'&&requests.length?
-        {...settings,audioInputEnabled:false}:settings,send,charge),
-      {jobId:'private-id',timing:[],lanes:[row.lane]});
+        {...settings,audioInputEnabled:false}:settings,send),
+      {timing:[],lanes:[row.lane]});
     if(mode==='abort'){await assert.rejects(proof,{name:'AbortError'});assert.equal(requests.length,1);continue;}
     if(mode==='ok'){
       const result=await proof;
-      assert.equal(keys.length,2);
       assert.match(requests[1],/Стыдоба\. И грильяш\./);
       assert.equal(result.rows[0].text,'Стыдоба. И грильяж.');
       assert.match(result.note,/QA focus changed 1 row/);
     }else{
-      const reason=mode==='budget'?/budget/:mode==='disabled'?/Proofreading disabled/:
+      const reason=mode==='disabled'?/Proofreading disabled/:
         mode==='truncated'?/Incomplete panel response/:/Insufficient OpenRouter balance/;
       await assert.rejects(proof,(err:Error)=>{
         assert.match(err.message,reason);
@@ -86,7 +87,5 @@ test('contract C-PROOF-10: QA checks the isolated draft within one budget and ha
     }
     assert.equal(requests.length,['ok','second402','truncated'].includes(mode)?2:1);
     assert.doesNotMatch(requests.join(''),/private|taskKey/);
-    assert.match(keys[0],/^[a-f0-9]{64}$/);
-    assert.equal(new Set(keys).size,1);
   }
 });

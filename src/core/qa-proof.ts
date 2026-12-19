@@ -14,8 +14,9 @@ export function qaRequest(audio:PanelAudio){
   const rates=modelRates.language;
   const text=audio.rows.map(r=>JSON.stringify([r.row,r.speaker,+(r.start/RATE).toFixed(2),+(r.end/RATE).toFixed(2),
     r.text,r.ctc,r.babel])).join('\n');
-  const reserve=Math.ceil((new TextEncoder().encode(qaInstructions+text).length+4096+64*Math.ceil(audio.samples.length/RATE))*rates.input+rates.max*rates.output);
-  return {reserve,body:(wav:string)=>({
+  return {get reserve(){
+    return Math.ceil((new TextEncoder().encode(qaInstructions+text).length+4096+64*Math.ceil(audio.samples.length/RATE))*rates.input+rates.max*rates.output);
+  },body:(wav:string)=>({
     model:rates.id, service_tier:'flex', reasoning:{effort:'medium'},temperature:0,max_tokens:rates.max,
     response_format:{type:'json_object'}, usage:{include:true},
     provider:{max_price:{prompt:rates.input,completion:rates.output,request:0}},

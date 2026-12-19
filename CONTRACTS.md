@@ -126,10 +126,10 @@ A saved key alone never enables proofreading. The Hydrogen pass requires the sta
 - `tests/draft-proofreading.test.ts` — `contract C-PROOF-2: no paid check without separate consent, original audio and a current uncancelled task`
 - `tests/e2e/l0.spec.mjs` — `one-click proofreading refuses a late result when disabled during the request`
 
-## C-PROOF-3 — Shared proofreading budget
-Paid proofreading reserves the estimated upper cost before dispatch against a $0.50 per-task limit shared by both modes in the same browser profile. A missing charge or interrupted call leaves the reservation in place.
+## C-PROOF-3 — Paid proofreading retries
+Gold does not cap proofreading spend per task. Previous charges and interrupted calls never block another pass or a manual retry. Gold never retries paid calls automatically.
 
-- `tests/proof-panel.test.ts` — `contract C-PROOF-3: paid calls share one durable task budget and uncertain charges stay reserved`
+- `tests/e2e/l0.spec.mjs` — `contract C-PROOF-3: one-click proofreading allows a manual QA retry past $0.50`
 
 ## C-PROOF-4 — Panel selection
 The optional panel sends isolated speaker clips with anonymous labels. The final pass listens to disputed rows and selects only a screened proposal. A missing vote can use exact high-confidence agreement from both specialists.
@@ -164,9 +164,9 @@ Local proofreading corrects known spelling errors and capitalizes direct speech 
 - `tests/qa-proof.test.ts` — `contract C-PROOF-9: local checks respect annotations and distinguish tagged English from slang`
 
 ## C-PROOF-10 — QA focus
-The optional QA pass checks the isolated draft against audio for recognition, language, direct speech and spelling errors. It uses the same task budget, checks consent before each upload and applies only unique, non-overlapping edits. If either pass fails, stop before insertion.
+The optional QA pass checks the isolated draft against audio for recognition, language, direct speech and spelling errors. It checks consent before each upload and applies only unique, non-overlapping edits. If either pass fails, stop before insertion.
 
-- `tests/qa-proof.test.ts` — `contract C-PROOF-10: QA checks the isolated draft within one budget and handles interruptions`
+- `tests/qa-proof.test.ts` — `contract C-PROOF-10: QA checks the isolated draft and handles interruptions`
 - `tests/qa-proof.test.ts` — `contract C-PROOF-10: QA requires unique safe spans and ignores filler edits`
 - `tests/e2e/l0.spec.mjs` — `one-click proofreading QA focus checks the first draft before one native write`
 
@@ -178,7 +178,7 @@ When a paid mode is selected, all required requests must succeed before Gold rep
 - `tests/e2e/l0.spec.mjs` — `one-click proofreading stops before writing on HTTP 402 at QA pass 2`
 
 ## C-PROOF-12 — Long recordings
-Paid proofreading accepts recordings up to 15 minutes. Requests carry at most 7:30 of audio. Each draft row must fit in one request and belongs to one batch per pass. Clip times are relative to that batch; edits retain the original row identities and timeline. All batches share the task budget and must finish before insertion.
+Paid proofreading accepts recordings up to 15 minutes. Requests carry at most 7:30 of audio. Each draft row must fit in one request and belongs to one batch per pass. Clip times are relative to that batch; edits retain the original row identities and timeline. All batches must finish before insertion.
 
 - `tests/draft-proofreading.test.ts` — `contract C-PROOF-12: mixed windows keep whole rows and reject corrections from other windows`
 - `tests/proof-panel.test.ts` — `contract C-PROOF-12: isolated QA carries first-pass edits across a 15-minute recording`

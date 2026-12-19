@@ -1,38 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chargeProof } from '../src/background/proof-budget';
 import { makePanelAudio, panelBatches, selectAudio, panelCases, decide, runPanel, prepareCall, RATE } from '../src/core/proof-panel';
 import { normalizeSettings } from '../src/core/settings';
 import { proofreadRows } from '../src/core/draft-proofreading';
 import { fetchProofreading } from '../src/background/draft-proofreading';
 import { prepareProofreadDraft } from '../src/content/draft-proofreading';
 import { encodeEnhancementWav } from '@nominy/babel-inference-core/enhancement-dsp';
-
-const hash='f'.repeat(64);
-test('contract C-PROOF-3: paid calls share one durable task budget and uncertain charges stay reserved',async()=>{
-  const values:Record<string,number>={};
-  const ledger={get:async()=>({...values}),set:async (data:Record<string,number>)=>{Object.assign(values,data);}};
-  let tail=Promise.resolve();
-  const locks={request:(_key:string,fn:()=>Promise<void>)=>{
-    const result=tail.then(fn);
-    tail=result.catch(()=>{});
-    return result;
-  }} as unknown as LockManager;
-  let sent=0;
-  const call=(n:number,key=hash)=>chargeProof(key,n,async()=>{sent++;return {}},ledger,locks);
-  await assert.rejects(call(1,'missing'),/identity/);
-  await assert.rejects(call(500001),/budget/);
-  await chargeProof(hash,300000,async()=>({usage:{cost:0.0200001}}),ledger,locks);
-  await assert.rejects(chargeProof(hash,100000,async()=>{throw Error('timeout')},ledger,locks),/timeout/);
-  assert.deepEqual(Object.values(values),[120001]);
-  const attempts=await Promise.allSettled([call(190000),call(190000)]);
-  assert.deepEqual(attempts.map(x=>x.status),['fulfilled','rejected']);
-  assert.equal(sent,1);
-  await call(189999);
-  await assert.rejects(call(1),/budget/);
-  await call(500000,'e'.repeat(64));
-  assert.deepEqual(Object.values(values),[500000,500000]);
-});
 
 const row={id:'private',lane:'private-lane',startSeconds:0,endSeconds:1,text:'Ты доба.'};
 const rows=[row,{...row,id:'another',lane:'second',text:'Ага.'}];
@@ -76,8 +49,6 @@ test('contract C-PROOF-12: isolated QA carries first-pass edits across a 15-minu
   const settings=normalizeSettings({draftProofreading:'qa',openRouterApiKey:'test',audioInputEnabled:true});
   const rows=[0,450].map(startSeconds=>({...row,id:String(startSeconds),startSeconds,endSeconds:startSeconds+450}));
   const blob=new Blob([encodeEnhancementWav(new Float32Array(900*RATE),RATE,900*RATE)]);
-  const keys=new Set<string>();
-  const charge:typeof chargeProof=async (key,_amount,send)=>{keys.add(key);return send();};
   const seen:string[]=[];
   const send:typeof fetch=async (_url,init)=>{
     const body=String(init?.body);
@@ -96,21 +67,16 @@ test('contract C-PROOF-12: isolated QA carries first-pass edits across a 15-minu
     return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({patches})}}]});
   };
   const result=await prepareProofreadDraft(rows,[],[blob],settings,new AbortController().signal,async()=>{},undefined,
-    (input,s)=>fetchProofreading(input,s,async()=>settings,send,charge),
-    {jobId:'task',timing:[],lanes:[row.lane]});
+    (input,s)=>fetchProofreading(input,s,async()=>settings,send),
+    {timing:[],lanes:[row.lane]});
   assert.deepEqual(seen,['R1:Ты доба.','R1:Стыдоба.','R2:Ты доба.','R2:Стыдоба.']);
-  assert.equal(keys.size,1);
   assert.deepEqual(result.rows,rows.map(r=>({...r,text:edit.text})));
 });
 
-test('panel consent is checked before each upload and the task key stays local',async()=>{
+test('panel consent is checked before each upload and native identifiers stay local',async()=>{
   const settings=normalizeSettings({draftProofreading:'panel',openRouterApiKey:'test',audioInputEnabled:true});
   const blob=new Blob([encodeEnhancementWav(channels.get(row.lane)!,RATE,RATE)]);
   let calls=0;
-  const charge:typeof chargeProof=async (key,_amount,send)=>{
-    assert.match(key,/^[a-f0-9]{64}$/);
-    return send();
-  };
   const send:typeof fetch=async (_url,init)=>{
     assert.doesNotMatch(String(init?.body),/private|taskKey/);
     calls++;
@@ -118,8 +84,8 @@ test('panel consent is checked before each upload and the task key stays local',
   };
   const signal=new AbortController().signal;
   await assert.rejects(prepareProofreadDraft([row],[],[blob],settings,signal,async()=>{},undefined,
-    (input,s)=>fetchProofreading(input,s,async()=>calls?{...settings,audioInputEnabled:false}:settings,send,charge),
-    {jobId:'private-id',timing:[],lanes:[row.lane]}),/Proofreading disabled.*No draft inserted/);
+    (input,s)=>fetchProofreading(input,s,async()=>calls?{...settings,audioInputEnabled:false}:settings,send),
+    {timing:[],lanes:[row.lane]}),/Proofreading disabled.*No draft inserted/);
   assert.equal(calls,1);
 });
 

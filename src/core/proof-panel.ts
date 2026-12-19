@@ -137,39 +137,62 @@ export function panelMessages(expert:Expert, rows:PanelRow[], cases:PanelCase[]=
   return {system,text};
 }
 
+export interface PanelCall {
+  expert?: Expert;
+  body(wav:string): {response_format: {type:string}};
+}
+
+// Require an explicit patches array even when the model finds nothing.
+export function patchFormat(pass:'language'|'speech'|'qa'){
+  const replacement=pass==='qa'?{before:{type:'string'},after:{type:'string'}}:{text:{type:'string'}};
+  const fields={row:{type:'string'},...replacement,kind:{type:'string'},certainty:{type:'integer'}};
+  const properties={
+    patches:{type:'array',items:{type:'object',additionalProperties:false,required:Object.keys(fields),properties:fields}},
+    ...(pass==='language'?{glossary:{type:'array',items:{type:'string'}}}:{})
+  };
+  return {type:'json_schema',json_schema:{name:pass+'_edits',strict:true,schema:{
+    type:'object',additionalProperties:false,required:Object.keys(properties),properties
+  }}};
+}
+
 export function prepareCall(expert:Expert, audio:PanelAudio, cases:PanelCase[]=[], glossary:string[]=[]){
   const rates=modelRates[expert];
   const {system,text}=panelMessages(expert,audio.rows,cases,glossary);
-  // Reserve at full list prices even on Flex. Bound text by UTF-8 bytes with
-  // extra framing headroom and audio by twice the expected tokens per second.
-  const input=new TextEncoder().encode(system+text).length + 4096 + Math.ceil(audio.samples.length/RATE)*64;
-  const reserve=Math.ceil(input*rates.input+rates.max*rates.output);
   const body=(wav:string)=>({
     model:rates.id, service_tier:'flex', reasoning:{effort:expert==='language'?'medium':'low'},
-    temperature:0, max_tokens:rates.max, response_format:expert==='speech'?{
-      type:'json_schema', json_schema:{name:'speech_edits',strict:true,schema:{
-        type:'object',additionalProperties:false,required:['patches'],properties:{
-          patches:{type:'array',items:{type:'object',additionalProperties:false,
-            required:['row','text','kind','certainty'],properties:{
-              row:{type:'string'},text:{type:'string'},kind:{type:'string'},certainty:{type:'integer'}
-            }}}
-        }
-      }}
-    }:{type:'json_object'}, usage:{include:true},
+    temperature:0, max_tokens:rates.max, response_format:expert==='speech'?patchFormat(expert):{type:'json_object'},
+    usage:{include:true},
     provider:{max_price:{prompt:rates.input,completion:rates.output,request:0}},
     messages:[{role:'system',content:system},{role:'user',content:[
       {type:'text',text},{type:'input_audio',input_audio:{data:wav,format:'wav'}}
     ]}]
   });
-  return {expert,reserve,body};
+  return {expert,body,get reserve(){
+    // Only the offline benchmark harness budgets calls at full list prices.
+    const input=new TextEncoder().encode(system+text).length + 4096 + Math.ceil(audio.samples.length/RATE)*64;
+    return Math.ceil(input*rates.input+rates.max*rates.output);
+  }};
 }
 
 export interface PanelOutput { patches?:unknown; glossary?:unknown; votes?:unknown }
-export function parseOutput(json: {choices?:{finish_reason?:string;message?:{content?:string}}[]}):PanelOutput {
-  const choice=json.choices?.[0], content=choice?.message?.content;
-  if (typeof content!=='string'||choice?.finish_reason!=='stop') throw new Error('Incomplete panel response.');
-  const result=JSON.parse(content.replace(/^`{3}(?:json)?\s*|\s*`{3}$/g,''));
-  if (!result||(!Array.isArray(result.patches)&&!Array.isArray(result.votes))) throw new Error('Invalid panel response.');
+// Only fixed, transcript-free diagnostics may cross the extension port.
+export class ProofreadingError extends Error {}
+
+export function parseOutput(json: {choices?:{finish_reason?:string;message?:{content?:string}}[]},
+  expected?:'patches'|'votes'):PanelOutput {
+  const choice=json?.choices?.[0], content=choice?.message?.content;
+  if(choice?.finish_reason==='length')throw new ProofreadingError('Incomplete panel response. The model reached its output limit.');
+  if(choice?.finish_reason==='content_filter')throw new ProofreadingError('The provider blocked the response.');
+  if(choice?.finish_reason!=='stop')throw new ProofreadingError('Incomplete panel response.');
+  const text=typeof content==='string'?content.trim():'';
+  if(!text)throw new ProofreadingError('The model returned an empty response.');
+  const fenced=text.startsWith('```')&&text.endsWith('```');
+  let result;
+  try { result=JSON.parse(fenced?text.slice(3,-3).replace(/^json/i,''):text); }
+  catch { throw new ProofreadingError('The model returned invalid JSON.'); }
+  if(expected ? !Array.isArray(result?.[expected]) : !Array.isArray(result?.patches)&&!Array.isArray(result?.votes)){
+    throw new ProofreadingError(expected==='votes'?'The model returned no votes array.':'The model returned no patches array.');
+  }
   return result;
 }
 

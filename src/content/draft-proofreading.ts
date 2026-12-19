@@ -8,7 +8,7 @@ import { rankedReviewSpots } from '../core/proof-evidence';
 import { encodeAudioChunk } from '../core/local-model-offscreen-protocol';
 import type { ExtensionSettings, TranscriptRow } from '../core/types';
 
-interface ProofSource { jobId:string; lanes:string[]; timing:PanelTrack[] }
+interface ProofSource { lanes:string[]; timing:PanelTrack[] }
 async function isolate(rows:L0DraftRow[], original:TranscriptRow[], audio:(Blob|undefined)[],
   source:ProofSource, signal:AbortSignal) {
   const channels = new Map<string,Float32Array>();
@@ -143,18 +143,14 @@ export async function prepareProofreadDraft(rows: L0DraftRow[], original: Transc
     if (D1_LOCAL_BUILD || !settings.audioInputEnabled || !settings.openRouterApiKey.trim()) {
       throw new Error('Paid proofreading requires the standard build, Include audio and an OpenRouter key.');
     }
-    const key=source?.jobId.trim();
-    let taskKey:string|undefined;
-    if (key) {
-      const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(key));
-      taskKey=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
-    }
+    let batchNumber=0;
     async function send(input:ProofreadInput,first:number,last:number) {
+      batchNumber++;
       signal.throwIfAborted();
       await checkCurrent();
       signal.throwIfAborted();
       try {
-        const response=await request({...input,taskKey,isolated,qa},signal);
+        const response=await request({...input,isolated,qa},signal);
         signal.throwIfAborted();
         for(const patch of response) {
           if(!patch || typeof patch!=='object' || !('row' in patch) || typeof patch.row!=='string') continue;
@@ -164,7 +160,7 @@ export async function prepareProofreadDraft(rows: L0DraftRow[], original: Transc
       } catch (error) {
         signal.throwIfAborted();
         const reason=error instanceof Error?error.message:'Proofreading unavailable.';
-        throw new Error(label+' failed. '+reason+' No draft inserted.');
+        throw new Error(`${label} failed. Batch ${batchNumber}: ${reason} No draft inserted.`);
       }
     }
     if(panel){

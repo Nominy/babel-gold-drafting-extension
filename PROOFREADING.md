@@ -129,9 +129,9 @@ On the eight development tasks, Hydrogen compared shuffled alternatives at 776 d
 
 ## Cost and scope
 
-The authorized panel experiment and ablations used about $8.12 of $12 including the cue test and billed incomplete outputs. Three unresolved cue reservations bring the conservative total to $8.50. Cached mixed-audio runs were from an earlier comparison. On the successful production-path calls, isolated Hydrogen averaged $0.0341 per task with a maximum of $0.0702. The panel averaged $0.0721 with a maximum of $0.1406. Mean summed provider time per task was about 26 and 57 seconds respectively, excluding local drafting and editor work. QA focus averaged $0.0612 with a maximum of $0.1212 and 48 seconds mean summed provider time. The shared per-task proofreading cap remains $0.50.
+The authorized panel experiment and ablations used about $8.12 of $12 including the cue test and billed incomplete outputs. Three unresolved cue reservations bring the conservative total to $8.50. Cached mixed-audio runs were from an earlier comparison. On the successful production-path calls, isolated Hydrogen averaged $0.0341 per task with a maximum of $0.0702. The panel averaged $0.0721 with a maximum of $0.1406. Mean summed provider time per task was about 26 and 57 seconds respectively, excluding local drafting and editor work. QA focus averaged $0.0612 with a maximum of $0.1212 and 48 seconds mean summed provider time.
 
-Paid proofreading uses a shared ledger in extension storage indexed by a local hash of the native task identity. It serializes reservations across tabs before requests, constrains provider prices and output length, and settles reported charges rounded up to microdollars. Missing usage keeps the reservation. The $0.50 check uses a conservative input estimate and assumes provider rates and token accounting stay within those limits. It is local to one browser profile and covers proofreading calls only. It cannot enforce an account-wide cap across profiles, reinstalls or other services.
+Gold limits provider rates and output length per request, not total spending per task. Each manual run repeats all paid checks and can incur new charges. The experiment budget applies only to the benchmark scripts.
 
 ## Offline reproduction
 

@@ -76,7 +76,6 @@ test('contract C-PROOF-2: no paid check without separate consent, original audio
 });
 
 test('contract C-PROOF-11: paid proofreading rejects insufficient balance even with partial data',async()=>{
-  const charge:typeof import('../src/background/proof-budget').chargeProof=async (_id,_amount,run)=>run();
   const error={code:402,message:'sensitive provider text'};
   const success={finish_reason:'stop',message:{content:JSON.stringify({patches})}};
   for(const response of [
@@ -84,7 +83,7 @@ test('contract C-PROOF-11: paid proofreading rejects insufficient balance even w
     Response.json({error,choices:[success]}),
     Response.json({choices:[{...success,error:{...error,code:'402'}}]})
   ]){
-    await assert.rejects(fetchProofreading(input,controller.signal,async()=>settings,async()=>response,charge),
+    await assert.rejects(fetchProofreading(input,controller.signal,async()=>settings,async()=>response),
       {message:'Insufficient OpenRouter balance (HTTP 402). Add credits and try again.'});
   }
 });
@@ -101,19 +100,15 @@ test('contract C-PROOF-12: mixed windows keep whole rows and reject corrections 
   ];
   const original=[{rowId:'native',index:0,speakerKey:'other',text:'Сверка.',startSeconds:449,endSeconds:452}];
   const windows:{draft:string;original:string;length:number;head:number;tail:number}[]=[];
-  const keys=new Set<string|undefined>();
   const result=await prepareProofreadDraft(rows,original,[],settings,controller.signal,async()=>{},async()=>samples,async input=>{
     const bytes=Buffer.from(input.wav,'base64');
-    keys.add(input.taskKey);
     assert.equal(bytes.readUInt32LE(40),bytes.length-44);
     assert.ok(bytes.length<=44+450*rate*2);
     windows.push({draft:input.draft,original:input.original,length:(bytes.length-44)/2,
       head:bytes.readInt16LE(44),tail:bytes.readInt16LE(bytes.length-2)});
     // The provider must not be able to change a row owned by another request.
     return [{row:'R1',text:'Старт.'},{row:'R2',text:'Граница.'},{row:'R3',text:'Финиш.'}];
-  },{jobId:'same-task',lanes:[row.lane,'other'],timing:[]});
-  assert.equal(keys.size,1);
-  assert.match([...keys][0]!,/^[a-f0-9]{64}$/);
+  });
   assert.deepEqual(windows.map(w=>w.draft),[
     'R1 | S1 | 0.0–1.0 | Начало.',
     'R2 | S2 | 0.0–3.0 | Переход.',
@@ -144,7 +139,6 @@ test('a later mixed request failure leaves the draft unchanged and stale tasks s
 
 test('broker rechecks opt-in, uses the fixed endpoint and refuses truncated responses',async()=>{
   let calls=0;
-  const charge:typeof import('../src/background/proof-budget').chargeProof=async (_id,_amount,run)=>run();
   const send:typeof fetch=async(url,init)=>{
     calls++;
     assert.equal(url,'https://openrouter.ai/api/v1/chat/completions');
@@ -157,6 +151,6 @@ test('broker rechecks opt-in, uses the fixed endpoint and refuses truncated resp
   };
   await assert.rejects(fetchProofreading(input,controller.signal,async()=>DEFAULT_SETTINGS,send));
   assert.equal(calls,0);
-  assert.deepEqual(await fetchProofreading(input,controller.signal,async()=>settings,send,charge),patches);
-  await assert.rejects(fetchProofreading(input,controller.signal,async()=>settings,send,charge),/Incomplete/);
+  assert.deepEqual(await fetchProofreading(input,controller.signal,async()=>settings,send),patches);
+  await assert.rejects(fetchProofreading(input,controller.signal,async()=>settings,send),/Incomplete/);
 });
